@@ -396,6 +396,113 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst chunkWrite
 	})
 }
 
+type diskPlanOpts struct {
+	slice     int
+	partition int
+	mapRange  *MapRange
+	size      *int64
+}
+
+// diskLayer is one chunk map placed at a byte offset in the virtual disk.
+type diskLayer struct {
+	offset int64
+	size   int64
+	m      *ChunkMap
+}
+
+// diskLayout holds the resolved image geometry and layers in rebuild order
+// (base disk map first, followed by placed partition maps).
+type diskLayout struct {
+	size       int64
+	sectorSize int64
+	layers     []diskLayer
+	wantGPT    bool
+}
+
+func planDisk(
+	r io.ReaderAt,
+	sectorSlices []sectorSlice,
+	isFileLevel bool,
+	opts diskPlanOpts,
+) (diskLayout, error) {
+	var base SliceMap
+	var parts []SliceMap
+	if opts.mapRange != nil {
+		if opts.partition != 0 || opts.slice != 0 {
+			return diskLayout{}, errors.New("cannot combine -map-offset/-map-end with -slice or -partition")
+		}
+		base = SliceMap{Kind: "raw", MapOffset: opts.mapRange.Offset, MapEnd: opts.mapRange.End}
+	} else {
+		if isFileLevel {
+			return diskLayout{}, errors.New("not a disk image")
+		}
+		var sliceMaps []SliceMap
+		if len(sectorSlices) > 0 {
+			picked, err := pickSlice(sectorSlices, opts.slice)
+			if err != nil {
+				return diskLayout{}, err
+			}
+			sliceMaps = picked.maps
+		}
+		var err error
+		base, parts, err = selectRebuildMaps(sliceMaps, opts.partition)
+		if err != nil {
+			return diskLayout{}, err
+		}
+	}
+
+	if opts.size != nil && base.HasSize {
+		return diskLayout{}, fmt.Errorf("archive records an image size of %d bytes; omit -size", base.Size)
+	}
+	var size int64
+	switch {
+	case base.HasSize:
+		size = base.Size
+	case opts.size != nil:
+		size = *opts.size
+	default:
+		return diskLayout{}, errors.New("cannot determine image size; pass -size")
+	}
+	if size < 0 {
+		return diskLayout{}, errors.New("image size must be non-negative")
+	}
+
+	m, err := loadChunkMap(r, base.MapOffset, base.MapEnd)
+	if err != nil {
+		return diskLayout{}, err
+	}
+	if err := checkChunks(m, size, opts.partition); err != nil {
+		return diskLayout{}, err
+	}
+	sectorSize := base.DiskSectorSize
+	if sectorSize == 0 {
+		sectorSize = int64(m.Tags[tagSectorSize])
+	}
+	placed, err := computePartitionLayout(parts, sectorSize, size)
+	if err != nil {
+		return diskLayout{}, err
+	}
+
+	layers := make([]diskLayer, 0, 1+len(placed))
+	layers = append(layers, diskLayer{offset: 0, size: size, m: m})
+	for _, item := range placed {
+		pm, err := loadChunkMap(r, item.part.MapOffset, item.part.MapEnd)
+		if err != nil {
+			return diskLayout{}, err
+		}
+		if err := checkChunks(pm, item.part.Size, item.number); err != nil {
+			return diskLayout{}, err
+		}
+		layers = append(layers, diskLayer{offset: item.offset, size: item.part.Size, m: pm})
+	}
+	return diskLayout{
+		size:       size,
+		sectorSize: sectorSize,
+		layers:     layers,
+		wantGPT:    base.Kind == "disk" && opts.size == nil,
+	}, nil
+}
+
 func rebuildDiskImage(
 	ctx context.Context,
 	r io.ReaderAt,
@@ -409,80 +516,19 @@ func rebuildDiskImage(
 		return RebuildSummary{}, err
 	}
 
-	var base SliceMap
-	var parts []SliceMap
-	if opts.MapRange != nil {
-		if opts.Partition != 0 || opts.Slice != 0 {
-			return RebuildSummary{}, errors.New("cannot combine -map-offset/-map-end with -slice or -partition")
-		}
-		base = SliceMap{Kind: "raw", MapOffset: opts.MapRange.Offset, MapEnd: opts.MapRange.End}
-	} else {
-		if isFileLevel {
-			return RebuildSummary{}, errors.New("not a disk image")
-		}
-		var sliceMaps []SliceMap
-		if len(sectorSlices) > 0 {
-			picked, err := pickSlice(sectorSlices, opts.Slice)
-			if err != nil {
-				return RebuildSummary{}, err
-			}
-			sliceMaps = picked.maps
-		}
-		var err error
-		base, parts, err = selectRebuildMaps(sliceMaps, opts.Partition)
-		if err != nil {
-			return RebuildSummary{}, err
-		}
-	}
-
-	if opts.Size != nil && base.HasSize {
-		return RebuildSummary{}, fmt.Errorf("archive records an image size of %d bytes; omit -size", base.Size)
-	}
-	var size int64
-	switch {
-	case base.HasSize:
-		size = base.Size
-	case opts.Size != nil:
-		size = *opts.Size
-	default:
-		return RebuildSummary{}, errors.New("cannot determine image size; pass -size")
-	}
-	if size < 0 {
-		return RebuildSummary{}, errors.New("image size must be non-negative")
-	}
-
-	m, err := loadChunkMap(r, base.MapOffset, base.MapEnd)
-	if err != nil {
-		return RebuildSummary{}, err
-	}
-	if err := checkChunks(m, size, opts.Partition); err != nil {
-		return RebuildSummary{}, err
-	}
-	sectorSize := base.DiskSectorSize
-	if sectorSize == 0 {
-		sectorSize = int64(m.Tags[tagSectorSize])
-	}
-	layout, err := computePartitionLayout(parts, sectorSize, size)
+	layout, err := planDisk(r, sectorSlices, isFileLevel, diskPlanOpts{
+		slice:     opts.Slice,
+		partition: opts.Partition,
+		mapRange:  opts.MapRange,
+		size:      opts.Size,
+	})
 	if err != nil {
 		return RebuildSummary{}, err
 	}
 
-	type loadedPart struct {
-		placedPartition
-		chunkMap *ChunkMap
-	}
-	loadedParts := make([]loadedPart, 0, len(layout))
-	totalChunks := len(m.Chunks)
-	for _, item := range layout {
-		pm, err := loadChunkMap(r, item.part.MapOffset, item.part.MapEnd)
-		if err != nil {
-			return RebuildSummary{}, err
-		}
-		if err := checkChunks(pm, item.part.Size, item.number); err != nil {
-			return RebuildSummary{}, err
-		}
-		loadedParts = append(loadedParts, loadedPart{placedPartition: item, chunkMap: pm})
-		totalChunks += len(pm.Chunks)
+	totalChunks := 0
+	for _, l := range layout.layers {
+		totalChunks += len(l.m.Chunks)
 	}
 
 	af, err := createAtomicFile(opts.Output)
@@ -492,31 +538,28 @@ func rebuildDiskImage(
 	defer af.close()
 
 	f := af.file
-	if err := f.Truncate(size); err != nil {
+	if err := f.Truncate(layout.size); err != nil {
 		return RebuildSummary{}, err
 	}
 	prog := newRebuildProgress(opts.Progress, totalChunks)
-	if err := writeChunks(ctx, r, m, chunkWriteTarget{w: f, outOffset: 0, size: size}, opts.Jobs, prog); err != nil {
-		return RebuildSummary{}, err
-	}
-	for _, item := range loadedParts {
+	for _, l := range layout.layers {
 		if err := ctx.Err(); err != nil {
 			return RebuildSummary{}, err
 		}
-		dst := chunkWriteTarget{w: f, outOffset: item.offset, size: item.part.Size}
-		if err := writeChunks(ctx, r, item.chunkMap, dst, opts.Jobs, prog); err != nil {
+		dst := chunkWriteTarget{w: f, outOffset: l.offset, size: l.size}
+		if err := writeChunks(ctx, r, l.m, dst, opts.Jobs, prog); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
-	if base.Kind == "disk" && opts.Size == nil {
-		if err := restoreBackupGPT(f, sectorSize, size, opts.Warn); err != nil {
+	if layout.wantGPT {
+		if err := restoreBackupGPT(f, layout.sectorSize, layout.size, opts.Warn); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
 	if err := af.commit(); err != nil {
 		return RebuildSummary{}, err
 	}
-	return RebuildSummary{Output: opts.Output, Size: size}, nil
+	return RebuildSummary{Output: opts.Output, Size: layout.size}, nil
 }
 
 type diskSource struct {
