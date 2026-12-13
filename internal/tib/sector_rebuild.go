@@ -299,6 +299,7 @@ type chunkWriteTarget struct {
 type rebuildProgress struct {
 	fn         ProgressFunc
 	total      int
+	totalBytes int64
 	start      time.Time
 	doneChunks atomic.Int64
 	doneBytes  atomic.Int64
@@ -306,12 +307,12 @@ type rebuildProgress struct {
 	lastReport time.Time
 }
 
-func newRebuildProgress(fn ProgressFunc, total int) *rebuildProgress {
+func newRebuildProgress(fn ProgressFunc, total int, totalBytes int64) *rebuildProgress {
 	if fn == nil {
 		return nil
 	}
 	now := time.Now()
-	return &rebuildProgress{fn: fn, total: total, start: now, lastReport: now}
+	return &rebuildProgress{fn: fn, total: total, totalBytes: totalBytes, start: now, lastReport: now}
 }
 
 func (p *rebuildProgress) record(chunkBytes int) {
@@ -324,7 +325,7 @@ func (p *rebuildProgress) record(chunkBytes int) {
 	p.mu.Lock()
 	if now.Sub(p.lastReport) >= progressInterval {
 		p.lastReport = now
-		p.fn(dc, p.total, db, now.Sub(p.start))
+		p.fn(dc, p.total, db, p.totalBytes, now.Sub(p.start))
 	}
 	p.mu.Unlock()
 }
@@ -503,6 +504,21 @@ func planDisk(
 	}, nil
 }
 
+type countingReadWriterAt struct {
+	rw      readWriterAt
+	written atomic.Int64
+}
+
+func (c *countingReadWriterAt) ReadAt(p []byte, off int64) (int, error) {
+	return c.rw.ReadAt(p, off)
+}
+
+func (c *countingReadWriterAt) WriteAt(p []byte, off int64) (int, error) {
+	n, err := c.rw.WriteAt(p, off)
+	c.written.Add(int64(n))
+	return n, err
+}
+
 func rebuildDiskImage(
 	ctx context.Context,
 	r io.ReaderAt,
@@ -527,8 +543,12 @@ func rebuildDiskImage(
 	}
 
 	totalChunks := 0
+	var totalBytes int64
 	for _, l := range layout.layers {
 		totalChunks += len(l.m.Chunks)
+		for _, c := range l.m.Chunks {
+			totalBytes += int64(c.Size)
+		}
 	}
 
 	af, err := createAtomicFile(opts.Output)
@@ -541,25 +561,26 @@ func rebuildDiskImage(
 	if err := f.Truncate(layout.size); err != nil {
 		return RebuildSummary{}, err
 	}
-	prog := newRebuildProgress(opts.Progress, totalChunks)
+	cw := &countingReadWriterAt{rw: f}
+	prog := newRebuildProgress(opts.Progress, totalChunks, totalBytes)
 	for _, l := range layout.layers {
 		if err := ctx.Err(); err != nil {
 			return RebuildSummary{}, err
 		}
-		dst := chunkWriteTarget{w: f, outOffset: l.offset, size: l.size}
+		dst := chunkWriteTarget{w: cw, outOffset: l.offset, size: l.size}
 		if err := writeChunks(ctx, r, l.m, dst, opts.Jobs, prog); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
 	if layout.wantGPT {
-		if err := restoreBackupGPT(f, layout.sectorSize, layout.size, opts.Warn); err != nil {
+		if err := restoreBackupGPT(cw, layout.sectorSize, layout.size, opts.Warn); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
 	if err := af.commit(); err != nil {
 		return RebuildSummary{}, err
 	}
-	return RebuildSummary{Output: opts.Output, Size: layout.size}, nil
+	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load()}, nil
 }
 
 type diskSource struct {

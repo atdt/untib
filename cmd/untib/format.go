@@ -30,6 +30,37 @@ func formatTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+func formatRebuildProgress(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) string {
+	secs := max(elapsed.Seconds(), 1e-9)
+	rate := float64(doneBytes) / secs / (1 << 20)
+	var details []string
+	if totalBytes > 0 {
+		pct := min(100*float64(doneBytes)/float64(totalBytes), 100)
+		details = append(details, fmt.Sprintf("%.0f%%", pct))
+	} else if total > 0 {
+		pct := min(100*float64(done)/float64(total), 100)
+		details = append(details, fmt.Sprintf("%.0f%%", pct))
+	}
+	details = append(details, fmt.Sprintf("%.0f MiB/s", rate))
+	if doneBytes > 0 && totalBytes > doneBytes && elapsed > 0 {
+		remSecs := float64(totalBytes-doneBytes) * secs / float64(doneBytes)
+		if remSecs < 1 {
+			details = append(details, "ETA <1s")
+		} else {
+			eta := time.Duration(remSecs * float64(time.Second)).Round(time.Second)
+			details = append(details, fmt.Sprintf("ETA %s", eta))
+		}
+	}
+	return fmt.Sprintf("chunk %d/%d (%s)", done, total, strings.Join(details, ", "))
+}
+
+func formatRebuildSummary(sum tib.RebuildSummary) string {
+	if sum.Written < sum.Size {
+		return fmt.Sprintf("wrote %s (%s written, %s logical)", sum.Output, formatSize(sum.Written), formatSize(sum.Size))
+	}
+	return fmt.Sprintf("wrote %s (%s)", sum.Output, formatSize(sum.Size))
+}
+
 func formatVolumes(paths []string, sep string) string {
 	names := make([]string, len(paths))
 	for i, p := range paths {

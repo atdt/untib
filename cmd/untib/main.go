@@ -680,10 +680,8 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		Partition: partNum,
 		Jobs:      jobs,
 		Warn:      a.warnFunc(),
-		Progress: func(done, total int, doneBytes int64, elapsed time.Duration) {
-			secs := max(elapsed.Seconds(), 1e-9)
-			rate := float64(doneBytes) / secs / (1 << 20)
-			fmt.Fprintf(a.stderr, "chunk %d/%d (%.0f MiB/s)\n", done, total, rate)
+		Progress: func(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) {
+			fmt.Fprintln(a.stderr, formatRebuildProgress(done, total, doneBytes, totalBytes, elapsed))
 		},
 	}
 	if mapOff.set {
@@ -724,7 +722,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	fmt.Fprintf(a.stdout, "wrote %s (%s)\n", sum.Output, formatSize(sum.Size))
+	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))
 	return nil
 }
 
