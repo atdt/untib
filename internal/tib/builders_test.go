@@ -1,0 +1,323 @@
+package tib
+
+import (
+	"bytes"
+	"crypto/md5"
+	"encoding/binary"
+	"hash/adler32"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func encodeTag(tag uint16, val []byte) []byte {
+	var out []byte
+	out = binary.LittleEndian.AppendUint16(out, tag)
+	if len(val) < 0x80 {
+		out = append(out, byte(len(val)))
+	} else {
+		out = append(out, byte(0x80|(len(val)>>8)), byte(len(val)))
+	}
+	return append(out, val...)
+}
+
+func encodeUintLE(v uint64) []byte {
+	if v == 0 {
+		return []byte{0}
+	}
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], v)
+	n := 8
+	for n > 1 && buf[n-1] == 0 {
+		n--
+	}
+	return buf[:n]
+}
+
+func encodeUintTag(tag uint16, v uint64) []byte {
+	return encodeTag(tag, encodeUintLE(v))
+}
+
+func appendAdler32(data []byte) []byte {
+	out := bytes.Clone(data)
+	return binary.LittleEndian.AppendUint32(out, adler32.Checksum(data))
+}
+
+type synthMapEntry struct {
+	offset int64
+	size   uint32
+	key    uint64
+}
+
+func encodeTransposedTable(entries []synthMapEntry, width int, indexed bool) []byte {
+	n := len(entries)
+	table := make([]byte, width*n)
+	putPlane := func(lo, hi, i int, v uint64) {
+		for p := lo; p < hi; p++ {
+			table[p*n+i] = byte(v)
+			v >>= 8
+		}
+	}
+	var prevEnd int64
+	var nextKey uint64
+	for i, e := range entries {
+		delta := e.offset - prevEnd
+		var enc uint64
+		if delta < 0 {
+			enc = (uint64(-delta) << 1) | 1
+		} else {
+			enc = uint64(delta) << 1
+		}
+		putPlane(0, 8, i, enc)
+		putPlane(8, 12, i, uint64(e.size))
+		if width > 12 {
+			storedKey := e.key
+			if !indexed {
+				storedKey = e.key - nextKey
+			}
+			putPlane(12, width, i, storedKey)
+			nextKey = e.key + 1
+		}
+		prevEnd = e.offset + int64(e.size)
+	}
+	return table
+}
+
+func buildChunkMapRecord(t *testing.T, hdrTags []byte, entries []synthMapEntry, width int, indexed, uncompressed bool) []byte {
+	t.Helper()
+	table := encodeTransposedTable(entries, width, indexed)
+	var body []byte
+	if uncompressed {
+		body = appendAdler32(table)
+	} else {
+		body = zlibCompress(t, table)
+	}
+	out := make([]byte, 0, 1+len(hdrTags)+len(body))
+	out = append(out, byte(len(hdrTags)))
+	out = append(out, hdrTags...)
+	out = append(out, body...)
+	return out
+}
+
+func buildPartitionChunk(t *testing.T, perChunk int, present map[int][]byte, uncompressed bool) []byte {
+	t.Helper()
+	nb := (perChunk + 7) / 8
+	bitmap := make([]byte, nb)
+	var payload []byte
+	for b := range perChunk {
+		if blk, ok := present[b]; ok {
+			bitmap[b/8] |= 1 << uint(b%8)
+			payload = append(payload, blk...)
+		}
+	}
+	if uncompressed {
+		return append(bitmap, appendAdler32(payload)...)
+	}
+	return append(bitmap, zlibCompress(t, payload)...)
+}
+
+func buildIndexedChunk(t *testing.T, blocks []struct {
+	idx  uint32
+	data []byte
+}, uncompressed bool) []byte {
+	t.Helper()
+	var payload []byte
+	for _, b := range blocks {
+		payload = binary.LittleEndian.AppendUint32(payload, b.idx)
+		payload = append(payload, b.data...)
+	}
+	if uncompressed {
+		return appendAdler32(payload)
+	}
+	return zlibCompress(t, payload)
+}
+
+func buildSliceDirRecord(tags []byte) []byte {
+	var out []byte
+	out = binary.LittleEndian.AppendUint16(out, uint16(2+len(tags)))
+	return append(out, tags...)
+}
+
+func buildSectorTrailer(tags []byte) []byte {
+	out := bytes.Clone(tags)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(tags)))
+	return append(out, trailerSector[:]...)
+}
+
+func build4468Header(key, seq uint32) []byte {
+	h := make([]byte, header4468Size)
+	binary.LittleEndian.PutUint32(h[0:4], magic4468)
+	binary.LittleEndian.PutUint32(h[4:8], key)
+	binary.LittleEndian.PutUint32(h[8:12], seq)
+	return h
+}
+
+func build4468Trailer(sizes []uint64) []byte {
+	var out []byte
+	for _, s := range sizes {
+		out = binary.LittleEndian.AppendUint64(out, s)
+	}
+	return binary.LittleEndian.AppendUint32(out, trailer4468Magic)
+}
+
+func wrapSingleWinVolume(stream []byte, raw bool) []byte {
+	ak := [4]byte{0xAA, 0xBB, 0xCC, 0xDD}
+	vk := [4]byte{0x01, 0x02, 0x03, 0x04}
+	h := buildWinHeader(ak, vk, 1)
+	out := append(bytes.Clone(h), stream...)
+	if !raw {
+		f := buildWinTrailer(h, []trailerEntry{{volumeKey: vk, size: uint64(len(stream))}})
+		out = append(out, f...)
+	}
+	return out
+}
+
+func wrapSingle4468Volume(stream []byte, raw bool) []byte {
+	h := build4468Header(0x55667788, 1)
+	out := append(bytes.Clone(h), stream...)
+	if !raw {
+		out = append(out, build4468Trailer([]uint64{uint64(len(stream))})...)
+	}
+	return out
+}
+
+func packWinRecord(t *testing.T, typ byte, payload []byte) []byte {
+	t.Helper()
+	if typ == recEnd {
+		return []byte{recEnd}
+	}
+	if isZlibType(typ) {
+		return append([]byte{typ}, zlibCompress(t, payload)...)
+	}
+	comp := rawDeflate(t, payload)
+	out := append([]byte{typ}, comp...)
+	return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(payload))
+}
+
+func encodeUTF16U32(s string) []byte {
+	u := encodeUTF16LEBytes(s)
+	out := binary.LittleEndian.AppendUint32(nil, uint32(len(u)/2))
+	return append(out, u...)
+}
+
+func buildWinConfigV52(attrs []ConfigAttr) []byte {
+	var b []byte
+	b = binary.LittleEndian.AppendUint32(b, 5) // major
+	b = binary.LittleEndian.AppendUint32(b, 2) // minor
+	b = append(b, make([]byte, 60)...)
+	b = binary.LittleEndian.AppendUint64(b, 1700000000000) // timestamp ms
+	b = append(b, encodeUTF16U32("test")...)               // title
+	b = binary.LittleEndian.AppendUint32(b, 0)             // pwHash
+	b = binary.LittleEndian.AppendUint32(b, 2)             // full backup
+	b = binary.LittleEndian.AppendUint32(b, 2)             // compression level
+	b = binary.LittleEndian.AppendUint64(b, 0)             // meta offset
+	b = binary.LittleEndian.AppendUint64(b, 0)             // enc data start
+	b = binary.LittleEndian.AppendUint64(b, 0)             // enc listing offset
+	b = append(b, 0)                                       // not encrypted
+	b = append(b, make([]byte, 16)...)                     // v5.0
+	b = append(b, make([]byte, 8)...)                      // v5.1
+	b = append(b, make([]byte, 24)...)                     // v5.2
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(attrs)))
+	for _, a := range attrs {
+		b = append(b, encodeUTF16U32(a.Key)...)
+		b = append(b, encodeUTF16U32(a.Value)...)
+	}
+	b = append(b, 0)
+	return b
+}
+
+func buildWinBlockMap(streamName string, streamSize uint64, blobs []struct {
+	streamOff uint64
+	recOff    uint64
+	digest    [16]byte
+}) []byte {
+	var b []byte
+	b = append(b, 1, 0, 0, 16) // version=1, reserved, kind, hashLen=16
+	b = binary.LittleEndian.AppendUint16(b, 1)
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(streamName)))
+	b = append(b, []byte(streamName)...)
+	b = binary.LittleEndian.AppendUint64(b, streamSize)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(blobs)))
+	for _, bl := range blobs {
+		b = binary.LittleEndian.AppendUint64(b, bl.streamOff)
+		b = binary.LittleEndian.AppendUint64(b, bl.recOff)
+		b = append(b, bl.digest[:]...)
+	}
+	return b
+}
+
+func buildWinListingV4(entries []winEntry) []byte {
+	var b []byte
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(entries)))
+	for _, e := range entries {
+		b = append(b, encodeUTF16U32(e.path+"\x00")...)
+		var sub []byte
+		sub = append(sub, encodeUTF16U32(e.name)...)
+		sub = append(sub, encodeUTF16U32("")...) // short name
+		sub = binary.LittleEndian.AppendUint64(sub, e.timeMs)
+		sub = append(sub, make([]byte, 4)...)
+		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.size))
+		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.size)) // allocated
+		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.metaOffset))
+		sub = binary.LittleEndian.AppendUint32(sub, e.flags)
+		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.metaOffset))
+		sub = binary.LittleEndian.AppendUint32(sub, e.state)
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(sub)/2))
+		b = append(b, sub...)
+	}
+	return b
+}
+
+type synthWinFile struct {
+	path string
+	name string
+	data []byte
+}
+
+func buildSyntheticWinFileArchive(t *testing.T, dir, filename string, files []synthWinFile) string {
+	t.Helper()
+	var stream []byte
+	var listingEntries []winEntry
+	for _, sf := range files {
+		blobOff := uint64(len(stream))
+		stream = append(stream, packWinRecord(t, recBlob, sf.data)...)
+		stream = append(stream, packWinRecord(t, recBlobSuffix, nil)...)
+
+		metaOff := int64(len(stream))
+		stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+		attr1 := make([]byte, 4)
+		binary.LittleEndian.PutUint32(attr1, 0x20) // archive bit (regular file)
+		stream = append(stream, packWinRecord(t, attrFileAttributes, attr1)...)
+		bm := buildWinBlockMap("", uint64(len(sf.data)), []struct {
+			streamOff uint64
+			recOff    uint64
+			digest    [16]byte
+		}{{streamOff: 0, recOff: blobOff, digest: md5.Sum(sf.data)}})
+		stream = append(stream, packWinRecord(t, recBlockMap, bm)...)
+		stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+
+		listingEntries = append(listingEntries, winEntry{
+			path:       sf.path,
+			name:       sf.name,
+			timeMs:     1700000000000,
+			size:       int64(len(sf.data)),
+			metaOffset: metaOff,
+			flags:      0,
+			state:      1,
+		})
+	}
+
+	metaStart := uint64(len(stream))
+	stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52(nil))...)
+	stream = append(stream, packWinRecord(t, recListing, buildWinListingV4(listingEntries))...)
+	stream = append(stream, packWinRecord(t, recEnd, nil)...)
+	stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+	stream = append(stream, trailerFile[:]...)
+
+	p := filepath.Join(dir, filename)
+	if err := os.WriteFile(p, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}

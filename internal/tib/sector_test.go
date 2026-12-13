@@ -1,0 +1,333 @@
+package tib
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAtomicFileAndExtractor(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "sub", "out.img")
+
+	// Abort cleans up partial file.
+	af, err := createAtomicFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	af.file.Write([]byte("partial"))
+	if err := af.close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(outPath + partialSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial file not removed: %v", err)
+	}
+
+	// Commit writes atomically with 0600 and refuses overwrite.
+	af, err = createAtomicFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	af.file.Write([]byte("final"))
+	if err := af.commit(); err != nil {
+		t.Fatal(err)
+	}
+	af.close()
+	info, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("file perm = %o, want 0600", perm)
+	}
+	af2, err := createAtomicFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer af2.close()
+	if err := af2.commit(); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected ErrExist on overwrite, got %v", err)
+	}
+
+	// Extractor with os.Root: Windows drive normalization, traversal rejection, timestamps, skip existing.
+	dest := filepath.Join(dir, "extracted")
+	var skipped []string
+	x, err := newExtractor(ExtractOptions{
+		Dest: dest,
+		OnSkip: func(path, reason string) {
+			skipped = append(skipped, path+": "+reason)
+		},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+
+	for _, bad := range [][]string{{}, {".."}, {"a", "..", "b"}, {"a/b"}, {"a\x00b"}} {
+		if _, err := safeRelPath(bad, true); err == nil {
+			t.Errorf("safeRelPath(%q) should have failed", bad)
+		}
+	}
+
+	comps := []string{"C:", "Docs", "hello.txt"}
+	rf, err := x.createFile(comps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf.file.Write([]byte("world"))
+	ts := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+	if err := x.commit(rf, displayPath(comps), ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	rf.close()
+
+	gotPath := filepath.Join(dest, "C", "Docs", "hello.txt")
+	got, err := os.ReadFile(gotPath)
+	if err != nil || string(got) != "world" {
+		t.Fatalf("extracted content = %q, err = %v", got, err)
+	}
+	st, _ := os.Stat(gotPath)
+	if !st.ModTime().UTC().Equal(ts) {
+		t.Fatalf("mtime = %v, want %v", st.ModTime().UTC(), ts)
+	}
+
+	// Second commit of the same path skips gracefully.
+	rf2, err := x.createFile(comps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rf2.close()
+	if err := x.commit(rf2, displayPath(comps), time.Time{}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if x.extracted != 1 || x.skipped != 1 || len(skipped) != 1 {
+		t.Fatalf("unexpected summary: extracted=%d skipped=%d (%v)", x.extracted, x.skipped, skipped)
+	}
+}
+
+func TestRestoreBackupGPT(t *testing.T) {
+	const sectorSize = 512
+	const totalSectors = 100
+	const diskSize = totalSectors * sectorSize
+
+	f, err := os.CreateTemp(t.TempDir(), "gpt-*.img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(diskSize); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a valid primary GPT at LBA 1 and partition array at LBA 2..33 (128 * 128B = 32 sectors).
+	entries := make([]byte, 128*128)
+	copy(entries[0:16], []byte("PARTITION-ENTRY1"))
+	tableCRC := crc32.ChecksumIEEE(entries)
+
+	hdr := make([]byte, sectorSize)
+	copy(hdr[0:8], "EFI PART")
+	binary.LittleEndian.PutUint32(hdr[8:12], 0x00010000)
+	binary.LittleEndian.PutUint32(hdr[12:16], 92)
+	binary.LittleEndian.PutUint64(hdr[24:32], 1)               // current LBA
+	binary.LittleEndian.PutUint64(hdr[32:40], totalSectors-1)  // backup LBA
+	binary.LittleEndian.PutUint64(hdr[40:48], 34)              // first usable
+	binary.LittleEndian.PutUint64(hdr[48:56], totalSectors-34) // last usable
+	binary.LittleEndian.PutUint64(hdr[72:80], 2)               // table LBA
+	binary.LittleEndian.PutUint32(hdr[80:84], 128)             // count
+	binary.LittleEndian.PutUint32(hdr[84:88], 128)             // stride
+	binary.LittleEndian.PutUint32(hdr[88:92], tableCRC)
+	binary.LittleEndian.PutUint32(hdr[16:20], crc32.ChecksumIEEE(hdr[:92]))
+
+	f.WriteAt(hdr, sectorSize)
+	f.WriteAt(entries, 2*sectorSize)
+
+	var warnings []string
+	if err := restoreBackupGPT(f, sectorSize, diskSize, func(m string) { warnings = append(warnings, m) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+
+	// Check reconstructed secondary header at last LBA.
+	secHdr, err := readAtSlice(f, (totalSectors-1)*sectorSize, 92)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(secHdr, []byte("EFI PART")) {
+		t.Fatalf("secondary GPT signature missing")
+	}
+	if got := binary.LittleEndian.Uint64(secHdr[24:32]); got != totalSectors-1 {
+		t.Fatalf("secondary current LBA = %d, want %d", got, totalSectors-1)
+	}
+	if got := binary.LittleEndian.Uint64(secHdr[32:40]); got != 1 {
+		t.Fatalf("secondary backup LBA = %d, want 1", got)
+	}
+	wantBackupTable := uint64(totalSectors - 1 - 32)
+	if got := binary.LittleEndian.Uint64(secHdr[72:80]); got != wantBackupTable {
+		t.Fatalf("secondary table LBA = %d, want %d", got, wantBackupTable)
+	}
+	storedCRC := binary.LittleEndian.Uint32(secHdr[16:20])
+	chk := bytes.Clone(secHdr)
+	clear(chk[16:20])
+	if crc32.ChecksumIEEE(chk) != storedCRC {
+		t.Fatalf("secondary GPT header CRC invalid")
+	}
+	secEntries, _ := readAtSlice(f, int64(wantBackupTable)*sectorSize, len(entries))
+	if !bytes.Equal(secEntries, entries) {
+		t.Fatalf("secondary GPT entries mismatch")
+	}
+}
+
+func fixturesDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join("..", "..", "testdata", "fixtures")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("fixtures directory not found at %s: %v", dir, err)
+	}
+	return dir
+}
+
+func fixedPassword(pw string) PasswordFunc {
+	return func(string) (string, error) { return pw, nil }
+}
+
+func TestRealDiskImageFixtures(t *testing.T) {
+	fix := fixturesDir(t)
+
+	cases := []struct {
+		name      string
+		file      string
+		pw        string
+		slice     int
+		partition int
+		wantSize  int64
+		wantGPT   bool
+		slow      bool
+	}{
+		{"4468-whole-disk", "whole-disk.tib", "", 0, 0, 16 << 20, false, false},
+		{"4468-split", "whole-disk-split-64kb-volume1.tib", "", 0, 0, 16 << 20, false, false},
+		{"4468-incremental-s1", "whole-disk-incremental.tib", "", 1, 0, 16 << 20, false, false},
+		{"4468-incremental-s2", "whole-disk-incremental.tib", "", 2, 0, 16 << 20, false, false},
+		{"4468-aes256", "whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0, 16 << 20, false, false},
+		{"win-gpt-disk", "windows-gpt-disk.tib", "", 0, 0, 12 << 20, true, false},
+		{"win-gpt-split", "windows-gpt-disk-split-64kb-volume1.tib", "", 0, 0, 12 << 20, true, false},
+		{"win-gpt-aes256-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 2, 0, 12 << 20, true, false},
+		{"win-gpt-gost", "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", "tibpass", 0, 0, 12 << 20, true, true},
+		{"win-wide-map", "windows-whole-disk-wide-map.tib", "", 0, 0, 16 << 20, false, false},
+		{"win-sector-by-sector", "windows-whole-disk-sector-by-sector.tib", "", 0, 0, 16 << 20, false, false},
+		{"fat16-uncompressed", "fat16-partition-no-compression.tib", "", 0, 0, 10240 * 512, false, false},
+		{"fat16-max-compression", "fat16-partition-maximum-compression.tib", "", 0, 0, 10240 * 512, false, false},
+		{"ntfs-partition", "ntfs-partition.tib", "", 0, 0, 18432 * 512, false, false},
+		{"win-ntfs-partition-disk", "windows-ntfs-partition.tib", "", 0, 0, 16 << 20, false, false},
+		{"win-ntfs-partition-p1", "windows-ntfs-partition.tib", "", 0, 1, 18432 * 512, false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.slow && testing.Short() {
+				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
+			}
+			volPath := filepath.Join(fix, tc.file)
+			var pwFn PasswordFunc
+			if tc.pw != "" {
+				pwFn = fixedPassword(tc.pw)
+			}
+
+			// Rebuild sequentially and in parallel; verify byte-for-byte identical output.
+			seqOut := filepath.Join(t.TempDir(), "seq.img")
+			parOut := filepath.Join(t.TempDir(), "par.img")
+
+			s1, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
+				Output:    seqOut,
+				Slice:     tc.slice,
+				Partition: tc.partition,
+				Jobs:      1,
+				Password:  pwFn,
+			})
+			if err != nil {
+				t.Fatalf("sequential rebuild failed: %v", err)
+			}
+			if s1.Size != tc.wantSize {
+				t.Fatalf("size = %d, want %d", s1.Size, tc.wantSize)
+			}
+
+			s2, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
+				Output:    parOut,
+				Slice:     tc.slice,
+				Partition: tc.partition,
+				Jobs:      4,
+				Password:  pwFn,
+			})
+			if err != nil {
+				t.Fatalf("parallel rebuild failed: %v", err)
+			}
+			b1, _ := os.ReadFile(seqOut)
+			b2, _ := os.ReadFile(parOut)
+			if s2.Size != s1.Size || !bytes.Equal(b1, b2) {
+				t.Fatalf("parallel output differs from sequential output")
+			}
+
+			if tc.wantGPT {
+				// Primary GPT at LBA 1 and reconstructed secondary GPT at last LBA.
+				if !bytes.HasPrefix(b1[512:520], []byte("EFI PART")) {
+					t.Fatalf("missing primary GPT signature")
+				}
+				if !bytes.HasPrefix(b1[len(b1)-512:len(b1)-504], []byte("EFI PART")) {
+					t.Fatalf("missing reconstructed secondary GPT signature")
+				}
+			}
+
+			// Verify chunks using chunkVerifier (parallel).
+			segs, bounds, _, err := openTrailerSegments(volPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer segs.Close()
+			loaded, err := loadSectorSlices(segs, bounds, pwFn, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := newChunkVerifier()
+			chosen, err := selectSlices(loaded.slices, tc.slice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var totalChunks int
+			for _, sl := range chosen {
+				_, c, _, err := v.verifyMaps(context.Background(), loaded.reader, sl.maps, 4)
+				if err != nil {
+					t.Fatalf("verifyMaps: %v", err)
+				}
+				totalChunks += c
+			}
+			if totalChunks == 0 {
+				t.Fatalf("verified 0 chunks")
+			}
+		})
+	}
+
+	// Wrong password must return ErrWrongPassword.
+	_, err := RebuildRawDisk(context.Background(), filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), RebuildOptions{
+		Output:   filepath.Join(t.TempDir(), "bad.img"),
+		Password: fixedPassword("wrong"),
+	})
+	if !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("wrong password err = %v, want ErrWrongPassword", err)
+	}
+
+	// Missing password must report encryption method.
+	_, err = RebuildRawDisk(context.Background(), filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), RebuildOptions{
+		Output: filepath.Join(t.TempDir(), "nopw.img"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "encrypted (aes256)") {
+		t.Fatalf("missing password err = %v", err)
+	}
+}

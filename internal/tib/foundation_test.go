@@ -1,0 +1,401 @@
+package tib
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"hash/adler32"
+	"hash/crc32"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/atdt/untib/internal/gost"
+)
+
+func TestCursorBasicsAndStickyError(t *testing.T) {
+	var buf []byte
+	buf = append(buf, 0x11)
+	buf = binary.LittleEndian.AppendUint16(buf, 0x2233)
+	buf = append(buf, 0x44, 0x55, 0x66)
+	buf = binary.LittleEndian.AppendUint32(buf, 0x778899aa)
+	buf = binary.LittleEndian.AppendUint64(buf, 0xdead010203040506)
+	// UTF-16LE "hi" with u32 length 2
+	buf = binary.LittleEndian.AppendUint32(buf, 2)
+	buf = append(buf, 'h', 0, 'i', 0)
+
+	c := newCursor(buf)
+	if got := c.u8(); got != 0x11 {
+		t.Fatalf("u8 = %x", got)
+	}
+	if got := c.u16(); got != 0x2233 {
+		t.Fatalf("u16 = %x", got)
+	}
+	if got := c.u24(); got != 0x665544 {
+		t.Fatalf("u24 = %x", got)
+	}
+	if got := c.u32(); got != 0x778899aa {
+		t.Fatalf("u32 = %x", got)
+	}
+	if got := c.u64Low48(); got != 0x010203040506 {
+		t.Fatalf("u64Low48 = %x", got)
+	}
+	if got := c.utf16U32(); got != "hi" {
+		t.Fatalf("utf16U32 = %q", got)
+	}
+	if c.err != nil || c.remaining() != 0 {
+		t.Fatalf("unexpected err=%v rem=%d", c.err, c.remaining())
+	}
+	// Reading past EOF sets sticky error.
+	_ = c.u8()
+	if c.err == nil {
+		t.Fatal("expected EOF error")
+	}
+	err1 := c.err
+	_ = c.u32()
+	if c.err != err1 {
+		t.Fatal("sticky error changed")
+	}
+}
+
+func TestScryptRFC7914Vectors(t *testing.T) {
+	cases := []struct {
+		pw, salt string
+		n, r, p  int
+		wantHex  string
+	}{
+		{
+			"", "", 16, 1, 1,
+			"77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442" +
+				"fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906",
+		},
+		{
+			"password", "NaCl", 1024, 8, 16,
+			"fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b373162" +
+				"2eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640",
+		},
+	}
+	for _, tc := range cases {
+		got, err := scryptKey(sha256.New, tc.pw, []byte(tc.salt), tc.n, tc.r, tc.p, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hex.EncodeToString(got) != tc.wantHex {
+			t.Errorf("scrypt(%q,%q,N=%d) mismatch:\ngot  %x\nwant %s", tc.pw, tc.salt, tc.n, got, tc.wantHex)
+		}
+	}
+}
+
+func pseudoBytes(seed byte, n int) []byte {
+	out := make([]byte, n)
+	x := uint32(seed)*1103515245 + 12345
+	for i := range out {
+		x = x*1103515245 + 12345
+		out[i] = byte(x >> 16)
+	}
+	return out
+}
+
+func wrapKeyForTest(t *testing.T, ct cipherType, key []byte, pw string, salt, challenge []byte, kdf string, log2N, r, p byte) []byte {
+	t.Helper()
+	spec := cipherSpecs[ct]
+	var kek []byte
+	var err error
+	var slotPayload []byte
+	var slotTag byte
+
+	switch kdf {
+	case "iterated":
+		slotTag = tagIteratedKey
+		kek = iteratedHash(spec.newHash, []byte(pw), salt, 1001)[:len(key)]
+	case "pbkdf2":
+		slotTag = tagKDFKey
+		kek, err = pbkdf2.Key(spec.newHash, pw, salt, 1<<log2N, len(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+	case "scrypt":
+		slotTag = tagKDFKey
+		kek, err = scryptKey(spec.newHash, pw, salt, 1<<log2N, int(r), int(p), len(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown kdf %q", kdf)
+	}
+
+	blk, err := spec.newBlock(kek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bs := spec.blockSize
+	iv := salt[len(salt)-bs:]
+	var wrapped []byte
+	if len(kek) == 24 && bs == aes.BlockSize {
+		// CBC-CS3 ciphertext stealing wrap.
+		p0, p1 := key[:bs], key[bs:]
+		var x0 [aes.BlockSize]byte
+		for i := range bs {
+			x0[i] = p0[i] ^ iv[i]
+		}
+		var c0 [aes.BlockSize]byte
+		blk.Encrypt(c0[:], x0[:])
+		var x1 [aes.BlockSize]byte
+		copy(x1[:], p1)
+		for i := range len(p1) {
+			x1[i] ^= c0[i]
+		}
+		copy(x1[len(p1):], c0[len(p1):])
+		var c1 [aes.BlockSize]byte
+		blk.Encrypt(c1[:], x1[:])
+		wrapped = append(c1[:], c0[:len(p1)]...)
+	} else {
+		wrapped = make([]byte, len(key))
+		cipher.NewCBCEncrypter(blk, iv).CryptBlocks(wrapped, key)
+	}
+
+	slotPayload = append(slotPayload, salt...)
+	slotPayload = append(slotPayload, wrapped...)
+	if slotTag == tagKDFKey {
+		slotPayload = append(slotPayload, log2N, r, p, 0)
+	}
+
+	dataBlk, err := spec.newBlock(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := make([]byte, bs)
+	dataBlk.Encrypt(enc, challenge)
+	check := iteratedHash(spec.newHash, enc, challenge, 1001)[:4]
+	verifyPayload := append(bytes.Clone(challenge), check...)
+
+	var blob []byte
+	blob = append(blob, byte(ct))
+	appendTLV := func(tag byte, payload []byte) {
+		blob = append(blob, tag, byte(len(payload)/4-1))
+		blob = append(blob, payload...)
+	}
+	appendTLV(slotTag, slotPayload)
+	appendTLV(tagVerify, verifyPayload)
+	blob = append(blob, tagEnd)
+	blob = binary.LittleEndian.AppendUint32(blob, ^crc32.ChecksumIEEE(blob))
+	return blob
+}
+
+func TestUnwrapKeyRoundTrip(t *testing.T) {
+	kdfs := []struct {
+		name        string
+		log2N, r, p byte
+	}{
+		{"iterated", 0, 0, 0},
+		{"pbkdf2", 6, 0, 0},
+		{"scrypt", 4, 1, 1},
+	}
+	for _, keyLen := range []int{16, 24, 32} {
+		for _, kdf := range kdfs {
+			key := pseudoBytes(byte(100+keyLen), keyLen)
+			salt := pseudoBytes(byte(200+keyLen), keyLen)
+			challenge := pseudoBytes(33, aes.BlockSize)
+			pw := "pässwörd-123"
+			blob := wrapKeyForTest(t, cipherAES, key, pw, salt, challenge, kdf.name, kdf.log2N, kdf.r, kdf.p)
+			wantName := cipherSpecs[cipherAES].name(keyLen)
+			if got := encryptionName(blob); got != wantName {
+				t.Fatalf("encryptionName = %q, want %q", got, wantName)
+			}
+			dk, err := unwrapKey(blob, pw)
+			if err != nil {
+				t.Fatalf("AES-%d/%s unwrapKey: %v", keyLen*8, kdf.name, err)
+			}
+			if dk.cipher != cipherAES || !bytes.Equal(dk.key, key) {
+				t.Fatalf("AES-%d/%s key mismatch", keyLen*8, kdf.name)
+			}
+			if _, err := unwrapKey(blob, "wrong"); !errors.Is(err, ErrWrongPassword) {
+				t.Fatalf("AES-%d/%s wrong password err = %v", keyLen*8, kdf.name, err)
+			}
+		}
+	}
+
+	for _, kdf := range kdfs {
+		key := pseudoBytes(40, gost.KeySize)
+		salt := pseudoBytes(41, gost.KeySize)
+		challenge := pseudoBytes(42, gost.BlockSize)
+		pw := "пароль-123"
+		blob := wrapKeyForTest(t, cipherGOST, key, pw, salt, challenge, kdf.name, kdf.log2N, kdf.r, kdf.p)
+		if got := encryptionName(blob); got != "gost" {
+			t.Fatalf("encryptionName = %q, want gost", got)
+		}
+		dk, err := unwrapKey(blob, pw)
+		if err != nil {
+			t.Fatalf("GOST/%s unwrapKey: %v", kdf.name, err)
+		}
+		if dk.cipher != cipherGOST || !bytes.Equal(dk.key, key) {
+			t.Fatalf("GOST/%s key mismatch", kdf.name)
+		}
+		if _, err := unwrapKey(blob, "wrong"); !errors.Is(err, ErrWrongPassword) {
+			t.Fatalf("GOST/%s wrong password err = %v", kdf.name, err)
+		}
+	}
+}
+
+func TestUnwrapKeyErrors(t *testing.T) {
+	if _, err := unwrapKey([]byte{1, 0xff}, "pw"); err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("expected truncated error, got %v", err)
+	}
+	blob := wrapKeyForTest(t, cipherAES, pseudoBytes(1, 32), "pw", pseudoBytes(2, 32), pseudoBytes(3, 16), "iterated", 0, 0, 0)
+	badCRC := bytes.Clone(blob)
+	badCRC[len(badCRC)-1] ^= 1
+	if _, err := unwrapKey(badCRC, "pw"); err == nil || !strings.Contains(err.Error(), "CRC-32") {
+		t.Fatalf("expected CRC error, got %v", err)
+	}
+	unknown := []byte{9, 0xff}
+	unknown = binary.LittleEndian.AppendUint32(unknown, ^crc32.ChecksumIEEE(unknown))
+	if _, err := unwrapKey(unknown, "pw"); err == nil || !strings.Contains(err.Error(), "unsupported encryption type 9") {
+		t.Fatalf("expected unsupported cipher error, got %v", err)
+	}
+}
+
+func TestDecryptReaderRandomAccess(t *testing.T) {
+	for _, ct := range []cipherType{cipherAES, cipherGOST} {
+		spec := cipherSpecs[ct]
+		bs := spec.blockSize
+		key := pseudoBytes(byte(10+ct), 32)
+		iv := pseudoBytes(byte(20+ct), bs)
+		pt := pseudoBytes(byte(30+ct), bs*10)
+
+		blk, err := spec.newBlock(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctBuf := make([]byte, len(pt))
+		cipher.NewCBCEncrypter(blk, iv).CryptBlocks(ctBuf, pt)
+		raw := append(bytes.Clone(iv), ctBuf...)
+
+		dr, err := newDecryptReader(bytes.NewReader(raw), int64(len(raw)), dataKey{cipher: ct, key: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dr.ReadAt(make([]byte, 4), -1); err == nil {
+			t.Fatalf("ct=%d ReadAt(-1) should return error", ct)
+		}
+		for _, tc := range [][2]int{{bs, len(pt)}, {bs + 3, 17}, {bs*5 + 1, bs*3 + 5}} {
+			off, n := tc[0], tc[1]
+			got := make([]byte, n)
+			readN, err := dr.ReadAt(got, int64(off))
+			if err != nil || readN != n {
+				t.Fatalf("ct=%d ReadAt(%d,%d) = %d, %v", ct, off, n, readN, err)
+			}
+			want := pt[off-bs : off-bs+n]
+			if !bytes.Equal(got, want) {
+				t.Fatalf("ct=%d ReadAt(%d,%d) mismatch", ct, off, n)
+			}
+		}
+	}
+}
+
+func buildWinHeader(archiveKey, volKey [4]byte, seq uint32) []byte {
+	h := make([]byte, 0x20)
+	binary.LittleEndian.PutUint32(h[0:4], magicA2B9)
+	binary.LittleEndian.PutUint16(h[4:6], 0x20)
+	binary.LittleEndian.PutUint16(h[6:8], variantWindows)
+	copy(h[8:12], archiveKey[:])
+	copy(h[16:20], volKey[:])
+	binary.LittleEndian.PutUint32(h[0x14:0x18], seq)
+	binary.LittleEndian.PutUint32(h[0x1C:0x20], 32)
+	binary.LittleEndian.PutUint32(h[0x18:0x1C], adler32.Checksum(h))
+	return h
+}
+
+func buildWinTrailer(hdr []byte, entries []trailerEntry) []byte {
+	var out []byte
+	for _, e := range entries {
+		out = append(out, e.volumeKey[:]...)
+		out = binary.LittleEndian.AppendUint64(out, e.size)
+	}
+	for i := len(hdr) - 1; i >= 0; i-- {
+		out = append(out, hdr[i])
+	}
+	return out
+}
+
+func TestDiscoverWindowsAndSegments(t *testing.T) {
+	dir := t.TempDir()
+	ak := [4]byte{1, 2, 3, 4}
+	vk1 := [4]byte{0x11, 0, 0, 0}
+	vk2 := [4]byte{0x22, 0, 0, 0}
+	vk3 := [4]byte{0x33, 0, 0, 0}
+
+	d1 := []byte("volume-one-payload")
+	d2 := []byte("volume-two-end-slice1")
+	d3 := []byte("volume-three-slice2")
+
+	h1 := buildWinHeader(ak, vk1, 1)
+	h2 := buildWinHeader(ak, vk2, 2)
+	h3 := buildWinHeader(ak, vk3, 3)
+
+	// Slice 1 spans vol1 + vol2 (volume trailer on vol2); slice 2 is vol3 (volume trailer on vol3).
+	f2 := buildWinTrailer(h2, []trailerEntry{{vk1, uint64(len(d1))}, {vk2, uint64(len(d2))}})
+	f3 := buildWinTrailer(h3, []trailerEntry{{vk1, uint64(len(d1))}, {vk2, uint64(len(d2))}, {vk3, uint64(len(d3))}})
+
+	p1 := filepath.Join(dir, "a.tib")
+	p2 := filepath.Join(dir, "b.tib")
+	p3 := filepath.Join(dir, "c.tib")
+	if err := os.WriteFile(p1, append(bytes.Clone(h1), d1...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, append(append(bytes.Clone(h2), d2...), f2...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p3, append(append(bytes.Clone(h3), d3...), f3...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	slices, err := discoverWindows(p1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slices) != 2 || len(slices[0]) != 2 || len(slices[1]) != 1 {
+		t.Fatalf("unexpected slice grouping: %+v", slices)
+	}
+
+	segs := newSegments()
+	defer segs.Close()
+	for _, sl := range slices {
+		for _, v := range sl {
+			segs.append(v.path, v.headerLength, v.size)
+		}
+	}
+	want := append(append(bytes.Clone(d1), d2...), d3...)
+	if segs.Size() != int64(len(want)) {
+		t.Fatalf("Size = %d, want %d", segs.Size(), len(want))
+	}
+
+	// Verify concurrent ReadAt across segment boundaries under -race.
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for off := range len(want) {
+				buf := make([]byte, len(want)-off+5)
+				n, err := segs.ReadAt(buf, int64(off))
+				if !errors.Is(err, io.EOF) || n != len(want)-off {
+					t.Errorf("goroutine %d off %d: n=%d err=%v", id, off, n, err)
+					return
+				}
+				if !bytes.Equal(buf[:n], want[off:]) {
+					t.Errorf("goroutine %d off %d: data mismatch", id, off)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}

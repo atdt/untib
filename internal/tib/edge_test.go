@@ -1,0 +1,639 @@
+package tib
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"hash/adler32"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestInflateZlibAndSectorLimits(t *testing.T) {
+	// Zlib bomb for entry table: claims nEntries=1 (width=12 -> 12 bytes), but inflates to 4096 bytes.
+	var hdrTags []byte
+	hdrTags = append(hdrTags, encodeUintTag(tagSectorSize, 512)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagClusterSectors, 1)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagPerChunk, 4)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagEntries, 1)...)
+	bombTable := zlibCompress(t, make([]byte, 4096))
+	rawMap := append([]byte{byte(len(hdrTags))}, hdrTags...)
+	rawMap = append(rawMap, bombTable...)
+
+	if _, err := loadChunkMap(bytes.NewReader(rawMap), 0, int64(len(rawMap))); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("entry table overflow: got %v, want errDecompressedLimit", err)
+	}
+
+	// Non-indexed chunk bomb: bitmap marks 1 block present (512 bytes), zlib expands to 4096 bytes.
+	chunk := append([]byte{0x01}, zlibCompress(t, make([]byte, 4096))...)
+	cm := &ChunkMap{BlockSize: 512, PerChunk: 4, Indexed: false}
+	if _, err := decodeChunk(bytes.NewReader(chunk), Chunk{Block: 0, Offset: 0, Size: len(chunk)}, cm, nil); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("partition chunk overflow: got %v, want errDecompressedLimit", err)
+	}
+
+	// Indexed chunk bomb: perChunk=2, blockSize=512 (max 2*(4+512)=1032 bytes), zlib expands to 4096 bytes.
+	idxChunk := zlibCompress(t, make([]byte, 4096))
+	cmIdx := &ChunkMap{BlockSize: 512, PerChunk: 2, Indexed: true}
+	if _, err := decodeChunk(bytes.NewReader(idxChunk), Chunk{Block: 0, Offset: 0, Size: len(idxChunk)}, cmIdx, nil); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("indexed chunk overflow: got %v, want errDecompressedLimit", err)
+	}
+
+	// Huge tagEntries rejected before allocating.
+	var hugeTags []byte
+	hugeTags = append(hugeTags, encodeUintTag(tagSectorSize, 512)...)
+	hugeTags = append(hugeTags, encodeUintTag(tagClusterSectors, 1)...)
+	hugeTags = append(hugeTags, encodeUintTag(tagPerChunk, 4)...)
+	hugeTags = append(hugeTags, encodeUintTag(tagEntries, 1<<50)...)
+	hugeMap := append([]byte{byte(len(hugeTags))}, hugeTags...)
+	if _, err := loadChunkMap(bytes.NewReader(hugeMap), 0, int64(len(hugeMap))); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("huge tagEntries: got %v", err)
+	}
+
+	// Huge perChunk * blockSize rejected.
+	var geomTags []byte
+	geomTags = append(geomTags, encodeUintTag(tagSectorSize, 1<<20)...)
+	geomTags = append(geomTags, encodeUintTag(tagClusterSectors, 1)...)
+	geomTags = append(geomTags, encodeUintTag(tagPerChunk, 1<<20)...)
+	geomTags = append(geomTags, encodeUintTag(tagEntries, 1)...)
+	geomMap := append([]byte{byte(len(geomTags))}, geomTags...)
+	if _, err := loadChunkMap(bytes.NewReader(geomMap), 0, int64(len(geomMap))); err == nil || !strings.Contains(err.Error(), "invalid geometry") {
+		t.Fatalf("huge geometry: got %v", err)
+	}
+}
+
+func TestWindowsMaxOutputBoundsInflation(t *testing.T) {
+	dir := t.TempDir()
+	bigData := bytes.Repeat([]byte("A"), 8192)
+	volPath := buildSyntheticWinFileArchive(t, dir, "win.tib", []synthWinFile{
+		{path: "C:/big.bin", name: "big.bin", data: bigData},
+	})
+
+	arch, err := Open(volPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+
+	// Verify with MaxOutput smaller than the 8192-byte blob must fail with limit error.
+	if _, err := arch.Verify(context.Background(), VerifyOptions{MaxOutput: 1024}); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("Verify with low MaxOutput: got %v, want errDecompressedLimit", err)
+	}
+
+	// Extract with MaxOutput smaller than the blob must also fail.
+	fa := arch.(FileArchive)
+	if _, err := fa.Extract(context.Background(), ExtractOptions{Dest: t.TempDir(), MaxOutput: 1024}); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("Extract with low MaxOutput: got %v, want errDecompressedLimit", err)
+	}
+
+	// With sufficient MaxOutput, both succeed.
+	if _, err := arch.Verify(context.Background(), VerifyOptions{MaxOutput: 16384}); err != nil {
+		t.Fatalf("Verify with sufficient MaxOutput: %v", err)
+	}
+
+	// Blob overrunning its declared stream size is rejected before inflating past streamSize - off.
+	rec := packWinRecord(t, recBlob, bytes.Repeat([]byte("X"), 4096))
+	sr := bytes.NewReader(rec)
+	_, _, err = readWinBlob(sr, "C:/big.bin", 0, winBlob{recordOffset: 0}, 64, 0)
+	if err == nil || !strings.Contains(err.Error(), "overruns the stream") {
+		t.Fatalf("blob overrun: got %v", err)
+	}
+}
+
+func TestMacInflateChunkEnforcesLimit(t *testing.T) {
+	payload := make([]byte, 4096)
+	binary.LittleEndian.PutUint32(payload[0:4], uint32(len(payload)-4))
+	z := zlibCompress(t, payload)
+
+	if _, err := inflateMacChunk(z, 512, nil); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("inflateMacChunk limit: got %v, want errDecompressedLimit", err)
+	}
+	got, err := inflateMacChunk(z, 8192, nil)
+	if err != nil || len(got) != len(payload) {
+		t.Fatalf("inflateMacChunk within limit: len=%d err=%v", len(got), err)
+	}
+
+	// Non-zero padding after zlib stream emits a warning.
+	padded := append(bytes.Clone(z), 0x00, 0x01)
+	var warns []string
+	if _, err := inflateMacChunk(padded, 8192, func(m string) { warns = append(warns, m) }); err != nil {
+		t.Fatalf("inflateMacChunk padded: %v", err)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "padding") {
+		t.Fatalf("expected padding warning, got %v", warns)
+	}
+}
+
+func TestStalePartialFileResume(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. extractor.createFile removes a stale regular partial file and resumes.
+	dest := filepath.Join(dir, "ext")
+	x, err := newExtractor(ExtractOptions{Dest: dest}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+
+	staleDir := filepath.Join(dest, "C", "sub")
+	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stalePartial := filepath.Join(staleDir, "note.txt"+partialSuffix)
+	if err := os.WriteFile(stalePartial, []byte("crashed-run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	comps := []string{"C:", "sub", "note.txt"}
+	af, err := x.createFile(comps)
+	if err != nil {
+		t.Fatalf("createFile with stale partial failed: %v", err)
+	}
+	if _, err := af.file.Write([]byte("fresh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.commit(af, displayPath(comps), time.Time{}, time.Time{}); err != nil {
+		t.Fatalf("commit after stale partial: %v", err)
+	}
+	af.close()
+
+	got, err := os.ReadFile(filepath.Join(staleDir, "note.txt"))
+	if err != nil || string(got) != "fresh" {
+		t.Fatalf("extracted content = %q, err = %v", got, err)
+	}
+
+	// 2. extractor.createFile removes a stale symlink partial without touching symlink target.
+	outsideTarget := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outsideTarget, []byte("keep-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symPartial := filepath.Join(staleDir, "sym.txt"+partialSuffix)
+	if err := os.Symlink(outsideTarget, symPartial); err != nil {
+		t.Fatal(err)
+	}
+	comps2 := []string{"C:", "sub", "sym.txt"}
+	af2, err := x.createFile(comps2)
+	if err != nil {
+		t.Fatalf("createFile with stale symlink partial failed: %v", err)
+	}
+	af2.file.Write([]byte("safe"))
+	if err := x.commit(af2, displayPath(comps2), time.Time{}, time.Time{}); err != nil {
+		t.Fatalf("commit after stale symlink partial: %v", err)
+	}
+	af2.close()
+	outsideData, _ := os.ReadFile(outsideTarget)
+	if string(outsideData) != "keep-me" {
+		t.Fatalf("outside symlink target was modified: %q", outsideData)
+	}
+
+	// 3. createAtomicFile removes a stale partial file and resumes.
+	outImg := filepath.Join(dir, "disk.img")
+	if err := os.WriteFile(outImg+partialSuffix, []byte("old-partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	afile, err := createAtomicFile(outImg)
+	if err != nil {
+		t.Fatalf("createAtomicFile with stale partial failed: %v", err)
+	}
+	afile.file.Write([]byte("rebuilt"))
+	if err := afile.commit(); err != nil {
+		t.Fatalf("atomic commit failed: %v", err)
+	}
+	afile.close()
+	imgData, _ := os.ReadFile(outImg)
+	if string(imgData) != "rebuilt" {
+		t.Fatalf("rebuilt content = %q", imgData)
+	}
+}
+
+func TestRawMapStreamOffsets(t *testing.T) {
+	const sectorSize = 512
+	const sectors = 4
+	blk0 := bytes.Repeat([]byte{0x11}, sectorSize)
+	blk2 := bytes.Repeat([]byte{0x22}, sectorSize)
+
+	chunk := buildPartitionChunk(t, 4, map[int][]byte{0: blk0, 2: blk2}, false)
+	var stream []byte
+	chunkOff := int64(len(stream))
+	stream = append(stream, chunk...)
+
+	var hdrTags []byte
+	hdrTags = append(hdrTags, encodeUintTag(tagSectorSize, sectorSize)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagClusterSectors, 1)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagPerChunk, 4)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagEntries, 1)...)
+
+	mapOff := int64(len(stream))
+	stream = append(stream, buildChunkMapRecord(t, hdrTags, []synthMapEntry{
+		{offset: chunkOff, size: uint32(len(chunk))},
+	}, 12, false, false)...)
+	mapEnd := int64(len(stream))
+
+	// Test both raw (no volume trailer) 0xA2B9 (0x20 header) and 0x4468 (0x0c header).
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"raw-windows", wrapSingleWinVolume(stream, true)},
+		{"raw-4468", wrapSingle4468Volume(stream, true)},
+		{"trailer-windows", wrapSingleWinVolume(stream, false)},
+		{"trailer-4468", wrapSingle4468Volume(stream, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			volPath := filepath.Join(t.TempDir(), tc.name+".tib")
+			if err := os.WriteFile(volPath, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cm, err := InspectRawMap(volPath, MapRange{Offset: mapOff, End: mapEnd}, nil)
+			if err != nil {
+				t.Fatalf("InspectRawMap: %v", err)
+			}
+			if len(cm.Chunks) != 1 || cm.Chunks[0].Offset != chunkOff {
+				t.Fatalf("unexpected chunk map: %+v", cm.Chunks)
+			}
+
+			outPath := filepath.Join(t.TempDir(), "out.img")
+			sz := int64(sectors * sectorSize)
+			sum, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
+				Output:   outPath,
+				MapRange: &MapRange{Offset: mapOff, End: mapEnd},
+				Size:     &sz,
+			})
+			if err != nil {
+				t.Fatalf("RebuildRawDisk: %v", err)
+			}
+			if sum.Size != sz {
+				t.Fatalf("size = %d, want %d", sum.Size, sz)
+			}
+			img, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(img[0:512], blk0) ||
+				!isAllZero(img[512:1024]) ||
+				!bytes.Equal(img[1024:1536], blk2) ||
+				!isAllZero(img[1536:2048]) {
+				t.Fatalf("rebuilt image blocks mismatch")
+			}
+		})
+	}
+}
+
+func TestReadTagsBit15AndLongLengths(t *testing.T) {
+	longVal := bytes.Repeat([]byte{0xAB}, 300)
+	var raw []byte
+	raw = append(raw, encodeTag(0x8001, []byte{0x42})...)
+	raw = append(raw, encodeTag(0x0022, longVal)...)
+
+	tags, err := readTags(raw)
+	if err != nil {
+		t.Fatalf("readTags: %v", err)
+	}
+	if !bytes.Equal(tags[0x8001], []byte{0x42}) {
+		t.Fatalf("bit-15 tag value = %x", tags[0x8001])
+	}
+	if !bytes.Equal(tags[0x0022], longVal) {
+		t.Fatalf("long tag length = %d, want 300", len(tags[0x0022]))
+	}
+}
+
+func TestWideAndIndexed64AndSectorOffset(t *testing.T) {
+	const sectorSize = 512
+
+	// 1. 20-byte wide partition map (tagWidePerChunkA) with sector offset tag 5 = 1 (512B padding).
+	blk0 := bytes.Repeat([]byte{0xAA}, sectorSize) // padded away by tagSectorOffset=1
+	blk1 := bytes.Repeat([]byte{0xBB}, sectorSize) // lands at byte 0
+	blk5 := bytes.Repeat([]byte{0xCC}, sectorSize) // lands at byte 4*512
+
+	c0 := buildPartitionChunk(t, 4, map[int][]byte{0: blk0, 1: blk1}, true)
+	c1 := buildPartitionChunk(t, 4, map[int][]byte{1: blk5}, true)
+
+	var stream []byte
+	off0 := int64(len(stream))
+	stream = append(stream, c0...)
+	off1 := int64(len(stream))
+	stream = append(stream, c1...)
+
+	var hdrTags []byte
+	hdrTags = append(hdrTags, encodeUintTag(tagSectorSize, sectorSize)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagClusterSectors, 1)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagWidePerChunkA, 4)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagSectorOffset, 1)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagEntries, 2)...)
+	hdrTags = append(hdrTags, encodeTag(tagUncompressed, nil)...)
+
+	mapOff := int64(len(stream))
+	stream = append(stream, buildChunkMapRecord(t, hdrTags, []synthMapEntry{
+		{offset: off0, size: uint32(len(c0)), key: 0},
+		{offset: off1, size: uint32(len(c1)), key: 4},
+	}, 20, false, true)...)
+	mapEnd := int64(len(stream))
+
+	cm, err := loadChunkMap(bytes.NewReader(stream), mapOff, mapEnd)
+	if err != nil {
+		t.Fatalf("loadChunkMap wide: %v", err)
+	}
+	if cm.ByteOffset != sectorSize || !cm.Uncompressed || cm.Indexed {
+		t.Fatalf("unexpected wide ChunkMap: %+v", cm)
+	}
+	var gotBlocks = make(map[uint64][]byte)
+	for _, c := range cm.Chunks {
+		_, err := decodeChunk(bytes.NewReader(stream), c, cm, func(absBlock uint64, data []byte) error {
+			gotBlocks[absBlock] = bytes.Clone(data)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("decodeChunk wide: %v", err)
+		}
+	}
+	if !bytes.Equal(gotBlocks[1], blk1) || !bytes.Equal(gotBlocks[5], blk5) {
+		t.Fatalf("wide chunk blocks mismatch")
+	}
+
+	// 2. 20-byte indexed64 disk chunk map with high 64-bit block key (> 0xFFFFFFFF).
+	highKey := uint64(0x1_0000_0005)
+	idxBlk := bytes.Repeat([]byte{0xDD}, sectorSize)
+	ic := buildIndexedChunk(t, []struct {
+		idx  uint32
+		data []byte
+	}{{idx: 5, data: idxBlk}}, false)
+
+	var istream []byte
+	ioff := int64(len(istream))
+	istream = append(istream, ic...)
+
+	var ihdr []byte
+	ihdr = append(ihdr, encodeUintTag(tagSectorSize, sectorSize)...)
+	ihdr = append(ihdr, encodeUintTag(tagPerChunk, 8)...)
+	ihdr = append(ihdr, encodeUintTag(tagEntries, 1)...)
+	ihdr = append(ihdr, encodeTag(tagIndexed64, nil)...)
+
+	imapOff := int64(len(istream))
+	istream = append(istream, buildChunkMapRecord(t, ihdr, []synthMapEntry{
+		{offset: ioff, size: uint32(len(ic)), key: highKey},
+	}, 20, true, false)...)
+	imapEnd := int64(len(istream))
+
+	icm, err := loadChunkMap(bytes.NewReader(istream), imapOff, imapEnd)
+	if err != nil {
+		t.Fatalf("loadChunkMap indexed64: %v", err)
+	}
+	if !icm.Indexed || len(icm.Chunks) != 1 || icm.Chunks[0].Block != highKey {
+		t.Fatalf("unexpected indexed64 map: %+v", icm.Chunks)
+	}
+	var emittedBlock uint64
+	if _, err := decodeChunk(bytes.NewReader(istream), icm.Chunks[0], icm, func(absBlock uint64, data []byte) error {
+		emittedBlock = absBlock
+		return nil
+	}); err != nil {
+		t.Fatalf("decodeChunk indexed64: %v", err)
+	}
+	if emittedBlock != highKey {
+		t.Fatalf("emitted block = 0x%x, want 0x%x", emittedBlock, highKey)
+	}
+}
+
+func TestChunkMapValidationErrors(t *testing.T) {
+	// Invalid ranges
+	if _, err := loadChunkMap(bytes.NewReader(nil), -1, 10); err == nil {
+		t.Fatal("expected error for negative start")
+	}
+	if _, err := loadChunkMap(bytes.NewReader(nil), 10, 10); err == nil {
+		t.Fatal("expected error for empty range")
+	}
+	// Missing required tags
+	mMissing := []byte{0}
+	if _, err := loadChunkMap(bytes.NewReader(mMissing), 0, 1); err == nil || !strings.Contains(err.Error(), "missing required tags") {
+		t.Fatalf("missing tags: got %v", err)
+	}
+	// Bad Adler-32 on uncompressed entry table
+	var hdrTags []byte
+	hdrTags = append(hdrTags, encodeUintTag(tagSectorSize, 512)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagClusterSectors, 1)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagPerChunk, 4)...)
+	hdrTags = append(hdrTags, encodeUintTag(tagEntries, 1)...)
+	hdrTags = append(hdrTags, encodeTag(tagUncompressed, nil)...)
+	badMap := buildChunkMapRecord(t, hdrTags, []synthMapEntry{{offset: 0, size: 10}}, 12, false, true)
+	badMap[len(badMap)-1] ^= 0xFF
+	if _, err := loadChunkMap(bytes.NewReader(badMap), 0, int64(len(badMap))); err == nil || !strings.Contains(err.Error(), "Adler-32") {
+		t.Fatalf("bad Adler-32: got %v", err)
+	}
+
+	// Non-increasing key in indexed map
+	table := encodeTransposedTable([]synthMapEntry{
+		{offset: 0, size: 10, key: 5},
+		{offset: 10, size: 10, key: 3},
+	}, 16, true)
+	if _, err := decodeEntries(table, 2, 16, 4, true); err == nil || !strings.Contains(err.Error(), "non-increasing") {
+		t.Fatalf("non-increasing key: got %v", err)
+	}
+
+	// Size 0 in indexed map
+	tableZero := encodeTransposedTable([]synthMapEntry{{offset: 0, size: 0, key: 0}}, 16, true)
+	if _, err := decodeEntries(tableZero, 1, 16, 4, true); err == nil || !strings.Contains(err.Error(), "size 0") {
+		t.Fatalf("zero size in indexed map: got %v", err)
+	}
+
+	// Negative delta offset
+	tableNeg := encodeTransposedTable([]synthMapEntry{{offset: -10, size: 10, key: 0}}, 12, false)
+	if _, err := decodeEntries(tableNeg, 1, 12, 4, false); err == nil || !strings.Contains(err.Error(), "negative offset") {
+		t.Fatalf("negative offset: got %v", err)
+	}
+}
+
+func TestSectorLayoutAndSelectionErrors(t *testing.T) {
+	// Multiple disks rejected
+	_, _, err := selectRebuildMaps([]SliceMap{{Kind: "disk"}, {Kind: "disk"}}, 0)
+	if err == nil || !strings.Contains(err.Error(), "multiple disks") {
+		t.Fatalf("multiple disks: got %v", err)
+	}
+	// Multiple partitions without disk requires -partition
+	_, _, err = selectRebuildMaps([]SliceMap{{Kind: "partition"}, {Kind: "partition"}}, 0)
+	if err == nil || !strings.Contains(err.Error(), "-partition") {
+		t.Fatalf("multiple partitions: got %v", err)
+	}
+	// Out-of-range partition
+	_, _, err = selectRebuildMaps([]SliceMap{{Kind: "partition"}}, 2)
+	if err == nil || !strings.Contains(err.Error(), "no partition 2") {
+		t.Fatalf("out-of-range partition: got %v", err)
+	}
+
+	// Overlapping partitions rejected
+	_, err = computePartitionLayout([]SliceMap{
+		{Kind: "partition", HasFirstSector: true, FirstSector: 1, HasSize: true, Size: 2048},
+		{Kind: "partition", HasFirstSector: true, FirstSector: 2, HasSize: true, Size: 1024},
+	}, 512, 16384)
+	if err == nil || !strings.Contains(err.Error(), "overlapping") {
+		t.Fatalf("overlapping partitions: got %v", err)
+	}
+
+	// Partition extending beyond disk rejected
+	_, err = computePartitionLayout([]SliceMap{
+		{Kind: "partition", HasFirstSector: true, FirstSector: 10, HasSize: true, Size: 4096},
+	}, 512, 4096)
+	if err == nil || !strings.Contains(err.Error(), "beyond the disk") {
+		t.Fatalf("partition beyond disk: got %v", err)
+	}
+
+	// Chunk beyond image size names partition number
+	cm := &ChunkMap{BlockSize: 512, PerChunk: 1, Chunks: []Chunk{{Block: 10}}}
+	if err := checkChunks(cm, 4096, 2); err == nil || !strings.Contains(err.Error(), "partition 2") {
+		t.Fatalf("chunk beyond image: got %v", err)
+	}
+}
+
+func TestGPTGuardrails(t *testing.T) {
+	const sectorSize = 512
+	const totalSectors = 100
+	const diskSize = totalSectors * sectorSize
+
+	// Last sector already has data -> restoreBackupGPT must not overwrite it.
+	f, err := os.CreateTemp(t.TempDir(), "gpt-guard-*.img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(diskSize); err != nil {
+		t.Fatal(err)
+	}
+	hdr := make([]byte, sectorSize)
+	copy(hdr[0:8], "EFI PART")
+	f.WriteAt(hdr, sectorSize)
+	f.WriteAt([]byte("KEEP"), (totalSectors-1)*sectorSize)
+
+	var warns []string
+	if err := restoreBackupGPT(f, sectorSize, diskSize, func(m string) { warns = append(warns, m) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings when last sector is non-zero: %v", warns)
+	}
+	tail, _ := readAtSlice(f, (totalSectors-1)*sectorSize, 4)
+	if string(tail) != "KEEP" {
+		t.Fatalf("last sector was clobbered: %q", tail)
+	}
+}
+
+func TestWinParsersAndCorruptionErrors(t *testing.T) {
+	// Config trailing bytes rejected.
+	cfg := append(buildWinConfigV52(nil), 0x99)
+	if _, err := parseWinConfig(cfg); err == nil {
+		t.Fatal("expected error for trailing bytes in config")
+	}
+
+	// Tree listing malformed input rejected.
+	if _, err := parseWinTreeListing([]byte{1, 0, 0, 0}, winVersion{3, 0}); err == nil {
+		t.Fatal("expected error for truncated tree listing")
+	}
+
+	// Block map merges later maps (overriding offset and size).
+	m1 := map[string]winStream{
+		"": {size: 10, blobs: map[int64]winBlob{0: {recordOffset: 100}, 5: {recordOffset: 200}}},
+	}
+	m2 := map[string]winStream{
+		"": {size: 20, blobs: map[int64]winBlob{5: {recordOffset: 300}, 10: {recordOffset: 400}}},
+	}
+	mergeWinStreams(m1, m2)
+	if m1[""].size != 20 || m1[""].blobs[0].recordOffset != 100 || m1[""].blobs[5].recordOffset != 300 || m1[""].blobs[10].recordOffset != 400 {
+		t.Fatalf("merged block map mismatch: %+v", m1[""])
+	}
+
+	// Bad volume header checksum detected by Verify.
+	dir := t.TempDir()
+	volPath := buildSyntheticWinFileArchive(t, dir, "corrupt.tib", []synthWinFile{
+		{path: "C:/a.txt", name: "a.txt", data: []byte("hello")},
+	})
+	raw, err := os.ReadFile(volPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[0x18] ^= 0xFF // corrupt header Adler-32
+	if err := os.WriteFile(volPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Note: reversing header in volume trailer must still match raw header for discoverWindows,
+	// so also update the reversed checksum byte in the volume trailer.
+	trailerHdrStart := len(raw) - 0x20
+	raw[trailerHdrStart+(0x20-1-0x18)] ^= 0xFF
+	if err := os.WriteFile(volPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arch, err := Open(volPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+	if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("expected header checksum error, got %v", err)
+	}
+}
+
+func TestMacValidationErrors(t *testing.T) {
+	// Record header/trailer size mismatch rejected.
+	badRec := []byte{macFlagBoxes, 8, 0, 0, 1, 2, 3, 4, 0x78, 9, 0, 0}
+	if _, err := readMacRecord(bytes.NewReader(badRec), 0); err == nil || !strings.Contains(err.Error(), "differ") {
+		t.Fatalf("expected header/trailer mismatch, got %v", err)
+	}
+
+	// Backwards extent in Mac entry rejected.
+	nameBytes := encodeUTF16LEBytes("a.txt")
+	var body []byte
+	body = binary.LittleEndian.AppendUint32(body, 0)
+	body = binary.LittleEndian.AppendUint32(body, 4) // extent = 4 (way before end of entry)
+	body = append(body, make([]byte, 8)...)
+	body = binary.LittleEndian.AppendUint16(body, uint16(44+len(nameBytes)))
+	body = binary.LittleEndian.AppendUint16(body, uint16(len(nameBytes)/2))
+	body = append(body, 0, 0, macRegular, 0, 0, 0)
+	body = binary.LittleEndian.AppendUint64(body, 0)
+	body = append(body, make([]byte, 8)...)
+	body = binary.LittleEndian.AppendUint64(body, 0)
+	body = binary.LittleEndian.AppendUint64(body, 0)
+	body = append(body, make([]byte, 4)...)
+	body = append(body, nameBytes...)
+	body = append(body, make([]byte, 35)...)
+	body = binary.LittleEndian.AppendUint32(body, 0) // handlesSize
+	body = append(body, make([]byte, 4)...)
+	c := newCursor(body)
+	if _, err := readMacEntry(&c); err == nil || !strings.Contains(err.Error(), "invalid extent") {
+		t.Fatalf("expected invalid extent error, got %v", err)
+	}
+}
+
+func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
+	// Mismatched archive key across numbered volumes.
+	dir := t.TempDir()
+	v1 := filepath.Join(dir, "bak1.tib")
+	v2 := filepath.Join(dir, "bak2.tib")
+	if err := os.WriteFile(v1, build4468Header(0x11111111, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2, build4468Header(0x22222222, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(v1); err == nil || !strings.Contains(err.Error(), "archive key") {
+		t.Fatalf("expected archive key mismatch, got %v", err)
+	}
+
+	// Bad field checksum (neither CRC-32 nor Adler-32) rejected.
+	dir2 := t.TempDir()
+	badVol := filepath.Join(dir2, "bad1.tib")
+	comp := rawDeflate(t, []byte("payload"))
+	badSum := crc32.ChecksumIEEE([]byte("payload")) ^ adler32.Checksum([]byte("payload")) ^ 0xDEADBEEF
+	field := append([]byte{seqTagPath}, comp...)
+	field = binary.LittleEndian.AppendUint32(field, badSum)
+	if err := os.WriteFile(badVol, append(build4468Header(0x11111111, 1), field...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arch, err := Open(badVol)
+	if err != nil {
+		t.Fatalf("Open badVol: %v", err)
+	}
+	defer arch.Close()
+	if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("expected bad checksum error, got %v", err)
+	}
+}
