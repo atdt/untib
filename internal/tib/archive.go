@@ -79,10 +79,11 @@ type FileArchive interface {
 	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
 }
 
-// DiskArchive is implemented by archives that can rebuild raw disk/partition images.
+// DiskArchive is implemented by archives that can read or rebuild disk/partition images.
 type DiskArchive interface {
 	Archive
 	Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error)
+	OpenDisk(opts DiskOptions) (*Disk, error)
 }
 
 // SupportsEncryption reports whether a is a format that supports Acronis encryption.
@@ -167,6 +168,14 @@ type ExtractOptions struct {
 type ExtractSummary struct {
 	Extracted int
 	Skipped   int
+}
+
+// DiskOptions controls random-access reads over a disk or partition image.
+type DiskOptions struct {
+	Slice     int
+	Partition int
+	Password  PasswordFunc
+	Warn      WarnFunc
 }
 
 // RebuildOptions controls disk or partition image reconstruction.
