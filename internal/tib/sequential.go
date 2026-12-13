@@ -515,7 +515,8 @@ func (w *seqContentWriter) validate() error {
 }
 
 func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time.Time) error {
-	if skipped, err := x.skipIfExists(entry.components, entry.displayPath()); err != nil {
+	disp := entry.displayPath()
+	if skipped, err := x.skipIfExists(entry.components, disp); err != nil {
 		return err
 	} else if skipped {
 		// Advance past the payload field in the sequential volume stream.
@@ -530,12 +531,12 @@ func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time
 
 	cw := &seqContentWriter{target: af.file}
 	if _, err := readCheckedSeqField(chain, seqDefaultMaxOutput, cw); err != nil {
-		return err
+		return fmt.Errorf("%s: %w", disp, err)
 	}
 	if err := cw.validate(); err != nil {
-		return err
+		return fmt.Errorf("%s: %w", disp, err)
 	}
-	return x.commit(af, entry.displayPath(), time.Time{}, mtime)
+	return x.commit(af, disp, time.Time{}, mtime)
 }
 
 func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[seqEntry, error] {

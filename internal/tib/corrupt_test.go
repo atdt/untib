@@ -1,0 +1,846 @@
+package tib
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func copyFixture(t *testing.T, name string) string {
+	t.Helper()
+	return copyFixtureTo(t, t.TempDir(), name)
+}
+
+func copyFixtureTo(t *testing.T, dir, name string) string {
+	t.Helper()
+	src := filepath.Join(fixturesDir(t), name)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+func flipFileByte(t *testing.T, path string, fileOffset int64) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileOffset < 0 || fileOffset >= int64(len(data)) {
+		t.Fatalf("offset %d out of range for %s (%d bytes)", fileOffset, path, len(data))
+	}
+	data[fileOffset] ^= 0xFF
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func volumeHeaderLen(t *testing.T, path string) int64 {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	return rawVolumeHeaderSize(f)
+}
+
+func assertNotExist(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s not to exist, got err=%v", path, err)
+	}
+}
+
+func TestCorruptDiskImageChunk(t *testing.T) {
+	cases := []struct {
+		name      string
+		fixture   string
+		wantInErr string
+	}{
+		{"compressed-gpt", "windows-gpt-disk.tib", "chunk at 0x"},
+		{"uncompressed-fat16", "fat16-partition-no-compression.tib", "Adler-32 mismatch"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vol := copyFixture(t, tc.fixture)
+
+			// Locate the first stored chunk and the volume header offset before mutating.
+			segs, bounds, _, err := openTrailerSegments(vol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hdrLen := volumeHeaderLen(t, vol)
+			loaded, err := loadSectorSlices(segs, bounds, nil, true)
+			if err != nil {
+				segs.Close()
+				t.Fatal(err)
+			}
+			sm := loaded.slices[0].maps[0]
+			cm, err := loadChunkMap(loaded.reader, sm.MapOffset, sm.MapEnd)
+			segs.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := cm.Chunks[0]
+			// Flip a byte near the end of the chunk so it lands past any bitmap prefix
+			// (inside zlib data or the trailing Adler-32 checksum).
+			flipFileByte(t, vol, hdrLen+c.Offset+int64(c.Size)-2)
+
+			arch, err := Open(vol)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer arch.Close()
+
+			// Non-verbose Info still succeeds so the user can inspect the archive layout.
+			if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) == 0 {
+				t.Fatalf("Info on archive with corrupt chunk: rep=%+v err=%v", rep, err)
+			}
+
+			// Verify must report the corrupt chunk.
+			if _, err := arch.Verify(context.Background(), VerifyOptions{Jobs: 2}); err == nil || !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Fatalf("Verify err = %v, want substring %q", err, tc.wantInErr)
+			}
+
+			// Rebuild must fail and leave neither output nor partial file behind.
+			outImg := filepath.Join(t.TempDir(), "rebuilt.img")
+			_, err = arch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
+				Output: outImg,
+				Jobs:   2,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantInErr) {
+				t.Fatalf("Rebuild err = %v, want substring %q", err, tc.wantInErr)
+			}
+			assertNotExist(t, outImg)
+			assertNotExist(t, outImg+partialSuffix)
+		})
+	}
+}
+
+func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
+	cases := []struct {
+		name    string
+		fixture string
+		pw      string
+	}{
+		{"unencrypted-gpt-p1", "windows-gpt-disk.tib", ""},
+		{"encrypted-whole-disk-p1", "whole-disk-aes256-password-tibpass.tib", "tibpass"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vol := copyFixture(t, tc.fixture)
+			var pwFn PasswordFunc
+			if tc.pw != "" {
+				pwFn = StaticPassword(tc.pw)
+			}
+
+			// Rebuild the undamaged partition 1 first as a reference, and locate the
+			// slice directory + partition 1 chunk map range.
+			refImg := filepath.Join(t.TempDir(), "ref.img")
+			refSum, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+				Output:    refImg,
+				Partition: 1,
+				Password:  pwFn,
+			})
+			if err != nil {
+				t.Fatalf("reference rebuild: %v", err)
+			}
+			wantBytes, err := os.ReadFile(refImg)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var dirOff, dirLen uint64
+			var target SliceMap
+			func() {
+				segs, bounds, _, err := openTrailerSegments(vol)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer segs.Close()
+				last := bounds[len(bounds)-1]
+				tags, err := readSectorTrailer(segs, last.end, last.end-last.start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var okOff, okLen bool
+				dirOff, okOff = tagUint(tags, tagOffset)
+				dirLen, okLen = tagUint(tags, tagLength)
+				if !okOff || !okLen || dirLen < 2 {
+					t.Fatalf("missing slice directory tags in %s", tc.fixture)
+				}
+				loaded, err := loadSectorSlices(segs, bounds, pwFn, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, sm := range loaded.slices[0].maps {
+					if sm.Partition == 1 {
+						target = sm
+						break
+					}
+				}
+			}()
+			if target.MapEnd == 0 {
+				t.Fatalf("failed to locate partition 1 map in %s", tc.fixture)
+			}
+
+			// Corrupt the slice directory bytes on disk.
+			hdrLen := volumeHeaderLen(t, vol)
+			raw, err := os.ReadFile(vol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fileDirStart := hdrLen + int64(dirOff)
+			if tc.pw == "" {
+				// Record size 0 triggers immediate malformed slice directory error.
+				raw[fileDirStart] = 0
+				raw[fileDirStart+1] = 0
+			} else {
+				// Corrupt ciphertext across the slice directory so decrypted records fail.
+				for i := range int64(dirLen) {
+					raw[fileDirStart+i] ^= 0xA5
+				}
+			}
+			if err := os.WriteFile(vol, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Normal Info, Verify, and Rebuild must fail cleanly.
+			arch, err := Open(vol)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer arch.Close()
+
+			if _, err := arch.Info(InfoOptions{Password: pwFn}); err == nil {
+				t.Fatal("expected Info to fail on corrupt slice directory")
+			}
+			if _, err := arch.Verify(context.Background(), VerifyOptions{Password: pwFn}); err == nil {
+				t.Fatal("expected Verify to fail on corrupt slice directory")
+			}
+			badOut := filepath.Join(t.TempDir(), "should-not-exist.img")
+			if _, err := arch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
+				Output:    badOut,
+				Partition: 1,
+				Password:  pwFn,
+			}); err == nil {
+				t.Fatal("expected normal Rebuild to fail on corrupt slice directory")
+			}
+			assertNotExist(t, badOut)
+			assertNotExist(t, badOut+partialSuffix)
+
+			// Recovery escape hatch: InspectRawMap and RebuildRawDisk with MapRange
+			// bypass the corrupt slice directory and recover the exact image.
+			mr := MapRange{Offset: target.MapOffset, End: target.MapEnd}
+			cm, err := InspectRawMap(vol, mr, pwFn)
+			if err != nil || len(cm.Chunks) == 0 {
+				t.Fatalf("InspectRawMap on damaged dir: cm=%+v err=%v", cm, err)
+			}
+			recImg := filepath.Join(t.TempDir(), "recovered.img")
+			sz := refSum.Size
+			recSum, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+				Output:   recImg,
+				MapRange: &mr,
+				Size:     &sz,
+				Password: pwFn,
+			})
+			if err != nil {
+				t.Fatalf("RebuildRawDisk recovery: %v", err)
+			}
+			gotBytes, err := os.ReadFile(recImg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recSum.Size != refSum.Size || !bytes.Equal(gotBytes, wantBytes) {
+				t.Fatalf("recovered image differs from undamaged reference")
+			}
+		})
+	}
+}
+
+func TestTruncatedDiskImageRawRecovery(t *testing.T) {
+	vol := copyFixture(t, "windows-gpt-disk.tib")
+
+	// Reference rebuild of partition 1 and its chunk map range.
+	refImg := filepath.Join(t.TempDir(), "ref-p1.img")
+	refSum, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+		Output:    refImg,
+		Partition: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes, err := os.ReadFile(refImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var p1 SliceMap
+	func() {
+		segs, bounds, _, err := openTrailerSegments(vol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer segs.Close()
+		loaded, err := loadSectorSlices(segs, bounds, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sm := range loaded.slices[0].maps {
+			if sm.Partition == 1 {
+				p1 = sm
+				break
+			}
+		}
+	}()
+	if p1.MapEnd == 0 {
+		t.Fatal("failed to locate partition 1 map")
+	}
+
+	// Truncate the archive immediately after partition 1's chunk map, removing
+	// the slice directory, sector trailer, and volume trailer.
+	hdrLen := volumeHeaderLen(t, vol)
+	if err := os.Truncate(vol, hdrLen+p1.MapEnd); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(vol); err == nil || !strings.Contains(err.Error(), "trailer") {
+		t.Fatalf("Open truncated disk image err = %v, want volume trailer error", err)
+	}
+
+	mr := MapRange{Offset: p1.MapOffset, End: p1.MapEnd}
+	if _, err := InspectRawMap(vol, mr, nil); err != nil {
+		t.Fatalf("InspectRawMap on truncated archive: %v", err)
+	}
+	recImg := filepath.Join(t.TempDir(), "recovered-p1.img")
+	sz := refSum.Size
+	if _, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+		Output:   recImg,
+		MapRange: &mr,
+		Size:     &sz,
+	}); err != nil {
+		t.Fatalf("RebuildRawDisk on truncated archive: %v", err)
+	}
+	gotBytes, err := os.ReadFile(recImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatal("recovered partition 1 differs from undamaged reference")
+	}
+}
+
+func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
+	t.Run("v4-inline-data", func(t *testing.T) {
+		vol := copyFixture(t, "files.tib")
+
+		// Locate C:/HELLO.TXT's item metadata record offset in the volume.
+		arch0, err := Open(vol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fa0 := arch0.(*trailerArchive)
+		hdrLen := volumeHeaderLen(t, vol)
+		_, entries, err := fa0.openFileSlice(fa0.slices[0], nil)
+		if err != nil {
+			arch0.Close()
+			t.Fatal(err)
+		}
+		var metaOff int64 = -1
+		for _, e := range entries {
+			if e.displayPath() == "C:/HELLO.TXT" {
+				metaOff = e.metaOffset
+				break
+			}
+		}
+		arch0.Close()
+		if metaOff < 0 {
+			t.Fatal("failed to locate C:/HELLO.TXT in files.tib")
+		}
+
+		// Corrupt a byte inside the file's record chain.
+		flipFileByte(t, vol, hdrLen+metaOff+2)
+
+		arch, err := Open(vol)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer arch.Close()
+
+		// Info and List still succeed because slice metadata is intact.
+		if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) != 1 {
+			t.Fatalf("Info: rep=%+v err=%v", rep, err)
+		}
+		var listed int
+		for _, err := range arch.(FileArchive).List(ListOptions{}) {
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			listed++
+		}
+		if listed == 0 {
+			t.Fatal("List returned 0 items")
+		}
+
+		// Verify fails and identifies HELLO.TXT.
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "HELLO.TXT") {
+			t.Fatalf("Verify err = %v, want error naming HELLO.TXT", err)
+		}
+
+		// Full Extract fails naming HELLO.TXT and leaves neither the corrupt file
+		// nor its .untib-partial file on disk.
+		destAll := t.TempDir()
+		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: destAll})
+		if err == nil || !strings.Contains(err.Error(), "HELLO.TXT") {
+			t.Fatalf("Extract err = %v, want error naming HELLO.TXT", err)
+		}
+		assertNotExist(t, filepath.Join(destAll, "C", "HELLO.TXT"))
+		assertNotExist(t, filepath.Join(destAll, "C", "HELLO.TXT"+partialSuffix))
+
+		// Healthy files in the same archive — including EMPTY.TXT immediately
+		// preceding the corrupted HELLO.TXT — remain recoverable via -match.
+		destHealthy := t.TempDir()
+		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+			Dest:  destHealthy,
+			Match: "EMPTY.TXT",
+		})
+		if err != nil {
+			t.Fatalf("Extract adjacent healthy file: %v", err)
+		}
+		if sum.Extracted != 2 { // C/ and D/ EMPTY.TXT
+			t.Fatalf("extracted = %d, want 2", sum.Extracted)
+		}
+		hashes := hashTree(t, destHealthy)
+		if hashes["C/EMPTY.TXT"] != sourceFilesSHA256["C/EMPTY.TXT"] {
+			t.Fatalf("recovered adjacent healthy file hash mismatch: %v", hashes)
+		}
+	})
+
+	t.Run("blob-record-data", func(t *testing.T) {
+		vol := buildSyntheticWinFileArchive(t, t.TempDir(), "blobs.tib", []synthWinFile{
+			{path: "C:/bad.txt", name: "bad.txt", data: []byte("corrupted-blob-payload")},
+			{path: "C:/good.txt", name: "good.txt", data: []byte("healthy-blob-payload")},
+		})
+
+		arch0, err := Open(vol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fa0 := arch0.(*trailerArchive)
+		hdrLen := volumeHeaderLen(t, vol)
+		dr, entries, err := fa0.openFileSlice(fa0.slices[0], nil)
+		if err != nil {
+			arch0.Close()
+			t.Fatal(err)
+		}
+		var blobOff int64 = -1
+		for _, e := range entries {
+			if e.name == "bad.txt" {
+				item, err := readWinItem(dr, e)
+				if err != nil {
+					arch0.Close()
+					t.Fatal(err)
+				}
+				for _, b := range item.streams[""].blobs {
+					blobOff = b.recordOffset
+					break
+				}
+			}
+		}
+		arch0.Close()
+		if blobOff < 0 {
+			t.Fatal("failed to locate bad.txt blob")
+		}
+
+		// Corrupt a byte inside bad.txt's compressed blob (past the 1-byte type tag).
+		flipFileByte(t, vol, hdrLen+blobOff+4)
+
+		arch, err := Open(vol)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer arch.Close()
+
+		// Verify fails naming bad.txt.
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "bad.txt") {
+			t.Fatalf("Verify err = %v, want error naming bad.txt", err)
+		}
+
+		// Full Extract fails naming bad.txt and leaves no partial/final file.
+		destAll := t.TempDir()
+		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: destAll})
+		if err == nil || !strings.Contains(err.Error(), "bad.txt") {
+			t.Fatalf("Extract err = %v, want error naming bad.txt", err)
+		}
+		assertNotExist(t, filepath.Join(destAll, "C", "bad.txt"))
+		assertNotExist(t, filepath.Join(destAll, "C", "bad.txt"+partialSuffix))
+
+		// Healthy blob-backed file in the same archive remains recoverable via -match.
+		destHealthy := t.TempDir()
+		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+			Dest:  destHealthy,
+			Match: "good.txt",
+		})
+		if err != nil || sum.Extracted != 1 {
+			t.Fatalf("Extract healthy file: sum=%+v err=%v", sum, err)
+		}
+		got, err := os.ReadFile(filepath.Join(destHealthy, "C", "good.txt"))
+		if err != nil || string(got) != "healthy-blob-payload" {
+			t.Fatalf("recovered good.txt = %q, err = %v", got, err)
+		}
+	})
+}
+
+func TestCorruptWinMetadataAndTruncation(t *testing.T) {
+	t.Run("corrupt-listing-metadata", func(t *testing.T) {
+		vol := copyFixture(t, "files.tib")
+		arch, err := Open(vol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fa := arch.(*trailerArchive)
+		hdrLen := volumeHeaderLen(t, vol)
+		var listingStart int64 = -1
+		for _, rec := range fa.slices[0].records {
+			if rec.typ == recListing {
+				listingStart = rec.start
+				break
+			}
+		}
+		arch.Close()
+		if listingStart < 0 {
+			t.Fatal("listing record not found")
+		}
+		flipFileByte(t, vol, hdrLen+listingStart+5)
+		if _, err := Open(vol); err == nil {
+			t.Fatal("expected Open to fail on corrupt listing metadata")
+		}
+	})
+
+	t.Run("truncated-mid-stream", func(t *testing.T) {
+		vol := copyFixture(t, "files.tib")
+		st, err := os.Stat(vol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(vol, st.Size()/2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(vol); err == nil || !strings.Contains(err.Error(), "trailer") {
+			t.Fatalf("Open truncated files.tib err = %v, want volume trailer error", err)
+		}
+	})
+
+	t.Run("corrupt-header-breaks-trailer-mirror", func(t *testing.T) {
+		vol := copyFixture(t, "files.tib")
+		flipFileByte(t, vol, 0x18)
+		if _, err := Open(vol); err == nil || !strings.Contains(err.Error(), "trailer") {
+			t.Fatalf("Open with broken header/trailer mirror err = %v", err)
+		}
+	})
+
+	t.Run("empty-and-tiny-files", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, tc := range []struct {
+			name string
+			data []byte
+		}{
+			{"empty.tib", nil},
+			{"tiny.tib", []byte{0xce, 0x24, 0xb9}},
+		} {
+			p := filepath.Join(dir, tc.name)
+			if err := os.WriteFile(p, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(p); err == nil || !strings.Contains(err.Error(), "not a .tib volume") {
+				t.Fatalf("Open(%s) err = %v", tc.name, err)
+			}
+		}
+	})
+}
+
+func TestMissingSplitVolumes(t *testing.T) {
+	t.Run("windows-missing-middle", func(t *testing.T) {
+		dir := t.TempDir()
+		v1 := copyFixtureTo(t, dir, "files-split-4kb-volume1.tib")
+		copyFixtureTo(t, dir, "files-split-4kb-volume3.tib")
+		if _, err := Open(v1); err == nil || !strings.Contains(err.Error(), "volume 2") || !strings.Contains(err.Error(), "missing") {
+			t.Fatalf("Open err = %v, want missing volume 2", err)
+		}
+	})
+
+	t.Run("windows-missing-last-trailer", func(t *testing.T) {
+		dir := t.TempDir()
+		v1 := copyFixtureTo(t, dir, "files-split-4kb-volume1.tib")
+		copyFixtureTo(t, dir, "files-split-4kb-volume2.tib")
+		if _, err := Open(v1); err == nil || !strings.Contains(err.Error(), "trailer") {
+			t.Fatalf("Open err = %v, want missing volume trailer error", err)
+		}
+	})
+
+	t.Run("4468-disk-missing-middle", func(t *testing.T) {
+		dir := t.TempDir()
+		v1 := copyFixtureTo(t, dir, "whole-disk-split-64kb-volume1.tib")
+		copyFixtureTo(t, dir, "whole-disk-split-64kb-volume3.tib")
+		if _, err := Open(v1); err == nil || !strings.Contains(err.Error(), "volume 2") || !strings.Contains(err.Error(), "missing") {
+			t.Fatalf("Open err = %v, want missing volume 2", err)
+		}
+	})
+
+	t.Run("4468-disk-missing-last-trailer", func(t *testing.T) {
+		dir := t.TempDir()
+		v1 := copyFixtureTo(t, dir, "whole-disk-split-64kb-volume1.tib")
+		copyFixtureTo(t, dir, "whole-disk-split-64kb-volume2.tib")
+		arch, err := Open(v1)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer arch.Close()
+		var warns []string
+		rep, err := arch.Info(InfoOptions{Warn: func(m string) { warns = append(warns, m) }})
+		if err != nil || len(rep.Volumes) != 2 || len(warns) == 0 {
+			t.Fatalf("Info expected 2 volumes + warning, got rep=%+v warns=%v err=%v", rep, warns, err)
+		}
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
+			t.Fatal("expected Verify to fail on missing final volume")
+		}
+	})
+}
+
+func packSeqField(t *testing.T, tag byte, payload []byte) []byte {
+	t.Helper()
+	comp := rawDeflate(t, payload)
+	out := append([]byte{tag}, comp...)
+	return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(payload))
+}
+
+func packSeqPath(t *testing.T, name string, kind byte, depth uint32) []byte {
+	t.Helper()
+	u := encodeUTF16LEBytes(name)
+	var b []byte
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(u)/2))
+	b = append(b, u...)
+	b = append(b, kind)
+	b = binary.LittleEndian.AppendUint32(b, depth)
+	return packSeqField(t, seqTagPath, b)
+}
+
+func buildSeqSection(t *testing.T, baseLogical int64, files []struct {
+	name string
+	data []byte
+}) (section []byte, payloadOffsets []int) {
+	t.Helper()
+	packPayload := func(content []byte) []byte {
+		var b []byte
+		b = binary.LittleEndian.AppendUint32(b, seqContentStream)
+		b = binary.LittleEndian.AppendUint32(b, 0)
+		b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
+		b = binary.LittleEndian.AppendUint32(b, 0)
+		b = append(b, content...)
+		return packSeqField(t, seqTagPayload, b)
+	}
+
+	offRoot := uint64(baseLogical) + uint64(len(section))
+	section = append(section, packSeqPath(t, `C:\`, seqKindDir, 0)...)
+
+	type catEntry struct {
+		name string
+		off  uint64
+	}
+	var catEntries []catEntry
+	for _, f := range files {
+		offFile := uint64(baseLogical) + uint64(len(section))
+		section = append(section, packSeqPath(t, f.name, seqKindFile, 1)...)
+		payloadOffsets = append(payloadOffsets, len(section))
+		section = append(section, packPayload(f.data)...)
+		catEntries = append(catEntries, catEntry{name: f.name, off: offFile})
+	}
+	catEntries = append(catEntries, catEntry{name: `C:\`, off: offRoot})
+
+	var cat []byte
+	cat = binary.LittleEndian.AppendUint32(cat, 1)
+	cat = binary.LittleEndian.AppendUint32(cat, uint32(len(catEntries)))
+	cat = binary.LittleEndian.AppendUint32(cat, 1)
+	cat = binary.LittleEndian.AppendUint32(cat, 1)
+	cat = append(cat, make([]byte, 16)...)
+	for _, ce := range catEntries {
+		u := encodeUTF16LEBytes(ce.name)
+		for range 2 {
+			cat = binary.LittleEndian.AppendUint32(cat, uint32(len(u)/2))
+			cat = append(cat, u...)
+		}
+		meta := make([]byte, seqCatalogMinMeta)
+		binary.LittleEndian.PutUint64(meta[0:8], uint64(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).UnixMilli()))
+		binary.LittleEndian.PutUint64(meta[12:20], ce.off)
+		cat = append(cat, meta...)
+	}
+
+	section = append(section, packSeqField(t, seqTagCatalog, cat)...)
+	section = append(section, packSeqField(t, seqTagEnd, nil)...)
+	return section, payloadOffsets
+}
+
+func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
+	sec1, payloadOffs1 := buildSeqSection(t, 0, []struct {
+		name string
+		data []byte
+	}{
+		{"hello.txt", []byte("slice-one-hello")},
+	})
+	sec2, _ := buildSeqSection(t, int64(len(sec1))+header4468Size, []struct {
+		name string
+		data []byte
+	}{
+		{"added.txt", []byte("slice-two-added")},
+	})
+
+	t.Run("incomplete-trailing-snapshot", func(t *testing.T) {
+		dir := t.TempDir()
+		vol1 := filepath.Join(dir, "bak1.tib")
+		vol2 := filepath.Join(dir, "bak2.tib")
+		if err := os.WriteFile(vol1, append(build4468Header(0x12345678, 1), sec1...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Truncate slice 2 mid-stream so its catalog/end record is missing.
+		if err := os.WriteFile(vol2, append(build4468Header(0x12345678, 2), sec2[:len(sec2)/2]...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		arch, err := Open(vol1)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer arch.Close()
+
+		// Info lists the complete slice 1 and warns about the incomplete trailing snapshot.
+		var infoWarns []string
+		rep, err := arch.Info(InfoOptions{Warn: func(m string) { infoWarns = append(infoWarns, m) }})
+		if err != nil {
+			t.Fatalf("Info: %v", err)
+		}
+		if len(rep.Slices) != 1 || len(infoWarns) != 1 || !strings.Contains(infoWarns[0], "incomplete trailing snapshot") {
+			t.Fatalf("Info: slices=%d warns=%v", len(rep.Slices), infoWarns)
+		}
+
+		// List warns and falls back to slice 1.
+		var listWarns []string
+		var paths []string
+		for item, err := range arch.(FileArchive).List(ListOptions{Warn: func(m string) { listWarns = append(listWarns, m) }}) {
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			paths = append(paths, item.Path)
+		}
+		if len(listWarns) != 1 || !strings.Contains(strings.Join(paths, ","), "C:/hello.txt") {
+			t.Fatalf("List: paths=%v warns=%v", paths, listWarns)
+		}
+
+		// Extract warns and recovers slice 1 cleanly.
+		dest := t.TempDir()
+		var extWarns []string
+		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+			Dest: dest,
+			Warn: func(m string) { extWarns = append(extWarns, m) },
+		})
+		if err != nil || sum.Extracted != 1 || len(extWarns) != 1 {
+			t.Fatalf("Extract: sum=%+v warns=%v err=%v", sum, extWarns, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dest, "C", "hello.txt"))
+		if err != nil || string(got) != "slice-one-hello" {
+			t.Fatalf("extracted = %q, err = %v", got, err)
+		}
+
+		// Full Verify rejects the incomplete trailing snapshot; slice-1 Verify succeeds.
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
+			t.Fatal("expected full Verify to fail on incomplete trailing snapshot")
+		} else if _, ok := errors.AsType[*seqIncomplete](err); !ok {
+			t.Fatalf("Verify err = %T (%v), want *seqIncomplete", err, err)
+		}
+		if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err != nil {
+			t.Fatalf("Verify slice 1: %v", err)
+		}
+	})
+
+	t.Run("corrupt-payload-in-slice", func(t *testing.T) {
+		dir := t.TempDir()
+		vol1 := filepath.Join(dir, "bak1.tib")
+		raw := append(build4468Header(0x12345678, 1), sec1...)
+		// Flip a byte inside hello.txt's deflate payload.
+		raw[int(header4468Size)+payloadOffs1[0]+4] ^= 0xFF
+		if err := os.WriteFile(vol1, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		arch, err := Open(vol1)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer arch.Close()
+
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
+			t.Fatal("expected Verify to fail on corrupt payload")
+		}
+
+		dest := t.TempDir()
+		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+		if err == nil {
+			t.Fatal("expected Extract to fail on corrupt payload")
+		}
+		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"))
+		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"+partialSuffix))
+	})
+
+	t.Run("corrupt-payload-length-names-file", func(t *testing.T) {
+		// Valid DEFLATE stream whose WIN32_STREAM_ID declares more bytes than present.
+		dir := t.TempDir()
+		vol1 := filepath.Join(dir, "bak1.tib")
+		var badPayload []byte
+		badPayload = binary.LittleEndian.AppendUint32(badPayload, seqContentStream)
+		badPayload = binary.LittleEndian.AppendUint32(badPayload, 0)
+		badPayload = binary.LittleEndian.AppendUint64(badPayload, 100) // claims 100 bytes
+		badPayload = binary.LittleEndian.AppendUint32(badPayload, 0)
+		badPayload = append(badPayload, []byte("short")...) // only 5 bytes
+
+		var stream []byte
+		stream = append(stream, packSeqPath(t, `C:\`, seqKindDir, 0)...)
+		stream = append(stream, packSeqPath(t, "hello.txt", seqKindFile, 1)...)
+		stream = append(stream, packSeqField(t, seqTagPayload, badPayload)...)
+		stream = append(stream, packSeqField(t, seqTagEnd, nil)...)
+
+		if err := os.WriteFile(vol1, append(build4468Header(0x12345678, 1), stream...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		arch, err := Open(vol1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch.Close()
+
+		dest := t.TempDir()
+		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+			Dest:  dest,
+			Slice: 1,
+		})
+		if err == nil || !strings.Contains(err.Error(), "hello.txt") {
+			t.Fatalf("Extract err = %v, want error naming hello.txt", err)
+		}
+		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"))
+		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"+partialSuffix))
+	})
+}

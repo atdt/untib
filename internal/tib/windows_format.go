@@ -589,7 +589,7 @@ type winItem struct {
 func readWinItem(r sizedReaderAt, e winEntry) (winItem, error) {
 	first, err := readWinRecord(r, e.metaOffset, defaultMaxRecordSize)
 	if err != nil {
-		return winItem{}, err
+		return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
 	}
 	if first.typ != recFirstMeta {
 		return winItem{}, fmt.Errorf("%s: meta offset 0x%x holds a %s record", e.displayPath(), e.metaOffset, winRecordTypeName(first.typ))
@@ -597,21 +597,26 @@ func readWinItem(r sizedReaderAt, e winEntry) (winItem, error) {
 	attrs := make(map[byte][]byte)
 	streams := make(map[string]winStream)
 	for p := first.end; p < r.Size(); {
+		var head [1]byte
+		n, err := r.ReadAt(head[:], p)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
+		}
+		if n == 0 || (head[0] != recBlockMap && !isAttrType(head[0])) {
+			return winItem{attrs: attrs, streams: streams}, nil
+		}
 		rec, err := readWinRecord(r, p, defaultMaxRecordSize)
 		if err != nil {
-			return winItem{}, err
+			return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
 		}
-		switch {
-		case rec.typ == recBlockMap:
+		if rec.typ == recBlockMap {
 			bm, err := parseBlockMap(rec.data)
 			if err != nil {
-				return winItem{}, err
+				return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
 			}
 			mergeWinStreams(streams, bm)
-		case isAttrType(rec.typ):
+		} else {
 			attrs[rec.typ] = rec.data
-		default:
-			return winItem{attrs: attrs, streams: streams}, nil
 		}
 		p = rec.end
 	}
@@ -647,7 +652,7 @@ func readWinBlob(r sizedReaderAt, path string, off int64, blob winBlob, streamSi
 		if errors.Is(err, errDecompressedLimit) && rem < defaultMaxRecordSize {
 			return nil, [16]byte{}, fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
 		}
-		return nil, [16]byte{}, err
+		return nil, [16]byte{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if rec.typ != recBlob {
 		return nil, [16]byte{}, fmt.Errorf("%s: block map points at a %s record", path, winRecordTypeName(rec.typ))
