@@ -2,14 +2,90 @@ package tib
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/zlib"
 	"crypto/md5"
 	"encoding/binary"
 	"hash/adler32"
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"unicode/utf16"
 )
+
+func fixturesDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join("..", "..", "testdata", "fixtures")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("fixtures directory not found at %s: %v", dir, err)
+	}
+	return dir
+}
+
+func encodeUTF16LEBytes(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	out := make([]byte, len(u)*2)
+	for i, c := range u {
+		binary.LittleEndian.PutUint16(out[2*i:], c)
+	}
+	return out
+}
+
+func zlibCompress(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zlib.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func rawDeflate(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func buildWinHeader(archiveKey, volKey [4]byte, seq uint32) []byte {
+	h := make([]byte, 0x20)
+	binary.LittleEndian.PutUint32(h[0:4], magicA2B9)
+	binary.LittleEndian.PutUint16(h[4:6], 0x20)
+	binary.LittleEndian.PutUint16(h[6:8], variantWindows)
+	copy(h[8:12], archiveKey[:])
+	copy(h[16:20], volKey[:])
+	binary.LittleEndian.PutUint32(h[0x14:0x18], seq)
+	binary.LittleEndian.PutUint32(h[0x1C:0x20], 32)
+	binary.LittleEndian.PutUint32(h[0x18:0x1C], adler32.Checksum(h))
+	return h
+}
+
+func buildWinTrailer(hdr []byte, entries []trailerEntry) []byte {
+	var out []byte
+	for _, e := range entries {
+		out = append(out, e.volumeKey[:]...)
+		out = binary.LittleEndian.AppendUint64(out, e.size)
+	}
+	for _, b := range slices.Backward(hdr) {
+		out = append(out, b)
+	}
+	return out
+}
 
 func encodeTag(tag uint16, val []byte) []byte {
 	var out []byte

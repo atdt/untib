@@ -10,12 +10,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"hash/adler32"
 	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -275,7 +273,7 @@ func TestDecryptReaderRandomAccess(t *testing.T) {
 		cipher.NewCBCEncrypter(blk, iv).CryptBlocks(ctBuf, pt)
 		raw := append(bytes.Clone(iv), ctBuf...)
 
-		dr, err := newDecryptReader(bytes.NewReader(raw), int64(len(raw)), dataKey{cipher: ct, key: key})
+		dr, err := newDecryptReader(bytes.NewReader(raw), dataKey{cipher: ct, key: key})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,31 +293,6 @@ func TestDecryptReaderRandomAccess(t *testing.T) {
 			}
 		}
 	}
-}
-
-func buildWinHeader(archiveKey, volKey [4]byte, seq uint32) []byte {
-	h := make([]byte, 0x20)
-	binary.LittleEndian.PutUint32(h[0:4], magicA2B9)
-	binary.LittleEndian.PutUint16(h[4:6], 0x20)
-	binary.LittleEndian.PutUint16(h[6:8], variantWindows)
-	copy(h[8:12], archiveKey[:])
-	copy(h[16:20], volKey[:])
-	binary.LittleEndian.PutUint32(h[0x14:0x18], seq)
-	binary.LittleEndian.PutUint32(h[0x1C:0x20], 32)
-	binary.LittleEndian.PutUint32(h[0x18:0x1C], adler32.Checksum(h))
-	return h
-}
-
-func buildWinTrailer(hdr []byte, entries []trailerEntry) []byte {
-	var out []byte
-	for _, e := range entries {
-		out = append(out, e.volumeKey[:]...)
-		out = binary.LittleEndian.AppendUint64(out, e.size)
-	}
-	for _, b := range slices.Backward(hdr) {
-		out = append(out, b)
-	}
-	return out
 }
 
 func TestDiscoverWindowsAndSegments(t *testing.T) {

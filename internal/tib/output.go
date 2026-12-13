@@ -13,26 +13,6 @@ import (
 
 const partialSuffix = ".untib-partial"
 
-// FormatSize formats a byte count in binary units (B, KiB, MiB, GiB, TiB).
-func FormatSize(n int64) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	value := float64(n)
-	for _, unit := range []string{"B", "KiB", "MiB", "GiB"} {
-		if value < 1024 {
-			return fmt.Sprintf("%.1f %s", value, unit)
-		}
-		value /= 1024
-	}
-	return fmt.Sprintf("%.1f TiB", value)
-}
-
-// FormatTimestamp formats t as an RFC3339 UTC second timestamp.
-func FormatTimestamp(t time.Time) string {
-	return t.UTC().Format(time.RFC3339)
-}
-
 func isDrive(component string) bool {
 	if len(component) != 2 && len(component) != 3 {
 		return false
@@ -290,7 +270,7 @@ func (af *rootAtomicFile) close() error {
 	return errors.Join(errs...)
 }
 
-func (x *extractor) commit(af *rootAtomicFile, dispPath string, mtime, atime time.Time) error {
+func (x *extractor) commit(af *rootAtomicFile, dispPath string, atime, mtime time.Time) error {
 	f := af.file
 	af.file = nil
 	if err := f.Close(); err != nil {

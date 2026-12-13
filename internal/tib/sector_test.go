@@ -82,8 +82,9 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 		t.Fatal(err)
 	}
 	rf.file.Write([]byte("world"))
-	ts := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
-	if err := x.commit(rf, displayPath(comps), ts, ts); err != nil {
+	atime := time.Date(2024, 5, 5, 1, 2, 3, 0, time.UTC)
+	mtime := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+	if err := x.commit(rf, displayPath(comps), atime, mtime); err != nil {
 		t.Fatal(err)
 	}
 	rf.close()
@@ -94,8 +95,8 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 		t.Fatalf("extracted content = %q, err = %v", got, err)
 	}
 	st, _ := os.Stat(gotPath)
-	if !st.ModTime().UTC().Equal(ts) {
-		t.Fatalf("mtime = %v, want %v", st.ModTime().UTC(), ts)
+	if !st.ModTime().UTC().Equal(mtime) {
+		t.Fatalf("mtime = %v, want %v", st.ModTime().UTC(), mtime)
 	}
 
 	// Second commit of the same path skips gracefully.
@@ -186,19 +187,6 @@ func TestRestoreBackupGPT(t *testing.T) {
 	}
 }
 
-func fixturesDir(t *testing.T) string {
-	t.Helper()
-	dir := filepath.Join("..", "..", "testdata", "fixtures")
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("fixtures directory not found at %s: %v", dir, err)
-	}
-	return dir
-}
-
-func fixedPassword(pw string) PasswordFunc {
-	return func(string) (string, error) { return pw, nil }
-}
-
 func TestRealDiskImageFixtures(t *testing.T) {
 	fix := fixturesDir(t)
 
@@ -238,7 +226,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 			volPath := filepath.Join(fix, tc.file)
 			var pwFn PasswordFunc
 			if tc.pw != "" {
-				pwFn = fixedPassword(tc.pw)
+				pwFn = StaticPassword(tc.pw)
 			}
 
 			// Rebuild sequentially and in parallel; verify byte-for-byte identical output.
@@ -302,11 +290,11 @@ func TestRealDiskImageFixtures(t *testing.T) {
 			}
 			var totalChunks int
 			for _, sl := range chosen {
-				_, c, _, err := v.verifyMaps(context.Background(), loaded.reader, sl.maps, 4)
+				counts, err := v.verifyMaps(context.Background(), loaded.reader, sl.maps, 4)
 				if err != nil {
 					t.Fatalf("verifyMaps: %v", err)
 				}
-				totalChunks += c
+				totalChunks += counts.chunks
 			}
 			if totalChunks == 0 {
 				t.Fatalf("verified 0 chunks")
@@ -317,7 +305,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	// Wrong password must return ErrWrongPassword.
 	_, err := RebuildRawDisk(context.Background(), filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), RebuildOptions{
 		Output:   filepath.Join(t.TempDir(), "bad.img"),
-		Password: fixedPassword("wrong"),
+		Password: StaticPassword("wrong"),
 	})
 	if !errors.Is(err, ErrWrongPassword) {
 		t.Fatalf("wrong password err = %v, want ErrWrongPassword", err)

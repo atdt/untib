@@ -2,8 +2,6 @@ package tib
 
 import (
 	"bytes"
-	"compress/flate"
-	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -17,7 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf16"
 )
 
 var sourceFilesSHA256 = map[string]string{
@@ -130,7 +127,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 
 			var pwFn PasswordFunc
 			if tc.pw != "" {
-				pwFn = fixedPassword(tc.pw)
+				pwFn = StaticPassword(tc.pw)
 			}
 
 			// Info without password must succeed and report encryption method.
@@ -181,44 +178,6 @@ func TestRealFileLevelFixtures(t *testing.T) {
 			}
 		})
 	}
-}
-
-func encodeUTF16LEBytes(s string) []byte {
-	u := utf16.Encode([]rune(s))
-	out := make([]byte, len(u)*2)
-	for i, c := range u {
-		binary.LittleEndian.PutUint16(out[2*i:], c)
-	}
-	return out
-}
-
-func zlibCompress(t *testing.T, data []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zlib.NewWriter(&buf)
-	if _, err := zw.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-func rawDeflate(t *testing.T, data []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	fw, err := flate.NewWriter(&buf, flate.DefaultCompression)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fw.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := fw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
 }
 
 func TestSyntheticMacArchive(t *testing.T) {

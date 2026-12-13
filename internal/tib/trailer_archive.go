@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"os"
@@ -13,9 +14,21 @@ import (
 	"time"
 )
 
+var (
+	trailerSector = [4]byte{0x2b, 0x8a, 0xe1, 0x94}
+	trailerFile   = [4]byte{0x2c, 0x8a, 0xe1, 0x94}
+)
+
+type sliceForm uint8
+
+const (
+	formFile sliceForm = iota
+	formSector
+)
+
 type trailerSlice struct {
 	volumes    []string
-	form       string // "file" or "sector"
+	form       sliceForm
 	start      int64
 	end        int64
 	metaOffset int64
@@ -32,7 +45,13 @@ type trailerArchive struct {
 
 func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive, error) {
 	segs := newSegments()
-	slices := make([]trailerSlice, 0, len(groups))
+	ok := false
+	defer func() {
+		if !ok {
+			segs.Close()
+		}
+	}()
+	found := make([]trailerSlice, 0, len(groups))
 	for _, vols := range groups {
 		start := segs.Size()
 		paths := make([]string, len(vols))
@@ -45,51 +64,50 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 			var err error
 			trailer, err = readAtSlice(segs, segs.Size()-4, 4)
 			if err != nil {
-				segs.Close()
 				return nil, err
 			}
 		}
 		switch {
 		case bytes.Equal(trailer, trailerSector[:]):
-			slices = append(slices, trailerSlice{
+			found = append(found, trailerSlice{
 				volumes: paths,
-				form:    "sector",
+				form:    formSector,
 				start:   start,
 				end:     segs.Size(),
 			})
 		case bytes.Equal(trailer, trailerFile[:]):
 			if segs.Size()-start < fileTrailerSize {
-				segs.Close()
 				return nil, fmt.Errorf("slice ending in %s is truncated", paths[len(paths)-1])
 			}
 			rawMeta, err := readAtSlice(segs, segs.Size()-fileTrailerSize, 8)
 			if err != nil {
-				segs.Close()
 				return nil, err
 			}
 			c := newCursor(rawMeta)
 			meta := int64(c.u64Low48())
+			if c.err != nil {
+				return nil, fmt.Errorf("slice ending in %s is truncated", paths[len(paths)-1])
+			}
 			recs, err := readWinMetadata(segs, meta)
 			if err != nil {
-				segs.Close()
 				return nil, err
 			}
-			slices = append(slices, trailerSlice{
+			found = append(found, trailerSlice{
 				volumes:    paths,
-				form:       "file",
+				form:       formFile,
 				start:      start,
 				end:        segs.Size(),
 				metaOffset: meta,
 				records:    recs,
 			})
 		default:
-			segs.Close()
 			return nil, fmt.Errorf("slice ending in %s: unknown trailer %x", paths[len(paths)-1], trailer)
 		}
 	}
+	ok = true
 	return &trailerArchive{
 		segs:     segs,
-		slices:   slices,
+		slices:   found,
 		magic:    headerMagic,
 	}, nil
 }
@@ -101,7 +119,7 @@ func (a *trailerArchive) isDiskOnly() bool {
 		return false
 	}
 	for _, s := range a.slices {
-		if s.form != "sector" {
+		if s.form != formSector {
 			return false
 		}
 	}
@@ -113,7 +131,7 @@ func (a *trailerArchive) fileSlice(number int) (trailerSlice, error) {
 	if err != nil {
 		return trailerSlice{}, err
 	}
-	if s.form != "file" {
+	if s.form != formFile {
 		return trailerSlice{}, ErrDiskImage
 	}
 	return s, nil
@@ -127,15 +145,12 @@ func (a *trailerArchive) sliceBounds() []sliceBounds {
 	return bounds
 }
 
-func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
-	if configs == nil {
-		var err error
-		configs, err = sliceConfigs(s)
-		if err != nil {
-			return nil, nil, err
-		}
+func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
+	configs, err := sliceConfigs(s.records)
+	if err != nil {
+		return nil, nil, err
 	}
-	method, cfg := sliceEncryption(s, configs)
+	method, cfg := sliceEncryption(s.records, configs)
 	parse := func(data []byte) ([]winEntry, error) {
 		if cfg != nil && cfg.version.cmp(4, 0) < 0 {
 			return parseWinTreeListing(data, cfg.version)
@@ -160,7 +175,7 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFu
 		if err != nil {
 			return nil, nil, err
 		}
-		dr, err := newDecryptReader(a.segs, a.segs.Size(), dk)
+		dr, err := newDecryptReader(a.segs, dk)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -203,7 +218,7 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFu
 
 	active := make([]winEntry, 0, len(rawEntries))
 	for _, e := range rawEntries {
-		if e.state != 3 && e.state != 4 {
+		if e.state != winStateDeleted && e.state != winStateDeletedPrior {
 			active = append(active, e)
 		}
 	}
@@ -240,6 +255,21 @@ func (a *trailerArchive) verifyVolumeHeaders() error {
 	return nil
 }
 
+func buildMapInfos(r io.ReaderAt, sliceMaps []SliceMap, verbose bool) ([]MapInfo, error) {
+	out := make([]MapInfo, len(sliceMaps))
+	for i, sm := range sliceMaps {
+		out[i].SliceMap = sm
+		if verbose {
+			cm, err := loadChunkMap(r, sm.MapOffset, sm.MapEnd)
+			if err != nil {
+				return nil, err
+			}
+			out[i].Detail = cm
+		}
+	}
+	return out, nil
+}
+
 func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	prefix := "Windows"
 	magic := a.magic
@@ -252,7 +282,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	}
 
 	hasSector := slices.ContainsFunc(a.slices, func(s trailerSlice) bool {
-		return s.form == "sector"
+		return s.form == formSector
 	})
 	kind := "file-level"
 	if hasSector {
@@ -260,6 +290,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	}
 
 	report := &InfoReport{
+		Layout: LayoutTrailer,
 		Format: fmt.Sprintf("%s %s", prefix, kind),
 		Magic:  magic,
 	}
@@ -271,7 +302,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			Volumes:       s.volumes,
 			TotalFileSize: -1,
 		}
-		if s.form == "sector" {
+		if s.form == formSector {
 			si.Kind = "disk image"
 			loaded, err := loadSectorSlices(a.segs, []sliceBounds{{start: s.start, end: s.end}}, pwFunc, false)
 			if err != nil {
@@ -283,16 +314,11 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 				si.EncryptionSkipped = true
 			}
 			if len(loaded.slices) > 0 {
-				si.Maps = loaded.slices[len(loaded.slices)-1].maps
-				if opts.Verbose {
-					for _, sm := range si.Maps {
-						cm, err := loadChunkMap(loaded.reader, sm.MapOffset, sm.MapEnd)
-						if err != nil {
-							return nil, err
-						}
-						si.MapDetails = append(si.MapDetails, cm)
-					}
+				mapsInfo, err := buildMapInfos(loaded.reader, loaded.slices[len(loaded.slices)-1].maps, opts.Verbose)
+				if err != nil {
+					return nil, err
 				}
+				si.Maps = mapsInfo
 			}
 			report.Slices = append(report.Slices, si)
 			continue
@@ -301,14 +327,14 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if hasSector {
 			si.Kind = "file-level"
 		}
-		configs, err := sliceConfigs(s)
+		configs, err := sliceConfigs(s.records)
 		if err != nil {
 			return nil, err
 		}
 		if len(configs) > 0 && configs[0].timestampMs > 0 && configs[0].timestampMs < 1e14 {
 			si.Timestamp = time.UnixMilli(int64(configs[0].timestampMs)).UTC()
 		}
-		method, cfg := sliceEncryption(s, configs)
+		method, cfg := sliceEncryption(s.records, configs)
 		si.Encryption = method
 		if cfg != nil && cfg.passwordProtected {
 			si.PasswordOnly = true
@@ -328,9 +354,9 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if method == "" || pwForSlice != "" {
 			var slicePw PasswordFunc
 			if pwForSlice != "" {
-				slicePw = func(string) (string, error) { return pwForSlice, nil }
+				slicePw = StaticPassword(pwForSlice)
 			}
-			_, entries, err := a.openFileSlice(s, configs, slicePw)
+			_, entries, err := a.openFileSlice(s, slicePw)
 			if err != nil {
 				return nil, err
 			}
@@ -372,6 +398,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 
 func (a *trailerArchive) diskOnlyInfo(prefix string, magic uint32, opts InfoOptions) (*InfoReport, error) {
 	report := &InfoReport{
+		Layout: LayoutTrailer,
 		Format: fmt.Sprintf("%s disk image", prefix),
 		Magic:  magic,
 	}
@@ -401,10 +428,14 @@ func (a *trailerArchive) diskOnlyInfo(prefix string, magic uint32, opts InfoOpti
 		report.PasswordOnly = loaded.protected
 	}
 	for i, sl := range loaded.slices {
+		mapsInfo, err := buildMapInfos(loaded.reader, sl.maps, opts.Verbose)
+		if err != nil {
+			return nil, err
+		}
 		si := SliceInfo{
 			Number:        i + 1,
 			Timestamp:     sl.timestamp,
-			Maps:          sl.maps,
+			Maps:          mapsInfo,
 			TotalFileSize: -1,
 		}
 		if matched {
@@ -412,15 +443,6 @@ func (a *trailerArchive) diskOnlyInfo(prefix string, magic uint32, opts InfoOpti
 			if i == 0 {
 				si.Encryption = loaded.method
 				si.PasswordOnly = loaded.protected
-			}
-		}
-		if opts.Verbose {
-			for _, sm := range sl.maps {
-				cm, err := loadChunkMap(loaded.reader, sm.MapOffset, sm.MapEnd)
-				if err != nil {
-					return nil, err
-				}
-				si.MapDetails = append(si.MapDetails, cm)
 			}
 		}
 		report.Slices = append(report.Slices, si)
@@ -447,13 +469,13 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		v := newChunkVerifier()
 		rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen)}
 		for _, sl := range chosen {
-			m, c, b, err := v.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs)
+			counts, err := v.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs)
 			if err != nil {
 				return VerifyReport{}, err
 			}
-			rep.Maps += m
-			rep.Chunks += c
-			rep.Blocks += b
+			rep.Maps += counts.maps
+			rep.Chunks += counts.chunks
+			rep.Blocks += counts.blocks
 		}
 		return rep, nil
 	}
@@ -476,7 +498,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		if err := ctx.Err(); err != nil {
 			return VerifyReport{}, err
 		}
-		if s.form == "sector" {
+		if s.form == formSector {
 			loaded, err := loadSectorSlices(a.segs, []sliceBounds{{start: s.start, end: s.end}}, pwFunc, true)
 			if err != nil {
 				return VerifyReport{}, err
@@ -484,18 +506,18 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			if len(loaded.slices) == 0 {
 				return VerifyReport{}, errors.New("no slice directory found to verify")
 			}
-			m, c, b, err := cv.verifyMaps(ctx, loaded.reader, loaded.slices[len(loaded.slices)-1].maps, opts.Jobs)
+			counts, err := cv.verifyMaps(ctx, loaded.reader, loaded.slices[len(loaded.slices)-1].maps, opts.Jobs)
 			if err != nil {
 				return VerifyReport{}, err
 			}
-			rep.Maps += m
-			rep.Chunks += c
-			rep.Blocks += b
+			rep.Maps += counts.maps
+			rep.Chunks += counts.chunks
+			rep.Blocks += counts.blocks
 			continue
 		}
 
 		rep.HasFiles = true
-		dr, entries, err := a.openFileSlice(s, nil, pwFunc)
+		dr, entries, err := a.openFileSlice(s, pwFunc)
 		if err != nil {
 			return VerifyReport{}, err
 		}
@@ -504,11 +526,11 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 				return VerifyReport{}, err
 			}
 			path := e.displayPath()
-			attrs, streams, err := readWinItem(dr, e)
+			item, err := readWinItem(dr, e)
 			if err != nil {
 				return VerifyReport{}, err
 			}
-			isDir, err := isWinDirectory(attrs)
+			isDir, err := isWinDirectory(item.attrs)
 			if err != nil {
 				return VerifyReport{}, err
 			}
@@ -517,9 +539,9 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 				continue
 			}
 			rep.Files++
-			if len(streams) > 0 {
-				for _, name := range slices.Sorted(maps.Keys(streams)) {
-					st := streams[name]
+			if len(item.streams) > 0 {
+				for _, name := range slices.Sorted(maps.Keys(item.streams)) {
+					st := item.streams[name]
 					for _, ob := range orderedWinBlobs(st.blobs) {
 						if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
 							if err := checkWinBlob(path, ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
@@ -534,8 +556,8 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 						verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
 					}
 				}
-			} else if raw, ok := attrs[attrFileDataNTFS]; ok {
-				if _, _, _, _, err := parseNTFSStreams(raw); err != nil {
+			} else if raw, ok := item.attrs[attrFileDataNTFS]; ok {
+				if _, err := parseNTFSStreams(raw); err != nil {
 					return VerifyReport{}, err
 				}
 			}
@@ -552,7 +574,7 @@ func (a *trailerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 			yield(ListItem{}, err)
 			return
 		}
-		_, entries, err := a.openFileSlice(s, nil, opts.Password)
+		_, entries, err := a.openFileSlice(s, opts.Password)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -581,7 +603,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	dr, entries, err := a.openFileSlice(s, nil, opts.Password)
+	dr, entries, err := a.openFileSlice(s, opts.Password)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
@@ -603,11 +625,11 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		if !x.wants(path) {
 			continue
 		}
-		attrs, streams, err := readWinItem(dr, e)
+		item, err := readWinItem(dr, e)
 		if err != nil {
 			return x.summary(), err
 		}
-		isDir, err := isWinDirectory(attrs)
+		isDir, err := isWinDirectory(item.attrs)
 		if err != nil {
 			return x.summary(), err
 		}
@@ -617,7 +639,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 			}
 			continue
 		}
-		if err := extractWinFile(dr, e, comps, path, attrs, streams, x, opts.Warn); err != nil {
+		if err := extractWinFile(dr, e, comps, path, item, x); err != nil {
 			return x.summary(), err
 		}
 	}
@@ -651,22 +673,13 @@ func warnNamedStreams(names [][]byte, path string, warn WarnFunc) {
 	}
 }
 
-func extractWinFile(
-	r sizedReaderAt,
-	e winEntry,
-	comps []string,
-	path string,
-	attrs map[byte][]byte,
-	streams map[string]winStream,
-	x *extractor,
-	warn WarnFunc,
-) error {
+func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, item winItem, x *extractor) error {
 	if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(streams)) {
+	for _, name := range slices.Sorted(maps.Keys(item.streams)) {
 		if name != "" {
-			warnf(warn, "named stream %q of %s is not extracted", decodeUTF16LE([]byte(name)), path)
+			warnf(x.warn, "named stream %q of %s is not extracted", decodeUTF16LE([]byte(name)), path)
 		}
 	}
 
@@ -674,23 +687,23 @@ func extractWinFile(
 	var runs []dataRun
 	var size int64
 
-	if st, ok := streams[""]; ok {
+	if st, ok := item.streams[""]; ok {
 		defStream = &st
 		size = max(max(e.size, 0), st.size)
-	} else if raw, ok := attrs[attrFileDataRaw]; ok {
+	} else if raw, ok := item.attrs[attrFileDataRaw]; ok {
 		if len(raw) > 0 {
 			runs = []dataRun{{offset: 0, data: raw}}
 		}
 		size = int64(len(raw))
-	} else if raw, ok := attrs[attrFileDataNTFS]; ok {
-		rRuns, rSize, hasDef, named, err := parseNTFSStreams(raw)
+	} else if raw, ok := item.attrs[attrFileDataNTFS]; ok {
+		ns, err := parseNTFSStreams(raw)
 		if err != nil {
 			return err
 		}
-		warnNamedStreams(named, path, warn)
-		if hasDef {
-			runs = rRuns
-			size = rSize
+		warnNamedStreams(ns.named, path, x.warn)
+		if ns.hasDefault {
+			runs = ns.runs
+			size = ns.size
 		} else if e.size <= 0 {
 			size = 0
 		} else {
@@ -731,11 +744,11 @@ func extractWinFile(
 	if err := f.Truncate(size); err != nil {
 		return err
 	}
-	return x.commit(af, path, e.timestamp(), time.Time{})
+	return x.commit(af, path, time.Time{}, e.timestamp())
 }
 
 func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	isFileLevel := !a.isDiskOnly() && a.slices[len(a.slices)-1].form == "file"
+	isFileLevel := !a.isDiskOnly() && a.slices[len(a.slices)-1].form == formFile
 	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
 	if err != nil {
 		return RebuildSummary{}, err

@@ -27,14 +27,8 @@ const (
 	trailer4468Magic uint32 = 0x179631B4
 )
 
-var (
-	trailerSector = [4]byte{0x2b, 0x8a, 0xe1, 0x94}
-	trailerFile   = [4]byte{0x2c, 0x8a, 0xe1, 0x94}
-)
-
 type volumeHeader struct {
 	raw           []byte
-	length        int
 	variant       uint16
 	archiveKey    [4]byte
 	volumeKey     [4]byte
@@ -109,7 +103,6 @@ func readVolumeHeader(r io.ReaderAt) (volumeHeader, error) {
 
 	return volumeHeader{
 		raw:           raw,
-		length:        length,
 		variant:       prefix.Variant,
 		archiveKey:    fields.ArchiveKey,
 		volumeKey:     fields.VolumeKey,
@@ -123,17 +116,18 @@ func readTrailer(r io.ReaderAt, fileSize int64, h volumeHeader) ([]trailerEntry,
 	if h.sequence < 1 {
 		return nil, nil
 	}
-	trailerSize := int64(h.sequence)*12 + int64(h.length)
-	if fileSize < int64(h.length)+trailerSize {
+	hdrLen := len(h.raw)
+	trailerSize := int64(h.sequence)*12 + int64(hdrLen)
+	if fileSize < int64(hdrLen)+trailerSize {
 		return nil, nil
 	}
 	buf := make([]byte, trailerSize)
 	if _, err := r.ReadAt(buf, fileSize-trailerSize); err != nil {
 		return nil, err
 	}
-	tail := buf[len(buf)-h.length:]
-	for i := range h.length {
-		if tail[i] != h.raw[h.length-1-i] {
+	tail := buf[len(buf)-hdrLen:]
+	for i := range hdrLen {
+		if tail[i] != h.raw[hdrLen-1-i] {
 			return nil, nil
 		}
 	}
@@ -227,14 +221,14 @@ func forEachSibling(path string, fn func(full string, f *os.File, size int64) er
 	return nil
 }
 
-type sliceItem struct {
+type discoveredVolume struct {
 	vol        volume
 	hasTrailer bool
 	fileSize  int64
 	need      int64
 }
 
-func groupSlices(items []sliceItem) ([][]volume, error) {
+func groupSlices(items []discoveredVolume) ([][]volume, error) {
 	out := [][]volume{{}}
 	for i, it := range items {
 		if it.fileSize < it.need {
@@ -305,7 +299,7 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		return nil, fmt.Errorf("%s: no volume of this archive has a volume trailer", path)
 	}
 
-	items := make([]sliceItem, 0, len(table))
+	items := make([]discoveredVolume, 0, len(table))
 	for i, entry := range table {
 		seq := uint32(i + 1)
 		vol, ok := found[entry.volumeKey]
@@ -315,15 +309,16 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		if vol.header.sequence != seq {
 			return nil, fmt.Errorf("%s: sequence %d, expected %d", vol.path, vol.header.sequence, seq)
 		}
+		hdrLen := int64(len(vol.header.raw))
 		var trailerSize int64
 		if vol.trailer != nil {
-			trailerSize = int64(vol.header.sequence)*12 + int64(vol.header.length)
+			trailerSize = int64(vol.header.sequence)*12 + hdrLen
 		}
-		items = append(items, sliceItem{
-			vol:       volume{path: vol.path, headerLength: int64(vol.header.length), size: int64(entry.size)},
+		items = append(items, discoveredVolume{
+			vol:       volume{path: vol.path, headerLength: hdrLen, size: int64(entry.size)},
 			hasTrailer: vol.trailer != nil,
 			fileSize:  vol.fileSize,
-			need:      int64(vol.header.length) + int64(entry.size) + trailerSize,
+			need:      hdrLen + int64(entry.size) + trailerSize,
 		})
 	}
 	return groupSlices(items)
@@ -378,7 +373,7 @@ func discover4468(path string) ([][]volume, error) {
 		return nil, nil
 	}
 
-	items := make([]sliceItem, 0, len(table))
+	items := make([]discoveredVolume, 0, len(table))
 	for i, size := range table {
 		seq := uint32(i + 1)
 		vol, ok := found[seq]
@@ -389,7 +384,7 @@ func discover4468(path string) ([][]volume, error) {
 		if vol.trailer != nil {
 			trailerSize = int64(seq)*8 + 4
 		}
-		items = append(items, sliceItem{
+		items = append(items, discoveredVolume{
 			vol:       volume{path: vol.path, headerLength: header4468Size, size: int64(size)},
 			hasTrailer: vol.trailer != nil,
 			fileSize:  vol.fileSize,
@@ -509,7 +504,7 @@ func rawVolumeHeaderSize(r io.ReaderAt) int64 {
 		}
 	}
 	if h, err := readVolumeHeader(r); err == nil {
-		return int64(h.length)
+		return int64(len(h.raw))
 	}
 	return defaultHeaderSize
 }

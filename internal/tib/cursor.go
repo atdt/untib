@@ -1,4 +1,3 @@
-// Package tib reads Acronis True Image .tib archives.
 package tib
 
 import (

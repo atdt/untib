@@ -38,13 +38,6 @@ func NewHashWithSBox(sbox SBox) hash.Hash {
 	return &digest94{tables: tablesFor(sbox)}
 }
 
-// Sum94 returns the GOST R 34.11-94 digest of data using the CryptoPro-A S-box.
-func Sum94(data []byte) [32]byte {
-	d := digest94{tables: &defaultTables}
-	d.Write(data)
-	return d.checkSum()
-}
-
 func (d *digest94) Size() int      { return HashSize }
 func (d *digest94) BlockSize() int { return HashBlockSize }
 

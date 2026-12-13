@@ -36,7 +36,17 @@ func (n *numFlag) String() string {
 }
 
 func (n *numFlag) Set(s string) error {
-	v, err := strconv.ParseInt(s, 0, 64)
+	base := 10
+	digits := s
+	if rest, ok := strings.CutPrefix(s, "0x"); ok {
+		base, digits = 16, rest
+	} else if rest, ok := strings.CutPrefix(s, "0X"); ok {
+		base, digits = 16, rest
+	}
+	if base == 16 && (strings.HasPrefix(digits, "+") || strings.HasPrefix(digits, "-")) {
+		return fmt.Errorf("invalid integer %q", s)
+	}
+	v, err := strconv.ParseInt(digits, base, 64)
 	if err != nil {
 		return fmt.Errorf("invalid integer %q", s)
 	}
@@ -149,7 +159,7 @@ func (pf *passwordFlags) register(fs *flag.FlagSet) {
 }
 
 func (pf *passwordFlags) validate(fs *flag.FlagSet) error {
-	if flagSetContains(fs, "password") && flagSetContains(fs, "password-file") {
+	if anyFlagSet(fs, "password") && anyFlagSet(fs, "password-file") {
 		return errors.New("pass only one of -password and -password-file")
 	}
 	return nil
@@ -159,11 +169,10 @@ func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.Password
 	if err := pf.validate(fs); err != nil {
 		return nil, false, err
 	}
-	if flagSetContains(fs, "password") {
-		pw := pf.password
-		return func(string) (string, error) { return pw, nil }, true, nil
+	if anyFlagSet(fs, "password") {
+		return tib.StaticPassword(pf.password), true, nil
 	}
-	if flagSetContains(fs, "password-file") {
+	if anyFlagSet(fs, "password-file") {
 		var raw string
 		if pf.passwordFile == "-" {
 			br := bufio.NewReader(a.stdin)
@@ -180,10 +189,10 @@ func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.Password
 			raw = string(b)
 		}
 		pw := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-		return func(string) (string, error) { return pw, nil }, true, nil
+		return tib.StaticPassword(pw), true, nil
 	}
 	if env := a.getenv("UNTIB_PASSWORD"); env != "" {
-		return func(string) (string, error) { return env, nil }, true, nil
+		return tib.StaticPassword(env), true, nil
 	}
 	if a.isTTY != nil && a.isTTY() {
 		return func(string) (string, error) { return a.readPass("Password: ") }, false, nil
@@ -191,7 +200,7 @@ func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.Password
 	return nil, false, nil
 }
 
-func flagSetContains(fs *flag.FlagSet, names ...string) bool {
+func anyFlagSet(fs *flag.FlagSet, names ...string) bool {
 	found := false
 	fs.Visit(func(f *flag.Flag) {
 		if slices.Contains(names, f.Name) {
@@ -201,8 +210,8 @@ func flagSetContains(fs *flag.FlagSet, names ...string) bool {
 	return found
 }
 
-func (a *app) checkMinInt(fs *flag.FlagSet, name string, val, minVal int) error {
-	if flagSetContains(fs, name) && val < minVal {
+func checkMinInt(fs *flag.FlagSet, name string, val, minVal int) error {
+	if anyFlagSet(fs, name) && val < minVal {
 		return fmt.Errorf("-%s must be >= %d (got %d)", name, minVal, val)
 	}
 	return nil
@@ -213,7 +222,7 @@ func (a *app) openArchive(fs *flag.FlagSet, path string) (tib.Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	if flagSetContains(fs, "password", "password-file") && !tib.SupportsEncryption(arch) {
+	if anyFlagSet(fs, "password", "password-file") && !tib.SupportsEncryption(arch) {
 		arch.Close()
 		return nil, errors.New("encryption applies only to trailer-based archives")
 	}
@@ -355,7 +364,7 @@ func (a *app) cmdInfo(args []string) error {
 	if err != nil {
 		return err
 	}
-	method, _ := rep.SkippedEncryption()
+	method := rep.SkippedEncryption()
 	if method == "" || a.isTTY == nil || !a.isTTY() {
 		printInfoReport(a.stdout, rep, verbose, true)
 		return nil
@@ -370,7 +379,7 @@ func (a *app) cmdInfo(args []string) error {
 	}
 	unlocked, err := arch.Info(tib.InfoOptions{
 		Verbose:  verbose,
-		Password: func(string) (string, error) { return pw, nil },
+		Password: tib.StaticPassword(pw),
 		Warn:     a.warnFunc(),
 	})
 	if err != nil {
@@ -395,10 +404,10 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	if len(pos) != 1 {
 		return errors.New("usage: untib verify [flags] <archive>")
 	}
-	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
+	if err := checkMinInt(fs, "slice", sliceNum, 1); err != nil {
 		return err
 	}
-	if err := a.checkMinInt(fs, "jobs", jobs, 1); err != nil {
+	if err := checkMinInt(fs, "jobs", jobs, 1); err != nil {
 		return err
 	}
 	if err := pf.validate(fs); err != nil {
@@ -448,10 +457,10 @@ func (a *app) cmdList(args []string) error {
 	if len(pos) != 1 {
 		return errors.New("usage: untib list [flags] <archive>")
 	}
-	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
+	if err := checkMinInt(fs, "slice", sliceNum, 1); err != nil {
 		return err
 	}
-	if err := a.checkMinInt(fs, "limit", limit, 0); err != nil {
+	if err := checkMinInt(fs, "limit", limit, 0); err != nil {
 		return err
 	}
 	if err := pf.validate(fs); err != nil {
@@ -494,12 +503,12 @@ func (a *app) cmdList(args []string) error {
 			if exactBytes {
 				sizeStr = strconv.FormatInt(item.Size, 10)
 			} else {
-				sizeStr = tib.FormatSize(item.Size)
+				sizeStr = formatSize(item.Size)
 			}
 		}
 		timeStr := "-"
 		if !item.Time.IsZero() {
-			timeStr = tib.FormatTimestamp(item.Time)
+			timeStr = formatTimestamp(item.Time)
 		}
 		fmt.Fprintf(a.stdout, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, item.Path)
 		count++
@@ -526,10 +535,10 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if len(pos) != 2 {
 		return errors.New("usage: untib extract [flags] <archive> <destination>")
 	}
-	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
+	if err := checkMinInt(fs, "slice", sliceNum, 1); err != nil {
 		return err
 	}
-	if err := a.checkMinInt(fs, "limit", limit, 0); err != nil {
+	if err := checkMinInt(fs, "limit", limit, 0); err != nil {
 		return err
 	}
 	if err := pf.validate(fs); err != nil {
@@ -591,13 +600,13 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if len(pos) != 2 {
 		return errors.New("usage: untib rebuild [flags] <archive> <image>")
 	}
-	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
+	if err := checkMinInt(fs, "slice", sliceNum, 1); err != nil {
 		return err
 	}
-	if err := a.checkMinInt(fs, "partition", partNum, 1); err != nil {
+	if err := checkMinInt(fs, "partition", partNum, 1); err != nil {
 		return err
 	}
-	if err := a.checkMinInt(fs, "jobs", jobs, 1); err != nil {
+	if err := checkMinInt(fs, "jobs", jobs, 1); err != nil {
 		return err
 	}
 	if mapOff.set != mapEnd.set {
@@ -654,6 +663,6 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "wrote %s (%s)\n", sum.Output, tib.FormatSize(sum.Size))
+	fmt.Fprintf(a.stdout, "wrote %s (%s)\n", sum.Output, formatSize(sum.Size))
 	return nil
 }
