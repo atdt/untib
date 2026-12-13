@@ -211,7 +211,7 @@ func forEachSibling(path string, fn func(full string, f *os.File, size int64) er
 		if err != nil || info.IsDir() {
 			continue
 		}
-		if !strings.HasSuffix(strings.ToLower(de.Name()), ".tib") && !os.SameFile(info, targetInfo) {
+		if !strings.EqualFold(filepath.Ext(de.Name()), ".tib") && !os.SameFile(info, targetInfo) {
 			continue
 		}
 		f, err := os.Open(full)

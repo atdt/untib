@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -248,13 +249,9 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		return a.diskOnlyInfo(prefix, magic, opts)
 	}
 
-	hasSector := false
-	for _, s := range a.slices {
-		if s.form == "sector" {
-			hasSector = true
-			break
-		}
-	}
+	hasSector := slices.ContainsFunc(a.slices, func(s trailerSlice) bool {
+		return s.form == "sector"
+	})
 	kind := "file-level"
 	if hasSector {
 		kind = "(file-level and disk image)"

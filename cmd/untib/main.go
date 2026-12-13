@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -195,10 +196,8 @@ func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.Password
 func flagSetContains(fs *flag.FlagSet, names ...string) bool {
 	found := false
 	fs.Visit(func(f *flag.Flag) {
-		for _, name := range names {
-			if f.Name == name {
-				found = true
-			}
+		if slices.Contains(names, f.Name) {
+			found = true
 		}
 	})
 	return found
@@ -444,7 +443,7 @@ func (a *app) cmdList(args []string) error {
 		sizeStr := "-"
 		if item.Size >= 0 {
 			if exactBytes {
-				sizeStr = fmt.Sprintf("%d", item.Size)
+				sizeStr = strconv.FormatInt(item.Size, 10)
 			} else {
 				sizeStr = tib.FormatSize(item.Size)
 			}
@@ -571,8 +570,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		opts.MapRange = &tib.MapRange{Offset: mapOff.val, End: mapEnd.val}
 	}
 	if sizeFlag.set {
-		sz := sizeFlag.val
-		opts.Size = &sz
+		opts.Size = new(sizeFlag.val)
 	}
 
 	var sum tib.RebuildSummary

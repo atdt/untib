@@ -1,7 +1,6 @@
 package tib
 
 import (
-	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
@@ -10,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -142,8 +142,7 @@ func readMacRecord(r io.ReaderAt, offset int64) (macRecord, error) {
 
 func inflateMacChunk(inner []byte, maxBytes int64, warn WarnFunc) ([]byte, error) {
 	sr := bytes.NewReader(inner)
-	br := bufio.NewReader(sr)
-	zr, err := zlib.NewReader(br)
+	zr, err := zlib.NewReader(sr)
 	if err != nil {
 		return nil, fmt.Errorf("truncated zlib stream in record: %w", err)
 	}
@@ -159,8 +158,7 @@ func inflateMacChunk(inner []byte, maxBytes int64, warn WarnFunc) ([]byte, error
 		return nil, fmt.Errorf("truncated zlib stream in record: %w", closeErr)
 	}
 	// Check for non-zero bytes in trailing padding after the zlib stream.
-	rest, _ := io.ReadAll(br)
-	if !isAllZero(rest) {
+	if !isAllZero(inner[len(inner)-sr.Len():]) {
 		warnf(warn, "data in the padding after a compressed stream")
 	}
 	c := newCursor(data)
@@ -457,7 +455,7 @@ func walkMacEntries(entries []macEntry) iter.Seq[macWalkItem] {
 			if e.typ == macRoot {
 				comps = parent
 			} else {
-				comps = append(append([]string(nil), parent...), e.name)
+				comps = append(slices.Clone(parent), e.name)
 				if !yield(macWalkItem{components: comps, entry: e}) {
 					return
 				}

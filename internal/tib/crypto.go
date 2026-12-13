@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/pbkdf2"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -199,17 +200,13 @@ func unwrapKeyBytes(spec cipherSpec, kek, salt, wrapped []byte) ([]byte, error) 
 		var d0 [aes.BlockSize]byte
 		blk.Decrypt(d0[:], wrapped[:bs])
 		p1 := make([]byte, len(tail))
-		for i := range tail {
-			p1[i] = d0[i] ^ tail[i]
-		}
+		subtle.XORBytes(p1, d0[:], tail)
 		var c0 [aes.BlockSize]byte
 		copy(c0[:], tail)
 		copy(c0[len(tail):], d0[len(tail):])
 		var p0 [aes.BlockSize]byte
 		blk.Decrypt(p0[:], c0[:])
-		for i := range bs {
-			p0[i] ^= iv[i]
-		}
+		subtle.XORBytes(p0[:], p0[:], iv)
 		return append(p0[:], p1...), nil
 	}
 	out := make([]byte, len(wrapped))

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,10 +44,7 @@ const (
 	ntfsSparseFlag    uint32 = 0x8
 )
 
-var (
-	reMetainfoEnc = regexp.MustCompile(`<encryption value="([^"]*)"`)
-	rePathSep     = regexp.MustCompile(`[/\\]+`)
-)
+var reMetainfoEnc = regexp.MustCompile(`<encryption value="([^"]*)"`)
 
 func winRecordTypeName(typ byte) string {
 	switch typ {
@@ -314,13 +313,9 @@ func sliceEncryption(s trailerSlice, configs []winConfig) (string, *winConfig) {
 	if cfg == nil && len(configs) > 0 {
 		cfg = &configs[0]
 	}
-	hasPlaintextListing := false
-	for _, rec := range s.records {
-		if rec.typ == recListing {
-			hasPlaintextListing = true
-			break
-		}
-	}
+	hasPlaintextListing := slices.ContainsFunc(s.records, func(rec winRecord) bool {
+		return rec.typ == recListing
+	})
 	hasKeyBlob := cfg != nil && cfg.encrypted && len(cfg.keyBlob) > 0 && !hasPlaintextListing
 	if hasKeyBlob {
 		if isPasswordOnly(cfg.keyBlob) {
@@ -352,13 +347,7 @@ type winEntry struct {
 }
 
 func (e winEntry) components() []string {
-	raw := rePathSep.Split(e.path, -1)
-	parts := make([]string, 0, len(raw)+1)
-	for _, p := range raw {
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
+	parts := strings.FieldsFunc(e.path, func(r rune) bool { return r == '/' || r == '\\' })
 	if e.name != "" && (len(parts) == 0 || parts[len(parts)-1] != e.name) {
 		parts = append(parts, e.name)
 	}
@@ -494,7 +483,7 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 			if part == "" {
 				part = node.name
 			}
-			parts := append(append([]string(nil), prefix...), part)
+			parts := append(slices.Clone(prefix), part)
 			entries = append(entries, winEntry{
 				path:       strings.Join(parts, "/"),
 				name:       part,
@@ -581,17 +570,11 @@ func parseBlockMap(data []byte) (map[string]winStream, error) {
 func mergeWinStreams(dst, incoming map[string]winStream) {
 	for name, st := range incoming {
 		if existing, ok := dst[name]; ok {
-			for off, b := range st.blobs {
-				existing.blobs[off] = b
-			}
+			maps.Copy(existing.blobs, st.blobs)
 			existing.size = st.size
 			dst[name] = existing
 		} else {
-			blobs := make(map[int64]winBlob, len(st.blobs))
-			for off, b := range st.blobs {
-				blobs[off] = b
-			}
-			dst[name] = winStream{size: st.size, blobs: blobs}
+			dst[name] = winStream{size: st.size, blobs: maps.Clone(st.blobs)}
 		}
 	}
 }

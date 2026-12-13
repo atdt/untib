@@ -152,9 +152,6 @@ func decodeUTF16LELabel(raw []byte) string {
 		copy(padded, raw)
 		raw = padded
 	}
-	s := decodeUTF16LE(raw)
-	if i := strings.IndexByte(s, 0); i >= 0 {
-		return s[:i]
-	}
-	return s
+	before, _, _ := strings.Cut(decodeUTF16LE(raw), "\x00")
+	return before
 }

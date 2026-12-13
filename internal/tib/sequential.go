@@ -14,6 +14,7 @@ import (
 	"hash/crc32"
 	"io"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -568,7 +569,7 @@ func walkBaseSeqChain(chain *seqChain, limit int64, x *extractor, warn WarnFunc)
 					yield(seqEntry{}, fmt.Errorf("path depth jumps from %d to %d", len(components), p.depth))
 					return
 				}
-				components = append(append([]string(nil), components[:p.depth]...), p.name)
+				components = append(slices.Clone(components[:p.depth]), p.name)
 				e := seqEntry{components: components, kind: p.kind}
 				current = &e
 				if !yield(e, nil) {
@@ -602,8 +603,7 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart, limit i
 		start := chain.offset()
 		tag, err := chain.peekTag()
 		if err != nil {
-			var te *truncatedError
-			if errors.As(err, &te) {
+			if te, ok := errors.AsType[*truncatedError](err); ok {
 				te.endVolume = min(chain.volumeAt(chain.offset()), len(volumes)-1)
 			}
 			return seqSection{}, nil, err
@@ -620,8 +620,7 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart, limit i
 		}
 		field, err := readCheckedSeqField(chain, fieldLimit, sink)
 		if err != nil {
-			var te *truncatedError
-			if errors.As(err, &te) {
+			if te, ok := errors.AsType[*truncatedError](err); ok {
 				te.endVolume = min(chain.volumeAt(chain.offset()), len(volumes)-1)
 			}
 			return seqSection{}, nil, err
@@ -742,12 +741,11 @@ func parseSeqCatalog(data []byte, paths map[int64]seqPathRecord) ([]seqEntry, er
 	var current []string
 	entries := make([]seqEntry, 0, len(records))
 	seenPaths := make(map[string]struct{}, len(records))
-	for i := len(records) - 1; i >= 0; i-- {
-		r := records[i]
+	for _, r := range slices.Backward(records) {
 		if int(r.path.depth) > len(current) {
 			return nil, fmt.Errorf("catalog path %q at 0x%x jumps from reverse depth %d to %d", r.name, r.offset, len(current), r.path.depth)
 		}
-		current = append(append([]string(nil), current[:r.path.depth]...), r.name)
+		current = append(slices.Clone(current[:r.path.depth]), r.name)
 		key := strings.Join(current, "\x00")
 		if _, dup := seenPaths[key]; dup {
 			return nil, fmt.Errorf("catalog contains duplicate path %q", displayPath(current))
@@ -795,8 +793,7 @@ func scanSeqIndex(volumes []volume4468, limit int64, requireSnapshots bool) (*se
 	for startVol := 0; startVol < len(volumes); {
 		sec, found, err := scanSeqSection(volumes, startVol, logicalStart, limit)
 		if err != nil {
-			var te *truncatedError
-			if errors.As(err, &te) {
+			if te, ok := errors.AsType[*truncatedError](err); ok {
 				if te.endVolume >= len(volumes)-1 {
 					incomplete = &seqIncomplete{startVolume: startVol, err: err}
 					break
@@ -805,9 +802,7 @@ func scanSeqIndex(volumes []volume4468, limit int64, requireSnapshots bool) (*se
 			}
 			return nil, err
 		}
-		for k, v := range found {
-			paths[k] = v
-		}
+		maps.Copy(paths, found)
 		sections = append(sections, sec)
 		// Add each section's opening 12-byte volume header (continuation volume
 		// headers within a section are excluded).
@@ -933,7 +928,7 @@ func (a *sequentialArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 		}
 		sorted := slices.Clone(snap.entries)
 		slices.SortFunc(sorted, func(x, y seqEntry) int {
-			return strings.Compare(x.sortKey(), y.sortKey())
+			return cmp.Compare(x.sortKey(), y.sortKey())
 		})
 		for _, e := range sorted {
 			var tm time.Time
@@ -1059,7 +1054,7 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex, entries []seqEntry, x *extractor, limit int64, match string) error {
 	sorted := slices.Clone(entries)
 	slices.SortFunc(sorted, func(a, b seqEntry) int {
-		return strings.Compare(a.sortKey(), b.sortKey())
+		return cmp.Compare(a.sortKey(), b.sortKey())
 	})
 
 	targets := make(map[int64]seqEntry)
@@ -1081,10 +1076,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		targets[e.recordOffset] = e
 	}
 
-	remaining := make(map[int64]struct{}, len(targets))
-	for off := range targets {
-		remaining[off] = struct{}{}
-	}
+	remaining := maps.Clone(targets)
 
 	for _, sec := range idx.sections {
 		lo := sec.logicalStart
@@ -1113,8 +1105,8 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 
 	if len(remaining) > 0 {
 		var missing []string
-		for off := range remaining {
-			missing = append(missing, fmt.Sprintf("%s (0x%x)", targets[off].displayPath(), off))
+		for off, e := range remaining {
+			missing = append(missing, fmt.Sprintf("%s (0x%x)", e.displayPath(), off))
 		}
 		slices.Sort(missing)
 		if len(missing) > 10 {
@@ -1135,7 +1127,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		}
 		// Set child mtimes before parents so parent mtimes are not clobbered.
 		slices.SortFunc(dirs, func(a, b seqEntry) int {
-			return len(b.components) - len(a.components)
+			return cmp.Compare(len(b.components), len(a.components))
 		})
 		for _, e := range dirs {
 			t := time.UnixMilli(int64(e.timestampMs)).UTC()

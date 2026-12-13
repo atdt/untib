@@ -278,6 +278,49 @@ func chunksAreDisjoint(m *ChunkMap) bool {
 	return true
 }
 
+func writeBlockRun(w io.WriterAt, outOffset, size, shift, bs int64, startBlock uint64, runData []byte) error {
+	var runPos int64
+	runStart, runEnd := 0, 0
+	flush := func() error {
+		if runEnd == runStart {
+			return nil
+		}
+		_, err := w.WriteAt(runData[runStart:runEnd], outOffset+runPos)
+		runStart, runEnd = 0, 0
+		return err
+	}
+	for off := 0; off < len(runData); off += int(bs) {
+		pos := int64(startBlock)*bs + int64(off) - shift
+		lo, hi := off, off+int(bs)
+		if pos < 0 {
+			skip := -pos
+			if skip >= bs {
+				continue
+			}
+			lo += int(skip)
+			pos = 0
+		}
+		if pos >= size {
+			break
+		}
+		if pos+int64(hi-lo) > size {
+			hi = lo + int(size-pos)
+		}
+		if isAllZero(runData[lo:hi]) {
+			if err := flush(); err != nil {
+				return err
+			}
+			continue
+		}
+		if runEnd == runStart {
+			runPos = pos
+			runStart = lo
+		}
+		runEnd = hi
+	}
+	return flush()
+}
+
 func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, w io.WriterAt, size, outOffset int64, jobs int, progress ProgressFunc) error {
 	if len(m.Chunks) == 0 {
 		return nil
@@ -299,27 +342,7 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, w io.WriterAt,
 	return parallelDo(ctx, len(m.Chunks), workers, func(i int) error {
 		c := m.Chunks[i]
 		_, err := decodeChunk(r, c, m, func(absBlock uint64, data []byte) error {
-			pos := int64(absBlock)*bs - shift
-			if pos < 0 {
-				skip := -pos
-				if skip >= int64(len(data)) {
-					return nil
-				}
-				data = data[skip:]
-				pos = 0
-			}
-			if pos >= size {
-				return nil
-			}
-			if pos+int64(len(data)) > size {
-				data = data[:size-pos]
-			}
-			if !isAllZero(data) {
-				if _, err := w.WriteAt(data, outOffset+pos); err != nil {
-					return err
-				}
-			}
-			return nil
+			return writeBlockRun(w, outOffset, size, shift, bs, absBlock, data)
 		})
 		if err != nil {
 			return err

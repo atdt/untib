@@ -85,9 +85,7 @@ func (m *ChunkMap) MinImageSize() (int64, bool) {
 
 // SortedTagKeys returns the keys of m.Tags in ascending order.
 func (m *ChunkMap) SortedTagKeys() []uint16 {
-	keys := slices.Collect(maps.Keys(m.Tags))
-	slices.Sort(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m.Tags))
 }
 
 // SliceMap describes one disk or partition entry in a slice directory.
@@ -137,11 +135,9 @@ func readTags(buf []byte) (map[uint16][]byte, error) {
 }
 
 func decodeUintLE(b []byte) uint64 {
-	var v uint64
-	for i := min(len(b), 8) - 1; i >= 0; i-- {
-		v = (v << 8) | uint64(b[i])
-	}
-	return v
+	var buf [8]byte
+	copy(buf[:], b)
+	return binary.LittleEndian.Uint64(buf[:])
 }
 
 func tagUint(tags map[uint16][]byte, tag uint16) (uint64, bool) {
@@ -335,10 +331,8 @@ func parseSliceDirectory(data []byte) []sectorSlice {
 			out[last].maps = append(out[last].maps, sm)
 		}
 	}
-	for _, s := range out {
-		if len(s.maps) > 0 {
-			return out
-		}
+	if slices.ContainsFunc(out, func(s sectorSlice) bool { return len(s.maps) > 0 }) {
+		return out
 	}
 	return nil
 }
@@ -568,9 +562,9 @@ func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxByte
 	return data, nil
 }
 
-// decodeChunk reads and decodes one stored chunk, calling emit for each present
-// block with its absolute block index and slice of block bytes. It returns the
-// number of blocks in the chunk.
+// decodeChunk reads and decodes one stored chunk, calling emit for each
+// contiguous run of present blocks with its starting block index and block
+// bytes. It returns the number of blocks in the chunk.
 func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, emit func(absBlock uint64, data []byte) error) (int, error) {
 	if c.Size < 0 || int64(c.Size) > defaultMaxRecordSize {
 		return 0, fmt.Errorf("chunk at 0x%x has invalid stored size %d", c.Offset, c.Size)
@@ -626,12 +620,18 @@ func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, emit func(absBlock uint64,
 	}
 	if emit != nil {
 		k := 0
-		for b := range m.PerChunk {
-			if bitmap[b/8]&(1<<uint(b%8)) != 0 {
-				if err := emit(c.Block+uint64(b), data[k*bs:(k+1)*bs]); err != nil {
-					return 0, err
-				}
+		for b := 0; b < m.PerChunk; {
+			if bitmap[b/8]&(1<<uint(b%8)) == 0 {
+				b++
+				continue
+			}
+			startB, startK := b, k
+			for b < m.PerChunk && bitmap[b/8]&(1<<uint(b%8)) != 0 {
+				b++
 				k++
+			}
+			if err := emit(c.Block+uint64(startB), data[startK*bs:k*bs]); err != nil {
+				return 0, err
 			}
 		}
 	}

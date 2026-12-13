@@ -50,8 +50,7 @@ func tablesFor(sbox SBox) *tables {
 	if sbox == CryptoProA {
 		return &defaultTables
 	}
-	t := makeTables(sbox)
-	return &t
+	return new(makeTables(sbox))
 }
 
 type blockCipher struct {
