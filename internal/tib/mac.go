@@ -543,11 +543,11 @@ func streamMacFileBlobs(cache *macChunkCache, path string, e macEntry, write fun
 		}
 		chunk, err := cache.get(h.recordStart, h.recordSize)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", path, err)
 		}
 		data, err := readMacBlobFromChunk(chunk, h)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", path, err)
 		}
 		total += int64(len(data))
 		if write != nil {
