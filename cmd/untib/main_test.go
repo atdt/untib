@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,16 +62,17 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 		t.Fatalf("unexpected info output:\n%s", out)
 	}
 
-	// Interactive TTY info: empty Enter skips cleanly, password unlocks.
+	// Interactive TTY info: empty Enter skips cleanly, password unlocks without duplicating slices.
 	for _, tc := range []struct {
 		name        string
 		answer      string
 		wantCode    int
+		wantSlices  int
 		wantEntries bool
 	}{
-		{"skip", "", 0, false},
-		{"unlock", "tibpass", 0, true},
-		{"wrong", "nope", 1, false},
+		{"skip", "", 0, 1, false},
+		{"unlock", "tibpass", 0, 1, true},
+		{"wrong", "nope", 1, 0, false},
 	} {
 		t.Run("tty-info-"+tc.name, func(t *testing.T) {
 			var outBuf, errBuf bytes.Buffer
@@ -95,6 +97,9 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 			}
 			if strings.Count(outBuf.String(), "format:") != 1 {
 				t.Fatalf("format header printed more than once:\n%s", outBuf.String())
+			}
+			if got := strings.Count(outBuf.String(), "slice 1:"); got != tc.wantSlices {
+				t.Fatalf("slice 1 printed %d times, want %d:\n%s", got, tc.wantSlices, outBuf.String())
 			}
 			if strings.Contains(outBuf.String(), "entries:") != tc.wantEntries {
 				t.Fatalf("entries presence mismatch in:\n%s", outBuf.String())
@@ -169,5 +174,58 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	st, err := os.Stat(imgOut)
 	if err != nil || st.Size() != 12<<20 {
 		t.Fatalf("rebuilt image size = %v, err = %v", st, err)
+	}
+}
+
+type failReader struct {
+	called bool
+}
+
+func (r *failReader) Read([]byte) (int, error) {
+	r.called = true
+	return 0, errors.New("stdin should not be read")
+}
+
+func TestInterspersedFlagsAndValidation(t *testing.T) {
+	fix := fixturesDir(t)
+	vol := filepath.Join(fix, "files.tib")
+
+	// Flags after positional arguments.
+	code, out, errOut := runCLI("", nil, "list", vol, "-match", "hello", "-bytes")
+	if code != 0 || !strings.Contains(out, "HELLO.TXT") {
+		t.Fatalf("interspersed list: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	dest := filepath.Join(t.TempDir(), "out")
+	code, out, errOut = runCLI("", nil, "extract", vol, dest, "-match", "hello", "-limit", "1", "-v")
+	if code != 0 || !strings.Contains(out, "extracted files: 1, skipped: 0") {
+		t.Fatalf("interspersed extract: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// "--" terminates flag parsing even when the next argument starts with "-".
+	code, _, errOut = runCLI("", nil, "info", "--", "-no-such-file.tib")
+	if code != 1 || strings.Contains(errOut, "flag provided") {
+		t.Fatalf("double-dash terminator failed: code=%d err=%q", code, errOut)
+	}
+
+	// "-jobs 0" is rejected.
+	code, _, errOut = runCLI("", nil, "verify", vol, "-jobs", "0")
+	if code != 1 || !strings.Contains(errOut, "-jobs must be >= 1") {
+		t.Fatalf("-jobs 0: code=%d err=%q", code, errOut)
+	}
+
+	// "-password-file -" must not read stdin when the archive cannot be opened.
+	fr := &failReader{}
+	var outBuf, errBuf bytes.Buffer
+	a := &app{
+		stdin:  fr,
+		stdout: &outBuf,
+		stderr: &errBuf,
+		isTTY:  func() bool { return false },
+		getenv: func(string) string { return "" },
+	}
+	code = a.run(context.Background(), []string{"list", "-password-file", "-", filepath.Join(t.TempDir(), "missing.tib")})
+	if code != 1 || fr.called {
+		t.Fatalf("expected open failure without reading stdin: code=%d called=%v err=%q", code, fr.called, errBuf.String())
 	}
 }

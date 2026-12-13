@@ -97,7 +97,7 @@ func printConfigAttr(w io.Writer, key, value string) {
 	}
 }
 
-func printInfoReport(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
+func printInfoHeader(w io.Writer, rep *tib.InfoReport, verbose bool) {
 	detail := ""
 	if verbose && rep.Magic != 0 {
 		detail = fmt.Sprintf(", magic 0x%08X", rep.Magic)
@@ -121,6 +121,10 @@ func printInfoReport(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 		}
 		fmt.Fprintf(w, "total: %s\n", tib.FormatSize(total))
 	}
+}
+
+func printInfoReport(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
+	printInfoHeader(w, rep, verbose)
 	printInfoSlices(w, rep, verbose, showPassHint)
 }
 

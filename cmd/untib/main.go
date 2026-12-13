@@ -148,24 +148,22 @@ func (pf *passwordFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&pf.passwordFile, "password-file", "", "read password from a file (or '-' for stdin)")
 }
 
-func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, bool, error) {
-	var hasPw, hasFile bool
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "password":
-			hasPw = true
-		case "password-file":
-			hasFile = true
-		}
-	})
-	if hasPw && hasFile {
-		return nil, false, errors.New("pass only one of -password and -password-file")
+func (pf *passwordFlags) validate(fs *flag.FlagSet) error {
+	if flagSetContains(fs, "password") && flagSetContains(fs, "password-file") {
+		return errors.New("pass only one of -password and -password-file")
 	}
-	if hasPw {
+	return nil
+}
+
+func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, bool, error) {
+	if err := pf.validate(fs); err != nil {
+		return nil, false, err
+	}
+	if flagSetContains(fs, "password") {
 		pw := pf.password
 		return func(string) (string, error) { return pw, nil }, true, nil
 	}
-	if hasFile {
+	if flagSetContains(fs, "password-file") {
 		var raw string
 		if pf.passwordFile == "-" {
 			br := bufio.NewReader(a.stdin)
@@ -241,6 +239,44 @@ func (a *app) warnFunc() tib.WarnFunc {
 	}
 }
 
+type boolFlag interface {
+	IsBoolFlag() bool
+}
+
+// parseInterspersed parses flags anywhere in args (honoring "--" to end flag
+// parsing) and returns the remaining positional arguments in order.
+func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var flagArgs, pos []string
+	for len(args) > 0 {
+		arg := args[0]
+		if arg == "--" {
+			pos = append(pos, args[1:]...)
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			pos = append(pos, arg)
+			args = args[1:]
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+		name, _, hasEq := strings.Cut(name, "=")
+		n := 1
+		if !hasEq {
+			if fl := fs.Lookup(name); fl != nil {
+				if bf, ok := fl.Value.(boolFlag); !ok || !bf.IsBoolFlag() {
+					n = min(2, len(args))
+				}
+			}
+		}
+		flagArgs = append(flagArgs, args[:n]...)
+		args = args[n:]
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return nil, err
+	}
+	return pos, nil
+}
+
 func (a *app) newFlagSet(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
@@ -254,22 +290,21 @@ func (a *app) newFlagSet(name, usage string) *flag.FlagSet {
 func (a *app) cmdInfo(args []string) error {
 	fs := a.newFlagSet("info", "Usage: untib info [flags] <archive>")
 	var verbose bool
-	var mapOff, mapEnd, maxOut numFlag
+	var mapOff, mapEnd numFlag
 	var pf passwordFlags
 	fs.BoolVar(&verbose, "v", false, "show detailed metadata, config XML, and chunk map geometry")
 	fs.Var(&mapOff, "map-offset", "stream offset of a raw chunk map (decimal or 0x hex)")
 	fs.Var(&mapEnd, "map-end", "stream offset where the raw chunk map ends")
-	fs.Var(&maxOut, "max-output", "maximum inflated bytes per record or field (0 = format default)")
 	pf.register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return errors.New("usage: untib info [flags] <archive>")
 	}
-	pwFunc, hasExplicitPw, err := a.resolvePassword(fs, &pf)
-	if err != nil {
+	if err := pf.validate(fs); err != nil {
 		return err
 	}
 
@@ -277,7 +312,11 @@ func (a *app) cmdInfo(args []string) error {
 		if !mapOff.set || !mapEnd.set {
 			return errors.New("pass both -map-offset and -map-end")
 		}
-		m, err := tib.InspectRawMap(fs.Arg(0), tib.MapRange{Offset: mapOff.val, End: mapEnd.val}, pwFunc)
+		pwFunc, _, err := a.resolvePassword(fs, &pf)
+		if err != nil {
+			return err
+		}
+		m, err := tib.InspectRawMap(pos[0], tib.MapRange{Offset: mapOff.val, End: mapEnd.val}, pwFunc)
 		if err != nil {
 			return err
 		}
@@ -285,18 +324,22 @@ func (a *app) cmdInfo(args []string) error {
 		return nil
 	}
 
-	arch, err := a.openArchive(fs, fs.Arg(0))
+	arch, err := a.openArchive(fs, pos[0])
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
 
+	pwFunc, hasExplicitPw, err := a.resolvePassword(fs, &pf)
+	if err != nil {
+		return err
+	}
+
 	if hasExplicitPw {
 		rep, err := arch.Info(tib.InfoOptions{
-			Verbose:   verbose,
-			Password:  pwFunc,
-			Warn:      a.warnFunc(),
-			MaxOutput: maxOut.val,
+			Verbose:  verbose,
+			Password: pwFunc,
+			Warn:     a.warnFunc(),
 		})
 		if err != nil {
 			return err
@@ -306,9 +349,8 @@ func (a *app) cmdInfo(args []string) error {
 	}
 
 	rep, err := arch.Info(tib.InfoOptions{
-		Verbose:   verbose,
-		Warn:      a.warnFunc(),
-		MaxOutput: maxOut.val,
+		Verbose: verbose,
+		Warn:    a.warnFunc(),
 	})
 	if err != nil {
 		return err
@@ -319,17 +361,17 @@ func (a *app) cmdInfo(args []string) error {
 		return nil
 	}
 
-	// Interactive TTY with skipped encrypted archive: show summary once, then offer unlock.
-	printInfoReport(a.stdout, rep, verbose, false)
-	pw, err := a.readPass("Password (enter to skip): ")
+	// Interactive TTY with encrypted archive: print header summary, then offer unlock.
+	printInfoHeader(a.stdout, rep, verbose)
+	pw, err := a.readPass(fmt.Sprintf("Password (%s, enter to skip): ", method))
 	if err != nil || pw == "" {
+		printInfoSlices(a.stdout, rep, verbose, false)
 		return nil
 	}
 	unlocked, err := arch.Info(tib.InfoOptions{
-		Verbose:   verbose,
-		Password:  func(string) (string, error) { return pw, nil },
-		Warn:      a.warnFunc(),
-		MaxOutput: maxOut.val,
+		Verbose:  verbose,
+		Password: func(string) (string, error) { return pw, nil },
+		Warn:     a.warnFunc(),
 	})
 	if err != nil {
 		return err
@@ -341,39 +383,44 @@ func (a *app) cmdInfo(args []string) error {
 func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("verify", "Usage: untib verify [flags] <archive>")
 	var sliceNum, jobs int
-	var maxOut numFlag
 	var pf passwordFlags
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: all)")
 	fs.IntVar(&jobs, "jobs", runtime.GOMAXPROCS(0), "parallel workers for disk chunk verification")
-	fs.Var(&maxOut, "max-output", "maximum inflated bytes per record or field (0 = format default)")
 	pf.register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return errors.New("usage: untib verify [flags] <archive>")
 	}
 	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
 		return err
 	}
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
-	if err != nil {
+	if err := a.checkMinInt(fs, "jobs", jobs, 1); err != nil {
+		return err
+	}
+	if err := pf.validate(fs); err != nil {
 		return err
 	}
 
-	arch, err := a.openArchive(fs, fs.Arg(0))
+	arch, err := a.openArchive(fs, pos[0])
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
 
+	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	if err != nil {
+		return err
+	}
+
 	rep, err := arch.Verify(ctx, tib.VerifyOptions{
-		Slice:     sliceNum,
-		Jobs:      jobs,
-		Password:  pwFunc,
-		Warn:      a.warnFunc(),
-		MaxOutput: maxOut.val,
+		Slice:    sliceNum,
+		Jobs:     jobs,
+		Password: pwFunc,
+		Warn:     a.warnFunc(),
 	})
 	if err != nil {
 		return err
@@ -387,19 +434,18 @@ func (a *app) cmdList(args []string) error {
 	var sliceNum, limit int
 	var match string
 	var exactBytes bool
-	var maxOut numFlag
 	var pf passwordFlags
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
-	fs.Var(&maxOut, "max-output", "maximum inflated bytes per record or field (0 = format default)")
 	pf.register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		return errors.New("usage: untib list [flags] <archive>")
 	}
 	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
@@ -408,16 +454,20 @@ func (a *app) cmdList(args []string) error {
 	if err := a.checkMinInt(fs, "limit", limit, 0); err != nil {
 		return err
 	}
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
-	if err != nil {
+	if err := pf.validate(fs); err != nil {
 		return err
 	}
 
-	fa, err := a.openFileArchive(fs, fs.Arg(0), "list")
+	fa, err := a.openFileArchive(fs, pos[0], "list")
 	if err != nil {
 		return err
 	}
 	defer fa.Close()
+
+	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	if err != nil {
+		return err
+	}
 
 	needle := strings.ToLower(match)
 	width := 10
@@ -426,10 +476,9 @@ func (a *app) cmdList(args []string) error {
 	}
 	count := 0
 	for item, err := range fa.List(tib.ListOptions{
-		Slice:     sliceNum,
-		Password:  pwFunc,
-		Warn:      a.warnFunc(),
-		MaxOutput: maxOut.val,
+		Slice:    sliceNum,
+		Password: pwFunc,
+		Warn:     a.warnFunc(),
 	}) {
 		if err != nil {
 			return err
@@ -463,19 +512,18 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	var sliceNum, limit int
 	var match string
 	var verbose bool
-	var maxOut numFlag
 	var pf passwordFlags
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path")
-	fs.Var(&maxOut, "max-output", "maximum inflated bytes per record or field (0 = format default)")
 	pf.register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		return errors.New("usage: untib extract [flags] <archive> <destination>")
 	}
 	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
@@ -484,25 +532,28 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if err := a.checkMinInt(fs, "limit", limit, 0); err != nil {
 		return err
 	}
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
-	if err != nil {
+	if err := pf.validate(fs); err != nil {
 		return err
 	}
 
-	fa, err := a.openFileArchive(fs, fs.Arg(0), "extract")
+	fa, err := a.openFileArchive(fs, pos[0], "extract")
 	if err != nil {
 		return err
 	}
 	defer fa.Close()
 
+	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	if err != nil {
+		return err
+	}
+
 	opts := tib.ExtractOptions{
-		Dest:      fs.Arg(1),
-		Slice:     sliceNum,
-		Match:     match,
-		Limit:     limit,
-		Password:  pwFunc,
-		Warn:      a.warnFunc(),
-		MaxOutput: maxOut.val,
+		Dest:     pos[1],
+		Slice:    sliceNum,
+		Match:    match,
+		Limit:    limit,
+		Password: pwFunc,
+		Warn:     a.warnFunc(),
 		OnSkip: func(path, reason string) {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", path, reason)
 		},
@@ -533,10 +584,11 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs.IntVar(&jobs, "jobs", runtime.GOMAXPROCS(0), "parallel workers for chunk decoding")
 	pf.register(fs)
 
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		return errors.New("usage: untib rebuild [flags] <archive> <image>")
 	}
 	if err := a.checkMinInt(fs, "slice", sliceNum, 1); err != nil {
@@ -545,20 +597,21 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if err := a.checkMinInt(fs, "partition", partNum, 1); err != nil {
 		return err
 	}
+	if err := a.checkMinInt(fs, "jobs", jobs, 1); err != nil {
+		return err
+	}
 	if mapOff.set != mapEnd.set {
 		return errors.New("pass both -map-offset and -map-end")
 	}
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
-	if err != nil {
+	if err := pf.validate(fs); err != nil {
 		return err
 	}
 
 	opts := tib.RebuildOptions{
-		Output:    fs.Arg(1),
+		Output:    pos[1],
 		Slice:     sliceNum,
 		Partition: partNum,
 		Jobs:      jobs,
-		Password:  pwFunc,
 		Warn:      a.warnFunc(),
 		Progress: func(done, total int, doneBytes int64, elapsed time.Duration) {
 			secs := max(elapsed.Seconds(), 1e-9)
@@ -575,9 +628,14 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 
 	var sum tib.RebuildSummary
 	if opts.MapRange != nil {
-		sum, err = tib.RebuildRawDisk(ctx, fs.Arg(0), opts)
+		pwFunc, _, err := a.resolvePassword(fs, &pf)
+		if err != nil {
+			return err
+		}
+		opts.Password = pwFunc
+		sum, err = tib.RebuildRawDisk(ctx, pos[0], opts)
 	} else {
-		arch, openErr := a.openArchive(fs, fs.Arg(0))
+		arch, openErr := a.openArchive(fs, pos[0])
 		if openErr != nil {
 			return openErr
 		}
@@ -586,6 +644,11 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		if !ok {
 			return errors.New("rebuild does not apply to this archive")
 		}
+		pwFunc, _, err := a.resolvePassword(fs, &pf)
+		if err != nil {
+			return err
+		}
+		opts.Password = pwFunc
 		sum, err = da.Rebuild(ctx, opts)
 	}
 	if err != nil {

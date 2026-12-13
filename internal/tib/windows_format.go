@@ -120,7 +120,7 @@ func inflateWinStream(r sizedReaderAt, offset int64, wrapped bool, maxBytes int6
 	} else {
 		rc = flate.NewReader(br)
 	}
-	data, readErr := readAllLimited(rc, effectiveMaxOutput(maxBytes))
+	data, readErr := readAllLimited(rc, maxBytes)
 	closeErr := rc.Close()
 	if readErr != nil {
 		return nil, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, readErr)
@@ -172,10 +172,10 @@ func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
 	return winRecord{}, fmt.Errorf("unknown record type %d at 0x%x", typ, offset)
 }
 
-func readWinMetadata(r sizedReaderAt, offset, maxBytes int64) ([]winRecord, error) {
+func readWinMetadata(r sizedReaderAt, offset int64) ([]winRecord, error) {
 	var records []winRecord
 	for p := offset; p < r.Size(); {
-		rec, err := readWinRecord(r, p, maxBytes)
+		rec, err := readWinRecord(r, p, defaultMaxRecordSize)
 		if err != nil {
 			return nil, err
 		}
@@ -500,8 +500,8 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 	return entries, nil
 }
 
-func readWinListingData(r sizedReaderAt, offset, maxBytes int64) ([]byte, error) {
-	rec, err := readWinRecord(r, offset, maxBytes)
+func readWinListingData(r sizedReaderAt, offset int64) ([]byte, error) {
+	rec, err := readWinRecord(r, offset, defaultMaxRecordSize)
 	if err != nil {
 		return nil, err
 	}
@@ -579,8 +579,8 @@ func mergeWinStreams(dst, incoming map[string]winStream) {
 	}
 }
 
-func readWinItem(r sizedReaderAt, e winEntry, maxBytes int64) (map[byte][]byte, map[string]winStream, error) {
-	first, err := readWinRecord(r, e.metaOffset, maxBytes)
+func readWinItem(r sizedReaderAt, e winEntry) (map[byte][]byte, map[string]winStream, error) {
+	first, err := readWinRecord(r, e.metaOffset, defaultMaxRecordSize)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -590,7 +590,7 @@ func readWinItem(r sizedReaderAt, e winEntry, maxBytes int64) (map[byte][]byte, 
 	attrs := make(map[byte][]byte)
 	streams := make(map[string]winStream)
 	for p := first.end; p < r.Size(); {
-		rec, err := readWinRecord(r, p, maxBytes)
+		rec, err := readWinRecord(r, p, defaultMaxRecordSize)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -629,19 +629,15 @@ func checkWinBlob(path string, off int64, blob winBlob, gotMD5 [16]byte, length 
 	return nil
 }
 
-func readWinBlob(r sizedReaderAt, path string, off int64, blob winBlob, streamSize, maxBytes int64) ([]byte, [16]byte, error) {
+func readWinBlob(r sizedReaderAt, path string, off int64, blob winBlob, streamSize int64) ([]byte, [16]byte, error) {
 	if off < 0 || off > streamSize {
 		return nil, [16]byte{}, fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
 	}
-	capLimit := effectiveMaxOutput(maxBytes)
-	limit := capLimit
 	rem := streamSize - off
-	if rem < limit {
-		limit = rem
-	}
+	limit := min(defaultMaxRecordSize, rem)
 	rec, err := readWinRecord(r, blob.recordOffset, limit)
 	if err != nil {
-		if errors.Is(err, errDecompressedLimit) && rem < capLimit {
+		if errors.Is(err, errDecompressedLimit) && rem < defaultMaxRecordSize {
 			return nil, [16]byte{}, fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
 		}
 		return nil, [16]byte{}, err

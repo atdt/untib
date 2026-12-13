@@ -2,10 +2,12 @@ package tib
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -67,7 +69,7 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 			}
 			c := newCursor(rawMeta)
 			meta := int64(c.u64Low48())
-			recs, err := readWinMetadata(segs, meta, 0)
+			recs, err := readWinMetadata(segs, meta)
 			if err != nil {
 				segs.Close()
 				return nil, err
@@ -125,7 +127,7 @@ func (a *trailerArchive) sliceBounds() []sliceBounds {
 	return bounds
 }
 
-func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFunc PasswordFunc, maxOutput int64) (sizedReaderAt, []winEntry, error) {
+func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
 	if configs == nil {
 		var err error
 		configs, err = sliceConfigs(s)
@@ -162,7 +164,7 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFu
 		if err != nil {
 			return nil, nil, err
 		}
-		data, err := readWinListingData(dr, cfg.listingOffset, maxOutput)
+		data, err := readWinListingData(dr, cfg.listingOffset)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -183,7 +185,7 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, configs []winConfig, pwFu
 			}
 		}
 		if len(found) == 0 && cfg != nil && cfg.listingOffset != 0 {
-			data, err := readWinListingData(a.segs, cfg.listingOffset, maxOutput)
+			data, err := readWinListingData(a.segs, cfg.listingOffset)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -328,7 +330,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			if pwForSlice != "" {
 				slicePw = func(string) (string, error) { return pwForSlice, nil }
 			}
-			_, entries, err := a.openFileSlice(s, configs, slicePw, opts.MaxOutput)
+			_, entries, err := a.openFileSlice(s, configs, slicePw)
 			if err != nil {
 				return nil, err
 			}
@@ -493,7 +495,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		}
 
 		rep.HasFiles = true
-		dr, entries, err := a.openFileSlice(s, nil, pwFunc, opts.MaxOutput)
+		dr, entries, err := a.openFileSlice(s, nil, pwFunc)
 		if err != nil {
 			return VerifyReport{}, err
 		}
@@ -502,7 +504,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 				return VerifyReport{}, err
 			}
 			path := e.displayPath()
-			attrs, streams, err := readWinItem(dr, e, opts.MaxOutput)
+			attrs, streams, err := readWinItem(dr, e)
 			if err != nil {
 				return VerifyReport{}, err
 			}
@@ -516,19 +518,20 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			}
 			rep.Files++
 			if len(streams) > 0 {
-				for _, st := range streams {
-					for off, blob := range st.blobs {
-						if cached, ok := verifiedBlobs[blob.recordOffset]; ok {
-							if err := checkWinBlob(path, off, blob, cached.md5, cached.length, st.size); err != nil {
+				for _, name := range slices.Sorted(maps.Keys(streams)) {
+					st := streams[name]
+					for _, ob := range orderedWinBlobs(st.blobs) {
+						if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
+							if err := checkWinBlob(path, ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
 								return VerifyReport{}, err
 							}
 							continue
 						}
-						data, sum, err := readWinBlob(dr, path, off, blob, st.size, opts.MaxOutput)
+						data, sum, err := readWinBlob(dr, path, ob.off, ob.blob, st.size)
 						if err != nil {
 							return VerifyReport{}, err
 						}
-						verifiedBlobs[blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
+						verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
 					}
 				}
 			} else if raw, ok := attrs[attrFileDataNTFS]; ok {
@@ -549,7 +552,7 @@ func (a *trailerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 			yield(ListItem{}, err)
 			return
 		}
-		_, entries, err := a.openFileSlice(s, nil, opts.Password, opts.MaxOutput)
+		_, entries, err := a.openFileSlice(s, nil, opts.Password)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -578,7 +581,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	dr, entries, err := a.openFileSlice(s, nil, opts.Password, opts.MaxOutput)
+	dr, entries, err := a.openFileSlice(s, nil, opts.Password)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
@@ -600,7 +603,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		if !x.wants(path) {
 			continue
 		}
-		attrs, streams, err := readWinItem(dr, e, opts.MaxOutput)
+		attrs, streams, err := readWinItem(dr, e)
 		if err != nil {
 			return x.summary(), err
 		}
@@ -614,11 +617,30 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 			}
 			continue
 		}
-		if err := extractWinFile(dr, e, comps, path, attrs, streams, x, opts.MaxOutput, opts.Warn); err != nil {
+		if err := extractWinFile(dr, e, comps, path, attrs, streams, x, opts.Warn); err != nil {
 			return x.summary(), err
 		}
 	}
 	return x.summary(), nil
+}
+
+type orderedWinBlob struct {
+	off  int64
+	blob winBlob
+}
+
+func orderedWinBlobs(blobs map[int64]winBlob) []orderedWinBlob {
+	out := make([]orderedWinBlob, 0, len(blobs))
+	for off, b := range blobs {
+		out = append(out, orderedWinBlob{off: off, blob: b})
+	}
+	slices.SortFunc(out, func(a, b orderedWinBlob) int {
+		return cmp.Or(
+			cmp.Compare(a.blob.recordOffset, b.blob.recordOffset),
+			cmp.Compare(a.off, b.off),
+		)
+	})
+	return out
 }
 
 func warnNamedStreams(names [][]byte, path string, warn WarnFunc) {
@@ -637,10 +659,12 @@ func extractWinFile(
 	attrs map[byte][]byte,
 	streams map[string]winStream,
 	x *extractor,
-	maxOutput int64,
 	warn WarnFunc,
 ) error {
-	for name := range streams {
+	if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(streams)) {
 		if name != "" {
 			warnf(warn, "named stream %q of %s is not extracted", decodeUTF16LE([]byte(name)), path)
 		}
@@ -688,12 +712,12 @@ func extractWinFile(
 
 	f := af.file
 	if defStream != nil {
-		for off, blob := range defStream.blobs {
-			data, _, err := readWinBlob(r, path, off, blob, defStream.size, maxOutput)
+		for _, ob := range orderedWinBlobs(defStream.blobs) {
+			data, _, err := readWinBlob(r, path, ob.off, ob.blob, defStream.size)
 			if err != nil {
 				return err
 			}
-			if _, err := f.WriteAt(data, off); err != nil {
+			if _, err := f.WriteAt(data, ob.off); err != nil {
 				return err
 			}
 		}

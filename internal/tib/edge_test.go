@@ -67,40 +67,14 @@ func TestInflateZlibAndSectorLimits(t *testing.T) {
 	}
 }
 
-func TestWindowsMaxOutputBoundsInflation(t *testing.T) {
-	dir := t.TempDir()
-	bigData := bytes.Repeat([]byte("A"), 8192)
-	volPath := buildSyntheticWinFileArchive(t, dir, "win.tib", []synthWinFile{
-		{path: "C:/big.bin", name: "big.bin", data: bigData},
-	})
-
-	arch, err := Open(volPath)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
-
-	// Verify with MaxOutput smaller than the 8192-byte blob must fail with limit error.
-	if _, err := arch.Verify(context.Background(), VerifyOptions{MaxOutput: 1024}); !errors.Is(err, errDecompressedLimit) {
-		t.Fatalf("Verify with low MaxOutput: got %v, want errDecompressedLimit", err)
-	}
-
-	// Extract with MaxOutput smaller than the blob must also fail.
-	fa := arch.(FileArchive)
-	if _, err := fa.Extract(context.Background(), ExtractOptions{Dest: t.TempDir(), MaxOutput: 1024}); !errors.Is(err, errDecompressedLimit) {
-		t.Fatalf("Extract with low MaxOutput: got %v, want errDecompressedLimit", err)
-	}
-
-	// With sufficient MaxOutput, both succeed.
-	if _, err := arch.Verify(context.Background(), VerifyOptions{MaxOutput: 16384}); err != nil {
-		t.Fatalf("Verify with sufficient MaxOutput: %v", err)
-	}
-
-	// Blob overrunning its declared stream size is rejected before inflating past streamSize - off.
+func TestWinStreamLimits(t *testing.T) {
 	rec := packWinRecord(t, recBlob, bytes.Repeat([]byte("X"), 4096))
 	sr := bytes.NewReader(rec)
-	_, _, err = readWinBlob(sr, "C:/big.bin", 0, winBlob{recordOffset: 0}, 64, 0)
-	if err == nil || !strings.Contains(err.Error(), "overruns the stream") {
+
+	if _, err := readWinRecord(sr, 0, 1024); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("readWinRecord limit: got %v, want errDecompressedLimit", err)
+	}
+	if _, _, err := readWinBlob(sr, "C:/big.bin", 0, winBlob{recordOffset: 0}, 64); err == nil || !strings.Contains(err.Error(), "overruns the stream") {
 		t.Fatalf("blob overrun: got %v", err)
 	}
 }
@@ -679,8 +653,8 @@ func TestWriteChunksCoalescing(t *testing.T) {
 	}
 
 	wantWrites := [][2]int64{
-		{0, 2 * bs},       // b0 + b1 coalesced
-		{3 * bs, bs},      // b3 alone (b2 zero, b4 absent)
+		{0, 2 * bs},         // b0 + b1 coalesced
+		{3 * bs, bs},        // b3 alone (b2 zero, b4 absent)
 		{5 * bs, bs + bs/2}, // b5 + clipped b6 coalesced
 	}
 	if !slices.Equal(rec.writes, wantWrites) {
@@ -694,5 +668,67 @@ func TestWriteChunksCoalescing(t *testing.T) {
 		!bytes.Equal(rec.buf[5*bs:6*bs], b5) ||
 		!bytes.Equal(rec.buf[6*bs:], b6[:bs/2]) {
 		t.Fatalf("reconstructed buffer contents mismatch")
+	}
+}
+
+func TestExtractSkipsExistingWithoutReadingBlobs(t *testing.T) {
+	dir := t.TempDir()
+	// Build a Windows archive whose blob has a bad MD5 digest; if Extract
+	// attempts to read the blob for an already-existing file, it will fail.
+	var stream []byte
+	blobOff := uint64(len(stream))
+	stream = append(stream, packWinRecord(t, recBlob, []byte("archive-data"))...)
+	stream = append(stream, packWinRecord(t, recBlobSuffix, nil)...)
+	metaOff := int64(len(stream))
+	stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+	attr1 := make([]byte, 4)
+	binary.LittleEndian.PutUint32(attr1, 0x20)
+	stream = append(stream, packWinRecord(t, attrFileAttributes, attr1)...)
+	bm := buildWinBlockMap("", 12, []struct {
+		streamOff uint64
+		recOff    uint64
+		digest    [16]byte
+	}{{streamOff: 0, recOff: blobOff, digest: [16]byte{0xFF}}}) // deliberately wrong MD5
+	stream = append(stream, packWinRecord(t, recBlockMap, bm)...)
+	stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+
+	metaStart := uint64(len(stream))
+	stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52(nil))...)
+	stream = append(stream, packWinRecord(t, recListing, buildWinListingV4([]winEntry{{
+		path: "C:/keep.txt", name: "keep.txt", size: 12, metaOffset: metaOff, state: 1,
+	}}))...)
+	stream = append(stream, packWinRecord(t, recEnd, nil)...)
+	stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+	stream = append(stream, trailerFile[:]...)
+
+	volPath := filepath.Join(dir, "badblob.tib")
+	if err := os.WriteFile(volPath, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(dir, "out")
+	if err := os.MkdirAll(filepath.Join(dest, "C"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dest, "C", "keep.txt")
+	if err := os.WriteFile(existing, []byte("already-here"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	arch, err := Open(volPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer arch.Close()
+	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+	if err != nil {
+		t.Fatalf("Extract should have skipped existing file before reading blob: %v", err)
+	}
+	if sum.Extracted != 0 || sum.Skipped != 1 {
+		t.Fatalf("summary = %+v, want extracted=0 skipped=1", sum)
+	}
+	got, _ := os.ReadFile(existing)
+	if string(got) != "already-here" {
+		t.Fatalf("existing file modified: %q", got)
 	}
 }

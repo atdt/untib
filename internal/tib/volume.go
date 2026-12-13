@@ -518,13 +518,6 @@ const defaultMaxRecordSize int64 = 256 << 20 // 256 MiB
 
 var errDecompressedLimit = errors.New("decompressed data exceeds limit")
 
-func effectiveMaxOutput(limit int64) int64 {
-	if limit > 0 {
-		return limit
-	}
-	return defaultMaxRecordSize
-}
-
 func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
 	if limit < 0 {
 		return nil, fmt.Errorf("%w: %d", errDecompressedLimit, limit)
