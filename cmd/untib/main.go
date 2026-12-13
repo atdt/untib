@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/atdt/untib/internal/nbd"
 	"github.com/atdt/untib/internal/tib"
 	"golang.org/x/term"
 )
@@ -115,6 +118,8 @@ func (a *app) run(ctx context.Context, args []string) int {
 		err = a.cmdExtract(ctx, args[1:])
 	case "rebuild":
 		err = a.cmdRebuild(ctx, args[1:])
+	case "serve":
+		err = a.cmdServe(ctx, args[1:])
 	default:
 		fmt.Fprintf(a.stderr, "untib: unknown command %q\n\n", args[0])
 		a.printUsage(a.stderr)
@@ -142,6 +147,7 @@ Commands:
   list      List files and directories in a file-level backup
   extract   Extract files from a file-level backup into a directory
   rebuild   Rebuild a disk or partition backup as a sparse raw image
+  serve     Serve a disk or partition backup read-only over NBD
   version   Print version information
 
 Run 'untib <command> -h' for command-specific flags.
@@ -665,4 +671,69 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.stdout, "wrote %s (%s)\n", sum.Output, formatSize(sum.Size))
 	return nil
+}
+
+func (a *app) cmdServe(ctx context.Context, args []string) error {
+	fs := a.newFlagSet("serve", "Usage: untib serve [flags] <archive>")
+	var listenAddr string
+	var sliceNum, partNum int
+	var pf passwordFlags
+	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
+	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&partNum, "partition", 0, "serve only partition N from 'untib info'")
+	pf.register(fs)
+
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: untib serve [flags] <archive>")
+	}
+	if err := checkMinInt(fs, "slice", sliceNum, 1); err != nil {
+		return err
+	}
+	if err := checkMinInt(fs, "partition", partNum, 1); err != nil {
+		return err
+	}
+	if err := pf.validate(fs); err != nil {
+		return err
+	}
+
+	arch, err := a.openArchive(fs, pos[0])
+	if err != nil {
+		return err
+	}
+	defer arch.Close()
+
+	da, ok := arch.(tib.DiskArchive)
+	if !ok {
+		return errors.New("serve does not apply to this archive")
+	}
+	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	if err != nil {
+		return err
+	}
+	disk, err := da.OpenDisk(tib.DiskOptions{
+		Slice:     sliceNum,
+		Partition: partNum,
+		Password:  pwFunc,
+		Warn:      a.warnFunc(),
+	})
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	addr := ln.Addr().String()
+	fmt.Fprintf(a.stderr, "serving %s (%s, read-only) on %s\n", filepath.Base(pos[0]), formatSize(disk.Size()), addr)
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		fmt.Fprintf(a.stderr, "connect: sudo nbd-client %s %s /dev/nbd0 -ro\n", host, port)
+	}
+	return nbd.Serve(ctx, ln, disk)
 }
