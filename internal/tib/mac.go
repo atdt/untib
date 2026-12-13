@@ -97,11 +97,11 @@ func openMacArchive(path string) (*macArchive, error) {
 
 func (a *macArchive) Close() error { return nil }
 
-func (a *macArchive) loadSlices(maxBytes int64, warn WarnFunc) ([]macSliceMeta, error) {
+func (a *macArchive) loadSlices(warn WarnFunc) ([]macSliceMeta, error) {
 	if a.slices != nil {
 		return a.slices, nil
 	}
-	slices, err := readMacMetafile(a.path+".metadata", maxBytes, warn)
+	slices, err := readMacMetafile(a.path+".metadata", warn)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func inflateMacChunk(inner []byte, maxBytes int64, warn WarnFunc) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("truncated zlib stream in record: %w", err)
 	}
-	data, readErr := readAllLimited(zr, effectiveMaxOutput(maxBytes))
+	data, readErr := readAllLimited(zr, maxBytes)
 	closeErr := zr.Close()
 	if readErr != nil {
 		if errors.Is(readErr, errDecompressedLimit) {
@@ -373,7 +373,7 @@ func readMacMetadataBox(body []byte) (macSliceMeta, error) {
 	}, nil
 }
 
-func readMacMetafile(path string, maxBytes int64, warn WarnFunc) ([]macSliceMeta, error) {
+func readMacMetafile(path string, warn WarnFunc) ([]macSliceMeta, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -405,7 +405,7 @@ func readMacMetafile(path string, maxBytes int64, warn WarnFunc) ([]macSliceMeta
 			warnf(warn, "unknown metadata record flags 0x%x", rec.flags)
 			continue
 		}
-		chunkData, err := inflateMacChunk(rec.body, maxBytes, warn)
+		chunkData, err := inflateMacChunk(rec.body, defaultMaxRecordSize, warn)
 		if err != nil {
 			return nil, err
 		}
@@ -475,18 +475,16 @@ type macChunkKey struct {
 type macChunkCache struct {
 	f         *os.File
 	blockSize int64
-	maxBytes  int64
 	warn      WarnFunc
 	entries   map[macChunkKey][]byte
 	order     []macChunkKey
 	seen      map[macChunkKey]struct{}
 }
 
-func newMacChunkCache(f *os.File, blockSize uint32, maxBytes int64, warn WarnFunc) *macChunkCache {
+func newMacChunkCache(f *os.File, blockSize uint32, warn WarnFunc) *macChunkCache {
 	return &macChunkCache{
 		f:         f,
 		blockSize: int64(blockSize),
-		maxBytes:  maxBytes,
 		warn:      warn,
 		entries:   make(map[macChunkKey][]byte, macChunkCacheLimit),
 		seen:      make(map[macChunkKey]struct{}),
@@ -506,7 +504,7 @@ func (c *macChunkCache) get(recordStart, recordSize int64) ([]byte, error) {
 	if rec.nextOffset-start != recordSize {
 		return nil, fmt.Errorf("record at 0x%x: size differs from its handle", recordStart)
 	}
-	data, err := inflateMacChunk(rec.body, c.maxBytes, c.warn)
+	data, err := inflateMacChunk(rec.body, defaultMaxRecordSize, c.warn)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +563,7 @@ func streamMacFileBlobs(cache *macChunkCache, displayPath string, e macEntry, wr
 }
 
 func (a *macArchive) Info(opts InfoOptions) (*InfoReport, error) {
-	slices, err := a.loadSlices(opts.MaxOutput, opts.Warn)
+	slices, err := a.loadSlices(opts.Warn)
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +594,7 @@ func (a *macArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRepo
 	if !a.header.checksumValid {
 		return VerifyReport{}, fmt.Errorf("%s: invalid volume header checksum", a.path)
 	}
-	slices, err := a.loadSlices(opts.MaxOutput, opts.Warn)
+	slices, err := a.loadSlices(opts.Warn)
 	if err != nil {
 		return VerifyReport{}, err
 	}
@@ -610,7 +608,7 @@ func (a *macArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRepo
 	}
 	defer f.Close()
 
-	cache := newMacChunkCache(f, a.header.blockSize, opts.MaxOutput, opts.Warn)
+	cache := newMacChunkCache(f, a.header.blockSize, opts.Warn)
 	rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen), HasFiles: true}
 	for _, s := range chosen {
 		for item := range walkMacEntries(s.entries) {
@@ -633,7 +631,7 @@ func (a *macArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRepo
 
 func (a *macArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		slices, err := a.loadSlices(opts.MaxOutput, opts.Warn)
+		slices, err := a.loadSlices(opts.Warn)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -664,7 +662,7 @@ func (a *macArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 }
 
 func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	slices, err := a.loadSlices(opts.MaxOutput, opts.Warn)
+	slices, err := a.loadSlices(opts.Warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
@@ -683,7 +681,7 @@ func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractS
 		return ExtractSummary{}, err
 	}
 	defer f.Close()
-	cache := newMacChunkCache(f, a.header.blockSize, opts.MaxOutput, opts.Warn)
+	cache := newMacChunkCache(f, a.header.blockSize, opts.Warn)
 
 	for item := range walkMacEntries(s.entries) {
 		if err := ctx.Err(); err != nil {
@@ -700,6 +698,11 @@ func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractS
 			if err := x.mkdirAll(item.components); err != nil {
 				return x.summary(), err
 			}
+			continue
+		}
+		if skipped, err := x.skipIfExists(item.components, path); err != nil {
+			return x.summary(), err
+		} else if skipped {
 			continue
 		}
 		af, err := x.createFile(item.components)

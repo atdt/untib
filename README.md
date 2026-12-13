@@ -25,8 +25,8 @@ go build ./cmd/untib
 ## Usage
 
 Pass any `.tib` file in the backup directory; `untib` discovers the
-other volumes of a split archive or chain automatically. Flags precede
-positional arguments (standard Go `flag` syntax; single or double dash
+other volumes of a split archive or chain automatically. Flags may
+appear before or after positional arguments (single or double dash
 accepted). For encrypted archives, `untib` prompts for a password on a
 terminal.
 

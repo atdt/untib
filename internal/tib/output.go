@@ -232,6 +232,20 @@ type rootAtomicFile struct {
 	committed bool
 }
 
+func (x *extractor) skipIfExists(components []string, dispPath string) (bool, error) {
+	rel, err := safeRelPath(components, x.windows)
+	if err != nil {
+		return false, err
+	}
+	if _, err := x.root.Lstat(rel); err == nil {
+		x.skip(dispPath, fmt.Sprintf("%s already exists", rel))
+		return true, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return false, nil
+}
+
 func (x *extractor) createFile(components []string) (*rootAtomicFile, error) {
 	rel, err := safeRelPath(components, x.windows)
 	if err != nil {
@@ -279,10 +293,6 @@ func (af *rootAtomicFile) close() error {
 func (x *extractor) commit(af *rootAtomicFile, dispPath string, mtime, atime time.Time) error {
 	f := af.file
 	af.file = nil
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
 	if err := f.Close(); err != nil {
 		return err
 	}

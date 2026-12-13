@@ -140,10 +140,9 @@ type ListItem struct {
 
 // ListOptions controls file listing.
 type ListOptions struct {
-	Slice     int
-	Password  PasswordFunc
-	Warn      WarnFunc
-	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+	Slice    int
+	Password PasswordFunc
+	Warn     WarnFunc
 }
 
 // ExtractOptions controls file extraction.
@@ -156,7 +155,6 @@ type ExtractOptions struct {
 	OnExtract func(path string)
 	OnSkip    func(path, reason string)
 	Warn      WarnFunc
-	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
 }
 
 // ExtractSummary reports extraction counts.
@@ -186,11 +184,10 @@ type RebuildSummary struct {
 
 // VerifyOptions controls archive verification.
 type VerifyOptions struct {
-	Slice     int
-	Jobs      int // <= 1 runs sequentially
-	Password  PasswordFunc
-	Warn      WarnFunc
-	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+	Slice    int
+	Jobs     int // <= 1 runs sequentially
+	Password PasswordFunc
+	Warn     WarnFunc
 }
 
 // VerifyReport holds verification counts across verified slices.
@@ -210,10 +207,9 @@ type VerifyReport struct {
 // InfoOptions controls archive inspection.
 // When Password is nil, encrypted slices are reported without decrypting them.
 type InfoOptions struct {
-	Verbose   bool
-	Password  PasswordFunc
-	Warn      WarnFunc
-	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+	Verbose  bool
+	Password PasswordFunc
+	Warn     WarnFunc
 }
 
 // VolumeInfo summarizes one volume file in an InfoReport.
