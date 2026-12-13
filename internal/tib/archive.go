@@ -1,0 +1,303 @@
+package tib
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"iter"
+	"time"
+)
+
+// ErrDiskImage indicates that a file-level operation (list or extract) was
+// invoked on a disk-image archive or slice.
+var ErrDiskImage = errors.New("this slice is a disk image; see untib rebuild")
+
+// PasswordFunc supplies a password when decrypting an archive or slice.
+// Returning ("", nil) indicates no password was supplied.
+type PasswordFunc func(method string) (string, error)
+
+// WarnFunc receives non-fatal diagnostic messages.
+type WarnFunc func(message string)
+
+// ProgressFunc receives periodic progress updates during disk rebuilds.
+type ProgressFunc func(doneChunks, totalChunks int, doneBytes int64, elapsed time.Duration)
+
+func warnf(fn WarnFunc, format string, args ...any) {
+	if fn != nil {
+		fn(fmt.Sprintf(format, args...))
+	}
+}
+
+func requirePassword(fn PasswordFunc, method string) (string, error) {
+	if fn == nil {
+		return "", fmt.Errorf("the archive is encrypted (%s); pass -password or -password-file", method)
+	}
+	return fn(method)
+}
+
+// cachePassword wraps fn so a prompt or password lookup happens at most once
+// across slices in a chain.
+func cachePassword(fn PasswordFunc) PasswordFunc {
+	if fn == nil {
+		return nil
+	}
+	var cached string
+	var haveCached bool
+	return func(method string) (string, error) {
+		if haveCached {
+			return cached, nil
+		}
+		pw, err := fn(method)
+		if err != nil {
+			return "", err
+		}
+		cached = pw
+		haveCached = true
+		return pw, nil
+	}
+}
+
+// Archive is the common interface implemented by all .tib archive formats.
+type Archive interface {
+	Close() error
+	Info(opts InfoOptions) (*InfoReport, error)
+	Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error)
+}
+
+// FileArchive is implemented by archives that can list and extract files.
+type FileArchive interface {
+	Archive
+	List(opts ListOptions) iter.Seq2[ListItem, error]
+	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
+}
+
+// DiskArchive is implemented by archives that can rebuild raw disk/partition images.
+type DiskArchive interface {
+	Archive
+	Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error)
+}
+
+// SupportsEncryption reports whether a is a format that supports Acronis encryption.
+func SupportsEncryption(a Archive) bool {
+	_, ok := a.(*trailerArchive)
+	return ok
+}
+
+// Open inspects path, discovers sibling volumes once, and returns the matching Archive.
+func Open(path string) (Archive, error) {
+	head, err := readHead(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(head) == 8 {
+		magic := binary.LittleEndian.Uint32(head[0:4])
+		variant := binary.LittleEndian.Uint16(head[6:8])
+		switch magic {
+		case magicA2B9:
+			switch variant {
+			case variantWindows:
+				groups, err := discoverWindows(path, true)
+				if err != nil {
+					return nil, err
+				}
+				return openTrailerArchive(groups, magicA2B9)
+			case variantMac:
+				return openMacArchive(path)
+			default:
+				return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
+			}
+		case magic4468:
+			groups, err := discover4468(path)
+			if err != nil {
+				return nil, err
+			}
+			if groups != nil {
+				return openTrailerArchive(groups, magic4468)
+			}
+			return openSequentialArchive(path)
+		}
+	}
+	return nil, fmt.Errorf("%s: not a .tib volume this tool reads (first bytes %x)", path, head)
+}
+
+// MapRange identifies an explicit byte range [Offset, End) of a raw chunk map.
+type MapRange struct {
+	Offset int64
+	End    int64
+}
+
+// ListItem describes one file or directory entry from a file-level archive.
+// Size is -1 when the format does not store a logical size.
+// Time is the zero time.Time when unavailable.
+type ListItem struct {
+	Kind string
+	Size int64
+	Time time.Time
+	Path string
+}
+
+// ListOptions controls file listing.
+type ListOptions struct {
+	Slice     int
+	Password  PasswordFunc
+	Warn      WarnFunc
+	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+}
+
+// ExtractOptions controls file extraction.
+type ExtractOptions struct {
+	Dest      string
+	Slice     int
+	Match     string
+	Limit     int // 0 means no limit
+	Password  PasswordFunc
+	OnExtract func(path string)
+	OnSkip    func(path, reason string)
+	Warn      WarnFunc
+	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+}
+
+// ExtractSummary reports extraction counts.
+type ExtractSummary struct {
+	Extracted int
+	Skipped   int
+}
+
+// RebuildOptions controls disk or partition image reconstruction.
+type RebuildOptions struct {
+	Output    string
+	Slice     int
+	Partition int
+	MapRange  *MapRange // non-nil to decode one explicit raw chunk map
+	Size      *int64    // non-nil to supply a missing image size (disables GPT reconstruction)
+	Jobs      int       // <= 1 runs sequentially
+	Password  PasswordFunc
+	Warn      WarnFunc
+	Progress  ProgressFunc
+}
+
+// RebuildSummary reports the rebuilt image size.
+type RebuildSummary struct {
+	Output string
+	Size   int64
+}
+
+// VerifyOptions controls archive verification.
+type VerifyOptions struct {
+	Slice     int
+	Jobs      int // <= 1 runs sequentially
+	Password  PasswordFunc
+	Warn      WarnFunc
+	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+}
+
+// VerifyReport holds verification counts across verified slices.
+type VerifyReport struct {
+	SliceNumber int // 0 means whole archive
+	SliceCount  int
+	HasFiles    bool
+	Files       int
+	Dirs        int
+	Blobs       int
+	Chunks      int
+	Maps        int
+	Blocks      int
+	EndVolume   int // non-zero for sequential archives (1..EndVolume)
+}
+
+// InfoOptions controls archive inspection.
+// When Password is nil, encrypted slices are reported without decrypting them.
+type InfoOptions struct {
+	Verbose   bool
+	Password  PasswordFunc
+	Warn      WarnFunc
+	MaxOutput int64 // maximum inflated bytes per record or field (0 uses format default)
+}
+
+// VolumeInfo summarizes one volume file in an InfoReport.
+type VolumeInfo struct {
+	Sequence uint32
+	Path     string
+	Size     int64
+}
+
+// ConfigAttr holds one key/value attribute from a Windows v5.2+ config record.
+type ConfigAttr struct {
+	Key   string
+	Value string
+}
+
+// ConfigInfo holds decoded Windows config metadata for verbose info output.
+type ConfigInfo struct {
+	Major      uint32
+	Minor      uint32
+	Attributes []ConfigAttr
+}
+
+// SliceInfo summarizes one slice in an InfoReport.
+type SliceInfo struct {
+	Number            int
+	Kind              string // "", "file-level", "disk image", "base", "incremental"
+	Timestamp         time.Time
+	Volumes           []string
+	ID                []byte // Mac slice ID
+	CatalogVolume     int    // Sequential archive catalog volume (1-based)
+	Encryption        string
+	EncryptionSkipped bool
+	PasswordOnly      bool
+
+	HasEntries    bool
+	EntryCount    int
+	FileCount     int
+	DirCount      int
+	TotalFileSize int64 // -1 if unknown
+
+	MetaOffset  int64
+	RecordCount int
+	Configs     []ConfigInfo
+	XML         string // Mac XML
+
+	Maps       []SliceMap
+	MapDetails []*ChunkMap // parallel to Maps when Verbose
+}
+
+// InfoReport is the structured result of Archive.Info.
+type InfoReport struct {
+	Format           string
+	Magic            uint32
+	BlockSize        uint32
+	HasHeaderCheck   bool
+	HeaderChecksumOK bool
+	Volumes          []VolumeInfo
+	UnmatchedVolumes []string
+	Encryption       string
+	PasswordOnly     bool
+	Slices           []SliceInfo
+}
+
+// SkippedEncryption returns the encryption method and content label ("entries"
+// or "partitions") if Info skipped decrypting at least one slice.
+func (r *InfoReport) SkippedEncryption() (method, contents string) {
+	if r.Encryption != "" {
+		hasMaps := false
+		for _, s := range r.Slices {
+			if len(s.Maps) > 0 {
+				hasMaps = true
+				break
+			}
+		}
+		if !hasMaps {
+			return r.Encryption, "partitions"
+		}
+	}
+	for _, s := range r.Slices {
+		if s.EncryptionSkipped && s.Encryption != "" {
+			if s.Kind == "disk image" {
+				return s.Encryption, "partitions"
+			}
+			return s.Encryption, "entries"
+		}
+	}
+	return "", ""
+}

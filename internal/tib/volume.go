@@ -1,0 +1,581 @@
+package tib
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/adler32"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const (
+	magicA2B9         uint32 = 0xA2B924CE
+	variantWindows    uint16 = 0
+	variantMac        uint16 = 1
+	defaultHeaderSize int64  = 0x20
+
+	magic4468        uint32 = 0x44686EB4
+	header4468Size   int64  = 0x0C
+	trailer4468Magic uint32 = 0x179631B4
+)
+
+var (
+	trailerSector = [4]byte{0x2b, 0x8a, 0xe1, 0x94}
+	trailerFile   = [4]byte{0x2c, 0x8a, 0xe1, 0x94}
+)
+
+type volumeHeader struct {
+	raw           []byte
+	length        int
+	variant       uint16
+	archiveKey    [4]byte
+	volumeKey     [4]byte
+	sequence      uint32
+	checksumValid bool
+	blockSize     uint32
+}
+
+type volume struct {
+	path         string
+	headerLength int64
+	size         int64
+}
+
+type trailerEntry struct {
+	volumeKey [4]byte
+	size      uint64
+}
+
+func readHead(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var buf [8]byte
+	n, err := io.ReadFull(f, buf[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func readVolumeHeader(r io.ReaderAt) (volumeHeader, error) {
+	var data [0x24]byte
+	n, err := r.ReadAt(data[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return volumeHeader{}, err
+	}
+	if n < 8 {
+		return volumeHeader{}, errors.New("volume header is truncated")
+	}
+	var prefix struct {
+		Magic   uint32
+		Length  uint16
+		Variant uint16
+	}
+	_, _ = binary.Decode(data[:8], binary.LittleEndian, &prefix)
+	if prefix.Magic != magicA2B9 {
+		return volumeHeader{}, fmt.Errorf("not a 0xA2B924CE volume (magic 0x%08x)", prefix.Magic)
+	}
+	length := int(prefix.Length)
+	if length < 0x20 || length > 0x24 {
+		return volumeHeader{}, fmt.Errorf("unexpected header length %d", length)
+	}
+	if n < length {
+		return volumeHeader{}, errors.New("volume header is truncated")
+	}
+	var fields struct {
+		ArchiveKey [4]byte
+		SliceKey   [4]byte
+		VolumeKey  [4]byte
+		Sequence   uint32
+		Checksum   uint32
+		BlockSize  uint32
+	}
+	_, _ = binary.Decode(data[8:0x20], binary.LittleEndian, &fields)
+
+	raw := bytes.Clone(data[:length])
+	checked := bytes.Clone(raw)
+	clear(checked[0x18:0x1C])
+
+	return volumeHeader{
+		raw:           raw,
+		length:        length,
+		variant:       prefix.Variant,
+		archiveKey:    fields.ArchiveKey,
+		volumeKey:     fields.VolumeKey,
+		sequence:      fields.Sequence,
+		checksumValid: adler32.Checksum(checked) == fields.Checksum,
+		blockSize:     fields.BlockSize,
+	}, nil
+}
+
+func readTrailer(r io.ReaderAt, fileSize int64, h volumeHeader) ([]trailerEntry, error) {
+	if h.sequence < 1 {
+		return nil, nil
+	}
+	trailerSize := int64(h.sequence)*12 + int64(h.length)
+	if fileSize < int64(h.length)+trailerSize {
+		return nil, nil
+	}
+	buf := make([]byte, trailerSize)
+	if _, err := r.ReadAt(buf, fileSize-trailerSize); err != nil {
+		return nil, err
+	}
+	tail := buf[len(buf)-h.length:]
+	for i := range h.length {
+		if tail[i] != h.raw[h.length-1-i] {
+			return nil, nil
+		}
+	}
+	table := make([]trailerEntry, h.sequence)
+	for i := range table {
+		off := i * 12
+		copy(table[i].volumeKey[:], buf[off:off+4])
+		table[i].size = binary.LittleEndian.Uint64(buf[off+4 : off+12])
+	}
+	if table[len(table)-1].volumeKey != h.volumeKey {
+		return nil, nil
+	}
+	return table, nil
+}
+
+func read4468Header(r io.ReaderAt) (archiveKey, sequence uint32, err error) {
+	var data [header4468Size]byte
+	n, err := r.ReadAt(data[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, 0, err
+	}
+	if int64(n) < header4468Size {
+		return 0, 0, errors.New("0x44686eb4 volume header is truncated")
+	}
+	var hdr struct {
+		Magic    uint32
+		Key      uint32
+		Sequence uint32
+	}
+	_, _ = binary.Decode(data[:], binary.LittleEndian, &hdr)
+	if hdr.Magic != magic4468 {
+		return 0, 0, fmt.Errorf("not a 0x44686EB4 volume (magic 0x%08x)", hdr.Magic)
+	}
+	return hdr.Key, hdr.Sequence, nil
+}
+
+func read4468Trailer(r io.ReaderAt, fileSize int64, seq uint32) ([]uint64, error) {
+	if seq < 1 {
+		return nil, nil
+	}
+	trailerSize := int64(seq)*8 + 4
+	if fileSize < header4468Size+trailerSize {
+		return nil, nil
+	}
+	buf := make([]byte, trailerSize)
+	if _, err := r.ReadAt(buf, fileSize-trailerSize); err != nil {
+		return nil, err
+	}
+	if binary.LittleEndian.Uint32(buf[len(buf)-4:]) != trailer4468Magic {
+		return nil, nil
+	}
+	sizes := make([]uint64, seq)
+	for i := range sizes {
+		sizes[i] = binary.LittleEndian.Uint64(buf[i*8:])
+	}
+	if sizes[len(sizes)-1] > uint64(fileSize-trailerSize-header4468Size) {
+		return nil, nil
+	}
+	return sizes, nil
+}
+
+func forEachSibling(path string, fn func(full string, f *os.File, size int64) error) error {
+	targetInfo, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, de := range entries {
+		full := filepath.Join(dir, de.Name())
+		info, err := os.Stat(full)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if !strings.HasSuffix(strings.ToLower(de.Name()), ".tib") && !os.SameFile(info, targetInfo) {
+			continue
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			continue
+		}
+		err = fn(full, f, info.Size())
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type sliceItem struct {
+	vol        volume
+	hasTrailer bool
+	fileSize  int64
+	need      int64
+}
+
+func groupSlices(items []sliceItem) ([][]volume, error) {
+	out := [][]volume{{}}
+	for i, it := range items {
+		if it.fileSize < it.need {
+			return nil, fmt.Errorf(
+				"%s: volume is truncated (%d bytes, volume trailer needs %d)",
+				it.vol.path, it.fileSize, it.need,
+			)
+		}
+		last := len(out) - 1
+		out[last] = append(out[last], it.vol)
+		if it.hasTrailer && i+1 < len(items) {
+			out = append(out, nil)
+		}
+	}
+	return out, nil
+}
+
+func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := readVolumeHeader(f)
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if h.variant != variantWindows {
+		return nil, fmt.Errorf("%s: not a Windows volume (variant %d)", path, h.variant)
+	}
+
+	type discovered struct {
+		path     string
+		header   volumeHeader
+		fileSize int64
+		trailer  []trailerEntry
+	}
+	found := make(map[[4]byte]discovered)
+	var lastSeq uint32
+	var table []trailerEntry
+
+	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
+		vh, err := readVolumeHeader(vf)
+		if err != nil || vh.variant != variantWindows || vh.archiveKey != h.archiveKey {
+			return nil
+		}
+		if other, dup := found[vh.volumeKey]; dup {
+			return fmt.Errorf("%s and %s have the same volume key", full, other.path)
+		}
+		trailer, err := readTrailer(vf, fileSize, vh)
+		if err != nil {
+			return err
+		}
+		found[vh.volumeKey] = discovered{full, vh, fileSize, trailer}
+		if trailer != nil && vh.sequence > lastSeq {
+			lastSeq = vh.sequence
+			table = trailer
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if table == nil {
+		if !requireTrailer {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%s: no volume of this archive has a volume trailer", path)
+	}
+
+	items := make([]sliceItem, 0, len(table))
+	for i, entry := range table {
+		seq := uint32(i + 1)
+		vol, ok := found[entry.volumeKey]
+		if !ok {
+			return nil, fmt.Errorf("volume %d of the archive (key %x) is missing", seq, entry.volumeKey)
+		}
+		if vol.header.sequence != seq {
+			return nil, fmt.Errorf("%s: sequence %d, expected %d", vol.path, vol.header.sequence, seq)
+		}
+		var trailerSize int64
+		if vol.trailer != nil {
+			trailerSize = int64(vol.header.sequence)*12 + int64(vol.header.length)
+		}
+		items = append(items, sliceItem{
+			vol:       volume{path: vol.path, headerLength: int64(vol.header.length), size: int64(entry.size)},
+			hasTrailer: vol.trailer != nil,
+			fileSize:  vol.fileSize,
+			need:      int64(vol.header.length) + int64(entry.size) + trailerSize,
+		})
+	}
+	return groupSlices(items)
+}
+
+func discover4468(path string) ([][]volume, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	key, _, err := read4468Header(f)
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	type discovered struct {
+		path     string
+		fileSize int64
+		trailer  []uint64
+	}
+	found := make(map[uint32]discovered)
+	var lastSeq uint32
+	var table []uint64
+
+	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
+		vkey, vseq, err := read4468Header(vf)
+		if err != nil || vkey != key {
+			return nil
+		}
+		if vseq < 1 {
+			return fmt.Errorf("%s: invalid volume sequence %d", full, vseq)
+		}
+		if other, dup := found[vseq]; dup {
+			return fmt.Errorf("%s and %s have the same sequence %d", full, other.path, vseq)
+		}
+		trailer, err := read4468Trailer(vf, fileSize, vseq)
+		if err != nil {
+			return err
+		}
+		found[vseq] = discovered{full, fileSize, trailer}
+		if trailer != nil && vseq > lastSeq {
+			lastSeq = vseq
+			table = trailer
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if table == nil {
+		return nil, nil
+	}
+
+	items := make([]sliceItem, 0, len(table))
+	for i, size := range table {
+		seq := uint32(i + 1)
+		vol, ok := found[seq]
+		if !ok {
+			return nil, fmt.Errorf("volume %d of the archive is missing", seq)
+		}
+		var trailerSize int64
+		if vol.trailer != nil {
+			trailerSize = int64(seq)*8 + 4
+		}
+		items = append(items, sliceItem{
+			vol:       volume{path: vol.path, headerLength: header4468Size, size: int64(size)},
+			hasTrailer: vol.trailer != nil,
+			fileSize:  vol.fileSize,
+			need:      header4468Size + int64(size) + trailerSize,
+		})
+	}
+	return groupSlices(items)
+}
+
+type segment struct {
+	base   int64
+	path   string
+	start  int64
+	length int64
+}
+
+// segments concatenates file ranges into a single random-access io.ReaderAt.
+type segments struct {
+	list []segment
+	size int64
+
+	mu    sync.Mutex
+	files map[string]*os.File
+}
+
+func newSegments() *segments {
+	return &segments{files: make(map[string]*os.File)}
+}
+
+func (s *segments) append(path string, start, length int64) {
+	s.list = append(s.list, segment{
+		base:   s.size,
+		path:   path,
+		start:  start,
+		length: length,
+	})
+	s.size += length
+}
+
+func (s *segments) Size() int64 { return s.size }
+
+func (s *segments) openFile(path string) (*os.File, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f, ok := s.files[path]; ok {
+		return f, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	s.files[path] = f
+	return f, nil
+}
+
+func (s *segments) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, fmt.Errorf("negative read offset %d", off)
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off >= s.size {
+		return 0, io.EOF
+	}
+	i := sort.Search(len(s.list), func(k int) bool {
+		return s.list[k].base+s.list[k].length > off
+	})
+	var done int
+	for done < len(p) && i < len(s.list) {
+		seg := s.list[i]
+		pos := off + int64(done)
+		if pos >= seg.base+seg.length {
+			i++
+			continue
+		}
+		f, err := s.openFile(seg.path)
+		if err != nil {
+			return done, err
+		}
+		rel := pos - seg.base
+		want := int(min(int64(len(p)-done), seg.length-rel))
+		n, err := f.ReadAt(p[done:done+want], seg.start+rel)
+		done += n
+		if err != nil && !errors.Is(err, io.EOF) {
+			return done, err
+		}
+		if n < want {
+			return done, io.EOF
+		}
+		i++
+	}
+	if done < len(p) {
+		return done, io.EOF
+	}
+	return done, nil
+}
+
+func (s *segments) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var errs []error
+	for path, f := range s.files {
+		if err := f.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		delete(s.files, path)
+	}
+	return errors.Join(errs...)
+}
+
+func rawVolumeHeaderSize(r io.ReaderAt) int64 {
+	var head [4]byte
+	if n, err := r.ReadAt(head[:], 0); (err == nil || errors.Is(err, io.EOF)) && n == 4 {
+		if binary.LittleEndian.Uint32(head[:]) == magic4468 {
+			return header4468Size
+		}
+	}
+	if h, err := readVolumeHeader(r); err == nil {
+		return int64(h.length)
+	}
+	return defaultHeaderSize
+}
+
+const defaultMaxRecordSize int64 = 256 << 20 // 256 MiB
+
+var errDecompressedLimit = errors.New("decompressed data exceeds limit")
+
+func effectiveMaxOutput(limit int64) int64 {
+	if limit > 0 {
+		return limit
+	}
+	return defaultMaxRecordSize
+}
+
+func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("%w: %d", errDecompressedLimit, limit)
+	}
+	readLimit := limit + 1
+	if limit == math.MaxInt64 {
+		readLimit = math.MaxInt64
+	}
+	data, err := io.ReadAll(io.LimitReader(r, readLimit))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w (%d bytes)", errDecompressedLimit, limit)
+	}
+	return data, nil
+}
+
+func readAtSlice(r io.ReaderAt, off int64, n int) ([]byte, error) {
+	buf := make([]byte, n)
+	got, err := r.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:got], nil
+}
+
+func pickSlice[T any](items []T, number int) (T, error) {
+	var zero T
+	if len(items) == 0 {
+		return zero, errors.New("the archive holds no slices")
+	}
+	if number == 0 {
+		return items[len(items)-1], nil
+	}
+	if number < 1 || number > len(items) {
+		return zero, fmt.Errorf("no slice %d; the archive has %d", number, len(items))
+	}
+	return items[number-1], nil
+}
+
+func selectSlices[T any](items []T, number int) ([]T, error) {
+	if len(items) == 0 {
+		return nil, errors.New("the archive holds no slices")
+	}
+	if number == 0 {
+		return slices.Clone(items), nil
+	}
+	s, err := pickSlice(items, number)
+	if err != nil {
+		return nil, err
+	}
+	return []T{s}, nil
+}

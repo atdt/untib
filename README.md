@@ -1,0 +1,113 @@
+# untib
+
+Read and extract Acronis True Image `.tib` backups without Acronis
+software.
+
+Supports file-level backups (Windows and macOS), disk and
+partition images, split multi-volume archives, incremental and
+differential chains, and AES- and GOST-encrypted archives. `.tibx`
+archives are not supported.
+
+## Install
+
+Requires Go 1.26 or later:
+
+```sh
+go install github.com/atdt/untib/cmd/untib@latest
+```
+
+Or build from a local checkout:
+
+```sh
+go build ./cmd/untib
+```
+
+## Usage
+
+Pass any `.tib` file in the backup directory; `untib` discovers the
+other volumes of a split archive or chain automatically. Flags precede
+positional arguments (standard Go `flag` syntax; single or double dash
+accepted). For encrypted archives, `untib` prompts for a password on a
+terminal.
+
+Check whether the archive is a file-level backup or a disk image, and
+list its slices and partitions:
+
+```sh
+untib info backup.tib
+```
+
+### File-level backups
+
+```sh
+untib list backup.tib
+untib extract backup.tib out/
+untib extract -match taxes backup.tib out/
+```
+
+`-match` filters paths by a case-insensitive substring and `-limit` caps
+the number of entries (`list`) or extracted files (`extract`).
+
+### Disk and partition images
+
+```sh
+untib rebuild backup.tib disk.img
+untib rebuild -partition 2 backup.tib data.img
+```
+
+`rebuild` writes a sparse raw image of the disk (or of the sole
+partition in a single-partition backup), decoding chunks in parallel
+across available CPU cores (`-jobs`). Pass `-partition` with a number
+from `untib info` to rebuild one partition. Open the image with a tool
+that understands its partition table or filesystem, such as `7z` or
+`hdiutil`.
+
+In a whole-disk image, partitions omitted from the backup still appear
+in the partition table but read as zeros, as do free blocks and files
+excluded by Acronis.
+
+### Chains and verification
+
+By default, `list`, `extract`, and `rebuild` read the latest slice of an
+incremental or differential chain. Pass `-slice N` (from `untib info`)
+to read an earlier slice:
+
+```sh
+untib extract -slice 1 backup.tib slice1/
+untib rebuild -slice 1 backup.tib old-disk.img
+```
+
+Verify headers, checksums, and streams across all slices:
+
+```sh
+untib verify backup.tib
+```
+
+## More options
+
+- **Non-interactive passwords:** Set `UNTIB_PASSWORD`, pass
+  `-password-file PATH` (`-` reads standard input), or pass
+  `-password PASSWORD`. On a terminal, `untib info` prints the
+  unencrypted summary before prompting for a password (press Enter to
+  skip).
+- **Output files:** `extract` and `rebuild` refuse to overwrite existing
+  files. Extracted paths are confined within the destination directory
+  via `os.Root`. Created files have mode `0600` and created directories
+  have mode `0700`.
+- **Other flags:** Run `untib <command> -h` for remaining options,
+  including `info -v`, `-bytes`, `-limit`, `-jobs`, and damaged-image
+  recovery (`-map-offset`, `-map-end`, `-size`).
+- **Format details:** [FORMAT.md](FORMAT.md) documents the on-disk
+  formats, secondary GPT reconstruction, and raw chunk-map recovery.
+
+## Tests
+
+```sh
+go test -race -short ./...
+# Full suite including unmocked 2^18-iteration PBKDF2-GOST94 tests:
+go test ./...
+```
+
+## License
+
+MIT License. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
