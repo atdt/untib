@@ -755,3 +755,12 @@ func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (Rebu
 	}
 	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, isFileLevel, opts)
 }
+
+func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
+	isFileLevel := !a.isDiskOnly() && a.slices[len(a.slices)-1].form == formFile
+	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
+	if err != nil {
+		return nil, err
+	}
+	return openDisk(loaded.reader, loaded.slices, isFileLevel, opts)
+}
