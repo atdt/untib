@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +24,44 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.1.0"
+// Set at link time by release builds via -ldflags "-X main.version=...".
+var version = ""
+
+func currentVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	return resolveVersion(version, info)
+}
+
+func resolveVersion(injected string, info *debug.BuildInfo) string {
+	if injected != "" {
+		return strings.TrimPrefix(injected, "v")
+	}
+	if info != nil {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			return strings.TrimPrefix(v, "v")
+		}
+		var rev string
+		var dirty bool
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+		if rev != "" {
+			if len(rev) > 7 {
+				rev = rev[:7]
+			}
+			if dirty {
+				return "dev+" + rev + "-dirty"
+			}
+			return "dev+" + rev
+		}
+	}
+	return "dev"
+}
 
 // numFlag parses a decimal or 0x-prefixed int64 and records whether it was set.
 type numFlag struct {
@@ -102,7 +140,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		a.printUsage(a.stdout)
 		return 0
 	case "-version", "--version", "version":
-		fmt.Fprintf(a.stdout, "untib %s\n", version)
+		fmt.Fprintf(a.stdout, "untib %s\n", currentVersion())
 		return 0
 	}
 
