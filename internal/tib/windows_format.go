@@ -42,6 +42,9 @@ const (
 	ntfsAlternateData uint32 = 4
 	ntfsSparseBlock   uint32 = 9
 	ntfsSparseFlag    uint32 = 0x8
+
+	winStateDeleted      uint32 = 3
+	winStateDeletedPrior uint32 = 4
 )
 
 var reMetainfoEnc = regexp.MustCompile(`<encryption value="([^"]*)"`)
@@ -65,7 +68,7 @@ func winRecordTypeName(typ byte) string {
 	case recBlobSuffix:
 		return "blob-suffix"
 	default:
-		if typ >= 1 && typ <= 99 {
+		if isAttrType(typ) {
 			return fmt.Sprintf("attribute-%d", typ)
 		}
 		return fmt.Sprintf("type-%d", typ)
@@ -193,8 +196,8 @@ type winVersion struct {
 	minor uint32
 }
 
-func (v winVersion) cmp(maj, min uint32) int {
-	return cmp.Or(cmp.Compare(v.major, maj), cmp.Compare(v.minor, min))
+func (v winVersion) cmp(major, minor uint32) int {
+	return cmp.Or(cmp.Compare(v.major, major), cmp.Compare(v.minor, minor))
 }
 
 type winConfig struct {
@@ -287,9 +290,9 @@ func metainfoEncryption(cfg winConfig) string {
 	return ""
 }
 
-func sliceConfigs(s trailerSlice) ([]winConfig, error) {
+func sliceConfigs(records []winRecord) ([]winConfig, error) {
 	var out []winConfig
-	for _, rec := range s.records {
+	for _, rec := range records {
 		if rec.typ == recConfig {
 			cfg, err := parseWinConfig(rec.data)
 			if err != nil {
@@ -301,7 +304,7 @@ func sliceConfigs(s trailerSlice) ([]winConfig, error) {
 	return out, nil
 }
 
-func sliceEncryption(s trailerSlice, configs []winConfig) (string, *winConfig) {
+func sliceEncryption(records []winRecord, configs []winConfig) (string, *winConfig) {
 	var cfg *winConfig
 	for i := range configs {
 		c := &configs[i]
@@ -313,7 +316,7 @@ func sliceEncryption(s trailerSlice, configs []winConfig) (string, *winConfig) {
 	if cfg == nil && len(configs) > 0 {
 		cfg = &configs[0]
 	}
-	hasPlaintextListing := slices.ContainsFunc(s.records, func(rec winRecord) bool {
+	hasPlaintextListing := slices.ContainsFunc(records, func(rec winRecord) bool {
 		return rec.typ == recListing
 	})
 	hasKeyBlob := cfg != nil && cfg.encrypted && len(cfg.keyBlob) > 0 && !hasPlaintextListing
@@ -406,16 +409,15 @@ func parseWinListing(data []byte) ([]winEntry, error) {
 	return entries, nil
 }
 
-type treeNode struct {
-	name     string
-	timeMs   uint64
-	meta     int64
-	flags    uint32
-	state    uint32
-	children []treeNode
-}
-
 func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
+	type treeNode struct {
+		name     string
+		timeMs   uint64
+		meta     int64
+		flags    uint32
+		state    uint32
+		children []treeNode
+	}
 	tailSize := 21
 	switch {
 	case ver.cmp(2, 0) < 0:
@@ -579,36 +581,41 @@ func mergeWinStreams(dst, incoming map[string]winStream) {
 	}
 }
 
-func readWinItem(r sizedReaderAt, e winEntry) (map[byte][]byte, map[string]winStream, error) {
+type winItem struct {
+	attrs   map[byte][]byte
+	streams map[string]winStream
+}
+
+func readWinItem(r sizedReaderAt, e winEntry) (winItem, error) {
 	first, err := readWinRecord(r, e.metaOffset, defaultMaxRecordSize)
 	if err != nil {
-		return nil, nil, err
+		return winItem{}, err
 	}
 	if first.typ != recFirstMeta {
-		return nil, nil, fmt.Errorf("%s: meta offset 0x%x holds a %s record", e.displayPath(), e.metaOffset, winRecordTypeName(first.typ))
+		return winItem{}, fmt.Errorf("%s: meta offset 0x%x holds a %s record", e.displayPath(), e.metaOffset, winRecordTypeName(first.typ))
 	}
 	attrs := make(map[byte][]byte)
 	streams := make(map[string]winStream)
 	for p := first.end; p < r.Size(); {
 		rec, err := readWinRecord(r, p, defaultMaxRecordSize)
 		if err != nil {
-			return nil, nil, err
+			return winItem{}, err
 		}
 		switch {
 		case rec.typ == recBlockMap:
 			bm, err := parseBlockMap(rec.data)
 			if err != nil {
-				return nil, nil, err
+				return winItem{}, err
 			}
 			mergeWinStreams(streams, bm)
 		case isAttrType(rec.typ):
 			attrs[rec.typ] = rec.data
 		default:
-			return attrs, streams, nil
+			return winItem{attrs: attrs, streams: streams}, nil
 		}
 		p = rec.end
 	}
-	return attrs, streams, nil
+	return winItem{attrs: attrs, streams: streams}, nil
 }
 
 func isWinDirectory(attrs map[byte][]byte) (bool, error) {
@@ -657,7 +664,15 @@ type dataRun struct {
 	data   []byte
 }
 
-func parseNTFSStreams(data []byte) (runs []dataRun, size int64, hasDefault bool, named [][]byte, err error) {
+type ntfsStreams struct {
+	runs       []dataRun
+	size       int64
+	hasDefault bool
+	named      [][]byte
+}
+
+func parseNTFSStreams(data []byte) (ntfsStreams, error) {
+	var out ntfsStreams
 	c := newCursor(data)
 	for c.remaining() > 0 {
 		streamID := c.u32()
@@ -666,11 +681,11 @@ func parseNTFSStreams(data []byte) (runs []dataRun, size int64, hasDefault bool,
 		nameLen := c.u32()
 		name := c.take(int(nameLen))
 		if c.err != nil {
-			return nil, 0, false, nil, c.err
+			return ntfsStreams{}, c.err
 		}
 		if (streamID == ntfsData || streamID == ntfsAlternateData) && (streamAttrs&ntfsSparseFlag != 0) {
 			if len(name) > 0 {
-				named = append(named, name)
+				out.named = append(out.named, name)
 			}
 			var sparseRuns []dataRun
 			var endSize int64
@@ -684,7 +699,7 @@ func parseNTFSStreams(data []byte) (runs []dataRun, size int64, hasDefault bool,
 				c.skip(int(c.u32())) // stream name
 				body := c.take(int(bsize))
 				if c.err != nil {
-					return nil, 0, false, nil, c.err
+					return ntfsStreams{}, c.err
 				}
 				if bsize < 8 {
 					break
@@ -700,27 +715,27 @@ func parseNTFSStreams(data []byte) (runs []dataRun, size int64, hasDefault bool,
 				}
 			}
 			if streamID == ntfsData && len(name) == 0 {
-				runs = sparseRuns
-				size = endSize
-				hasDefault = true
+				out.runs = sparseRuns
+				out.size = endSize
+				out.hasDefault = true
 			}
 			continue
 		}
 		payload := c.take(int(stSize))
 		if c.err != nil {
-			return nil, 0, false, nil, c.err
+			return ntfsStreams{}, c.err
 		}
 		if streamID == ntfsData && len(name) == 0 {
 			if len(payload) > 0 {
-				runs = []dataRun{{offset: 0, data: payload}}
+				out.runs = []dataRun{{offset: 0, data: payload}}
 			} else {
-				runs = nil
+				out.runs = nil
 			}
-			size = int64(stSize)
-			hasDefault = true
+			out.size = int64(stSize)
+			out.hasDefault = true
 		} else if len(name) > 0 {
-			named = append(named, name)
+			out.named = append(out.named, name)
 		}
 	}
-	return runs, size, hasDefault, named, nil
+	return out, nil
 }

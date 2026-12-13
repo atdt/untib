@@ -229,3 +229,56 @@ func TestInterspersedFlagsAndValidation(t *testing.T) {
 		t.Fatalf("expected open failure without reading stdin: code=%d called=%v err=%q", code, fr.called, errBuf.String())
 	}
 }
+
+func TestInfoTrailer4468Archive(t *testing.T) {
+	vol := filepath.Join(fixturesDir(t), "files-4468-v3-aes128-password-tibpass.tib")
+
+	code, out, errOut := runCLI("", nil, "info", vol)
+	if code != 0 {
+		t.Fatalf("info (no pw) failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(out, "encryption: aes128 (pass -password to list entries)") {
+		t.Fatalf("expected trailer-archive encryption hint, got:\n%s", out)
+	}
+	if strings.Contains(out, "catalog volume") {
+		t.Fatalf("trailer 0x44686eb4 archive was misformatted as sequential archive:\n%s", out)
+	}
+
+	code, out, errOut = runCLI("", nil, "info", "-password", "tibpass", vol)
+	if code != 0 {
+		t.Fatalf("info (with pw) failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(out, "entries: ") {
+		t.Fatalf("expected decrypted entries count, got:\n%s", out)
+	}
+}
+
+func TestNumFlagParsing(t *testing.T) {
+	for _, tc := range []struct {
+		input   string
+		want    int64
+		wantErr bool
+	}{
+		{"0", 0, false},
+		{"0100", 100, false}, // leading zero is decimal, not octal
+		{"0x10", 16, false},
+		{"0X2a", 42, false},
+		{"0o10", 0, true},
+		{"0b10", 0, true},
+		{"1_000", 0, true},
+		{"0x-1", 0, true},
+		{"0x+1", 0, true},
+	} {
+		var f numFlag
+		err := f.Set(tc.input)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("numFlag.Set(%q) = %d, want error", tc.input, f.val)
+			}
+			continue
+		}
+		if err != nil || !f.set || f.val != tc.want {
+			t.Errorf("numFlag.Set(%q) = (%d, %v, %v), want (%d, true, nil)", tc.input, f.val, f.set, err, tc.want)
+		}
+	}
+}

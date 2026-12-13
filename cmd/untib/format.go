@@ -3,12 +3,32 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/atdt/untib/internal/tib"
 )
+
+func formatSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	value := float64(n)
+	for _, unit := range []string{"B", "KiB", "MiB", "GiB"} {
+		if value < 1024 {
+			return fmt.Sprintf("%.1f %s", value, unit)
+		}
+		value /= 1024
+	}
+	return fmt.Sprintf("%.1f TiB", value)
+}
+
+func formatTimestamp(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
 
 func formatVolumes(paths []string, sep string) string {
 	names := make([]string, len(paths))
@@ -22,22 +42,22 @@ func formatVolumes(paths []string, sep string) string {
 	return fmt.Sprintf("%s%s%s", label, sep, strings.Join(names, ", "))
 }
 
-func printSliceHeader(w io.Writer, number int, volumes []string, kind string, ts time.Time) {
+func printSliceHeader(w io.Writer, s tib.SliceInfo) {
 	var fields []string
-	if kind != "" {
-		fields = append(fields, kind)
+	if s.Kind != "" {
+		fields = append(fields, s.Kind)
 	}
-	if !ts.IsZero() {
-		fields = append(fields, tib.FormatTimestamp(ts))
+	if !s.Timestamp.IsZero() {
+		fields = append(fields, formatTimestamp(s.Timestamp))
 	}
-	if len(volumes) > 0 {
-		fields = append(fields, formatVolumes(volumes, " "))
+	if len(s.Volumes) > 0 {
+		fields = append(fields, formatVolumes(s.Volumes, " "))
 	}
-	fmt.Fprintf(w, "slice %d: %s\n", number, strings.Join(fields, ", "))
+	fmt.Fprintf(w, "slice %d: %s\n", s.Number, strings.Join(fields, ", "))
 }
 
 func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
-	keys := m.SortedTagKeys()
+	keys := slices.Sorted(maps.Keys(m.Tags))
 	tagParts := make([]string, len(keys))
 	for i, k := range keys {
 		tagParts[i] = fmt.Sprintf("0x%x=%d", k, m.Tags[k])
@@ -47,25 +67,23 @@ func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
 		indent, m.BlockSize, m.PerChunk, len(m.Chunks))
 	if minSize, ok := m.MinImageSize(); ok {
 		fmt.Fprintf(w, "%simage size at least: %s (%d bytes)\n",
-			indent, tib.FormatSize(minSize), minSize)
+			indent, formatSize(minSize), minSize)
 	}
 }
 
-func printSliceMaps(w io.Writer, maps []tib.SliceMap, details []*tib.ChunkMap, verbose bool) {
-	part := 0
-	for i, entry := range maps {
+func printSliceMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
+	for _, entry := range mapInfos {
 		head := "disk"
 		if entry.Kind == "partition" {
-			part++
-			head = fmt.Sprintf("partition %d", part)
+			head = fmt.Sprintf("partition %d", entry.Partition)
 		}
 		var parts []string
 		if entry.HasSize {
-			parts = append(parts, tib.FormatSize(entry.Size))
+			parts = append(parts, formatSize(entry.Size))
 		}
 		var meta []string
 		if entry.HasUsedSize {
-			meta = append(meta, tib.FormatSize(entry.UsedSize)+" used")
+			meta = append(meta, formatSize(entry.UsedSize)+" used")
 		}
 		for _, s := range []string{entry.Drive, entry.FSType, entry.Label} {
 			if s != "" {
@@ -79,8 +97,8 @@ func printSliceMaps(w io.Writer, maps []tib.SliceMap, details []*tib.ChunkMap, v
 			parts = append(parts, fmt.Sprintf("[-map-offset 0x%x -map-end 0x%x]", entry.MapOffset, entry.MapEnd))
 		}
 		fmt.Fprintf(w, "  %s: %s\n", head, strings.Join(parts, " "))
-		if verbose && i < len(details) && details[i] != nil {
-			printChunkMapDetails(w, details[i], "    ")
+		if verbose && entry.Detail != nil {
+			printChunkMapDetails(w, entry.Detail, "    ")
 		}
 	}
 }
@@ -116,10 +134,10 @@ func printInfoHeader(w io.Writer, rep *tib.InfoReport, verbose bool) {
 		fmt.Fprintf(w, "volumes: %d\n", len(rep.Volumes))
 		var total int64
 		for _, v := range rep.Volumes {
-			fmt.Fprintf(w, "  %3d  %10s  %s\n", v.Sequence, tib.FormatSize(v.Size), filepath.Base(v.Path))
+			fmt.Fprintf(w, "  %3d  %10s  %s\n", v.Sequence, formatSize(v.Size), filepath.Base(v.Path))
 			total += v.Size
 		}
-		fmt.Fprintf(w, "total: %s\n", tib.FormatSize(total))
+		fmt.Fprintf(w, "total: %s\n", formatSize(total))
 	}
 }
 
@@ -139,9 +157,9 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	}
 
 	for _, s := range rep.Slices {
-		switch {
-		case rep.Format == "Mac":
-			created := tib.FormatTimestamp(s.Timestamp)
+		switch rep.Layout {
+		case tib.LayoutMac:
+			created := formatTimestamp(s.Timestamp)
 			if verbose {
 				fmt.Fprintf(w, "slice %d: id %x, created %s, %d entries\n",
 					s.Number, s.ID, created, s.EntryCount)
@@ -152,13 +170,13 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 				fmt.Fprintf(w, "slice %d: %s, %d entries\n", s.Number, created, s.EntryCount)
 			}
 			continue
-		case rep.Format == "sequential file-level":
+		case tib.LayoutSequential:
 			fmt.Fprintf(w, "slice %d (%s): catalog volume %d, entries %d (%d files, %d directories)\n",
 				s.Number, s.Kind, s.CatalogVolume, s.EntryCount, s.FileCount, s.DirCount)
 			continue
 		}
 
-		printSliceHeader(w, s.Number, s.Volumes, s.Kind, s.Timestamp)
+		printSliceHeader(w, s)
 		if s.Encryption != "" {
 			if s.EncryptionSkipped && showPassHint {
 				contents := "entries"
@@ -175,13 +193,13 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 		if s.HasEntries {
 			sizeStr := ""
 			if s.TotalFileSize >= 0 {
-				sizeStr = ", " + tib.FormatSize(s.TotalFileSize)
+				sizeStr = ", " + formatSize(s.TotalFileSize)
 			}
 			fmt.Fprintf(w, "  entries: %d (%d files%s, %d directories)\n",
 				s.EntryCount, s.FileCount, sizeStr, s.DirCount)
 		}
 		if len(s.Maps) > 0 {
-			printSliceMaps(w, s.Maps, s.MapDetails, verbose)
+			printSliceMaps(w, s.Maps, verbose)
 		}
 		if verbose && s.RecordCount > 0 {
 			fmt.Fprintf(w, "  metadata at 0x%x, %d records\n", s.MetaOffset, s.RecordCount)

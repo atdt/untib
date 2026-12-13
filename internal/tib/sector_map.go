@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/adler32"
 	"io"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -83,14 +83,10 @@ func (m *ChunkMap) MinImageSize() (int64, bool) {
 	return max(0, span-m.ByteOffset), true
 }
 
-// SortedTagKeys returns the keys of m.Tags in ascending order.
-func (m *ChunkMap) SortedTagKeys() []uint16 {
-	return slices.Sorted(maps.Keys(m.Tags))
-}
-
 // SliceMap describes one disk or partition entry in a slice directory.
 type SliceMap struct {
 	Kind           string // "disk", "partition", or "raw"
+	Partition      int    // 1-based partition number within its slice (0 for disk/raw)
 	MapOffset      int64
 	MapEnd         int64
 	Size           int64
@@ -301,21 +297,25 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool) {
 	}, true
 }
 
-func parseSliceDirectory(data []byte) []sectorSlice {
+func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
 	c := newCursor(data)
 	var out []sectorSlice
+	partNum := 0
 	for c.remaining() > 0 {
 		size := int(c.u16())
-		if c.err != nil || size < 2 {
-			return nil
+		if c.err != nil {
+			return nil, fmt.Errorf("malformed slice directory: %w", c.err)
+		}
+		if size < 2 {
+			return nil, fmt.Errorf("malformed slice directory: record size %d", size)
 		}
 		raw := c.take(size - 2)
 		if c.err != nil {
-			return nil
+			return nil, fmt.Errorf("malformed slice directory: %w", c.err)
 		}
 		tags, err := readTags(raw)
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("malformed slice directory: %w", err)
 		}
 		if ts, ok := tagUint(tags, tagSliceTime); ok {
 			var t time.Time
@@ -323,28 +323,35 @@ func parseSliceDirectory(data []byte) []sectorSlice {
 				t = time.Unix(int64(ts), 0).UTC()
 			}
 			out = append(out, sectorSlice{timestamp: t})
+			partNum = 0
 		} else if sm, ok := parseSliceMap(tags); ok {
 			if len(out) == 0 {
 				out = append(out, sectorSlice{})
+			}
+			if sm.Kind == "partition" {
+				partNum++
+				sm.Partition = partNum
 			}
 			last := len(out) - 1
 			out[last].maps = append(out[last].maps, sm)
 		}
 	}
 	if slices.ContainsFunc(out, func(s sectorSlice) bool { return len(s.maps) > 0 }) {
-		return out
+		return out, nil
 	}
-	return nil
+	return nil, nil
 }
 
-func checkAdler32(stored []byte, what string) ([]byte, error) {
+var errAdler32Mismatch = errors.New("Adler-32 mismatch")
+
+func checkAdler32(stored []byte) ([]byte, error) {
 	if len(stored) < 4 {
-		return nil, fmt.Errorf("%s: Adler-32 mismatch", what)
+		return nil, errAdler32Mismatch
 	}
 	data := stored[:len(stored)-4]
 	want := binary.LittleEndian.Uint32(stored[len(stored)-4:])
 	if adler32.Checksum(data) != want {
-		return nil, fmt.Errorf("%s: Adler-32 mismatch", what)
+		return nil, errAdler32Mismatch
 	}
 	return data, nil
 }
@@ -462,9 +469,9 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 		if len(body) < want+4 {
 			return nil, fmt.Errorf("truncated entry table at 0x%x", start)
 		}
-		table, err = checkAdler32(body[:want+4], fmt.Sprintf("entry table at 0x%x", start))
+		table, err = checkAdler32(body[:want+4])
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("entry table at 0x%x: %w", start, err)
 		}
 	} else {
 		table, err = inflateZlib(body, tableSize)
@@ -546,9 +553,9 @@ func decodeEntries(table []byte, n, width, perChunk int, indexed bool) ([]Chunk,
 
 func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxBytes int64) ([]byte, error) {
 	if uncompressed {
-		data, err := checkAdler32(payload, fmt.Sprintf("chunk at 0x%x", offset))
+		data, err := checkAdler32(payload)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("chunk at 0x%x: %w", offset, err)
 		}
 		if int64(len(data)) > maxBytes {
 			return nil, fmt.Errorf("chunk at 0x%x: %w (%d bytes)", offset, errDecompressedLimit, maxBytes)

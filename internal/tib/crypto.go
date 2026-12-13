@@ -262,14 +262,13 @@ func unwrapKey(blob []byte, password string) (dataKey, error) {
 	return dataKey{}, ErrWrongPassword
 }
 
-// decryptReader provides random-access CBC decryption over an io.ReaderAt.
+// decryptReader provides random-access CBC decryption over a sizedReaderAt.
 type decryptReader struct {
-	r     io.ReaderAt
-	size  int64
+	r     sizedReaderAt
 	block cipher.Block
 }
 
-func newDecryptReader(r io.ReaderAt, size int64, key dataKey) (*decryptReader, error) {
+func newDecryptReader(r sizedReaderAt, key dataKey) (*decryptReader, error) {
 	spec, ok := cipherSpecs[key.cipher]
 	if !ok {
 		return nil, fmt.Errorf("unsupported cipher %d", key.cipher)
@@ -278,10 +277,10 @@ func newDecryptReader(r io.ReaderAt, size int64, key dataKey) (*decryptReader, e
 	if err != nil {
 		return nil, err
 	}
-	return &decryptReader{r: r, size: size, block: blk}, nil
+	return &decryptReader{r: r, block: blk}, nil
 }
 
-func (d *decryptReader) Size() int64 { return d.size }
+func (d *decryptReader) Size() int64 { return d.r.Size() }
 
 // ReadAt decrypts len(p) bytes starting at off. Each block-aligned offset >= bs
 // uses the preceding bs ciphertext bytes as its CBC IV.

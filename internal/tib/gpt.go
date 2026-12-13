@@ -38,12 +38,18 @@ func restoreBackupGPT(rw readWriterAt, sectorSize, size int64, warn WarnFunc) er
 		return nil
 	}
 	raw, err := readAtSlice(rw, sectorSize, int(sectorSize))
-	if err != nil || len(raw) < 92 || !bytes.HasPrefix(raw, []byte("EFI PART")) {
+	if err != nil {
 		return err
 	}
+	if len(raw) < 92 || !bytes.HasPrefix(raw, []byte("EFI PART")) {
+		return nil
+	}
 	lastSector, err := readAtSlice(rw, size-sectorSize, int(sectorSize))
-	if err != nil || !isAllZero(lastSector) {
+	if err != nil {
 		return err
+	}
+	if !isAllZero(lastSector) {
+		return nil
 	}
 
 	var h gptHeader
@@ -76,8 +82,11 @@ func restoreBackupGPT(rw readWriterAt, sectorSize, size int64, warn WarnFunc) er
 	// Never replace data present in the archive.
 	offset := int64(backupTable) * sectorSize
 	backupArea, err := readAtSlice(rw, offset, int(size-offset))
-	if err != nil || !isAllZero(backupArea) {
+	if err != nil {
 		return err
+	}
+	if !isAllZero(backupArea) {
+		return nil
 	}
 	entries, err := readAtSlice(rw, int64(h.Table)*sectorSize, int(tableSize))
 	if err != nil {

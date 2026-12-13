@@ -37,7 +37,7 @@ func FuzzReadTagsAndSliceDirectory(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _ = readTags(data)
-		_ = parseSliceDirectory(data)
+		_, _ = parseSliceDirectory(data)
 	})
 }
 
@@ -91,7 +91,7 @@ func FuzzParseWinRecords(f *testing.F) {
 		_, _ = parseWinListing(data)
 		_, _ = parseWinTreeListing(data, winVersion{3, 1})
 		_, _ = parseBlockMap(data)
-		_, _, _, _, _ = parseNTFSStreams(data)
+		_, _ = parseNTFSStreams(data)
 	})
 }
 

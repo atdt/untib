@@ -16,8 +16,8 @@ const (
 // SBox holds the eight 4-bit substitution boxes (k1 through k8).
 type SBox [8][16]byte
 
-// CryptoProA is id-Gost28147-89-CryptoPro-A-ParamSet (RFC 4357 section 11.2).
-var CryptoProA = SBox{
+// cryptoProA is id-Gost28147-89-CryptoPro-A-ParamSet (RFC 4357 section 11.2).
+var cryptoProA = SBox{
 	{9, 6, 3, 2, 8, 11, 1, 7, 10, 4, 14, 15, 12, 0, 13, 5},
 	{3, 7, 14, 9, 8, 10, 15, 0, 5, 2, 6, 12, 11, 4, 13, 1},
 	{14, 4, 6, 2, 11, 3, 13, 8, 12, 15, 5, 10, 0, 7, 1, 9},
@@ -31,7 +31,7 @@ var CryptoProA = SBox{
 // tables combines adjacent 4-bit S-box pairs with the 11-bit left rotation.
 type tables [4][256]uint32
 
-var defaultTables = makeTables(CryptoProA)
+var defaultTables = makeTables(cryptoProA)
 
 func makeTables(sbox SBox) tables {
 	var t tables
@@ -47,7 +47,7 @@ func makeTables(sbox SBox) tables {
 }
 
 func tablesFor(sbox SBox) *tables {
-	if sbox == CryptoProA {
+	if sbox == cryptoProA {
 		return &defaultTables
 	}
 	return new(makeTables(sbox))
@@ -61,21 +61,16 @@ type blockCipher struct {
 
 // NewCipher returns a GOST 28147-89 cipher.Block using the CryptoPro-A S-box.
 func NewCipher(key []byte) (cipher.Block, error) {
-	return NewCipherWithSBox(key, CryptoProA)
-}
-
-// NewCipherWithSBox returns a GOST 28147-89 cipher.Block with the given S-box.
-func NewCipherWithSBox(key []byte, sbox SBox) (cipher.Block, error) {
 	if len(key) != KeySize {
 		return nil, fmt.Errorf("gost: invalid key size %d (want %d)", len(key), KeySize)
 	}
 	enc, dec := keySchedules((*[KeySize]byte)(key))
-	return &blockCipher{enc: enc, dec: dec, tables: tablesFor(sbox)}, nil
+	return &blockCipher{enc: enc, dec: dec, tables: &defaultTables}, nil
 }
 
 func (c *blockCipher) BlockSize() int { return BlockSize }
 
-func (c *blockCipher) Encrypt(dst, src []byte) {
+func (c *blockCipher) crypt(dst, src []byte, schedule *[32]uint32) {
 	if len(src) < BlockSize {
 		panic("gost: input not full block")
 	}
@@ -84,24 +79,13 @@ func (c *blockCipher) Encrypt(dst, src []byte) {
 	}
 	n1 := binary.LittleEndian.Uint32(src[0:4])
 	n2 := binary.LittleEndian.Uint32(src[4:8])
-	o1, o2 := cryptBlock(n1, n2, &c.enc, c.tables)
+	o1, o2 := cryptBlock(n1, n2, schedule, c.tables)
 	binary.LittleEndian.PutUint32(dst[0:4], o1)
 	binary.LittleEndian.PutUint32(dst[4:8], o2)
 }
 
-func (c *blockCipher) Decrypt(dst, src []byte) {
-	if len(src) < BlockSize {
-		panic("gost: input not full block")
-	}
-	if len(dst) < BlockSize {
-		panic("gost: output not full block")
-	}
-	n1 := binary.LittleEndian.Uint32(src[0:4])
-	n2 := binary.LittleEndian.Uint32(src[4:8])
-	o1, o2 := cryptBlock(n1, n2, &c.dec, c.tables)
-	binary.LittleEndian.PutUint32(dst[0:4], o1)
-	binary.LittleEndian.PutUint32(dst[4:8], o2)
-}
+func (c *blockCipher) Encrypt(dst, src []byte) { c.crypt(dst, src, &c.enc) }
+func (c *blockCipher) Decrypt(dst, src []byte) { c.crypt(dst, src, &c.dec) }
 
 func keySchedules(key *[KeySize]byte) (enc, dec [32]uint32) {
 	var k [8]uint32

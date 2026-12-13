@@ -423,6 +423,14 @@ func (e seqEntry) sortKey() string {
 	return strings.ToLower(strings.Join(c, `\`))
 }
 
+func sortSeqEntries(entries []seqEntry) []seqEntry {
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b seqEntry) int {
+		return cmp.Compare(a.sortKey(), b.sortKey())
+	})
+	return sorted
+}
+
 func (e seqEntry) kindName() string {
 	switch e.kind {
 	case seqKindFile:
@@ -527,7 +535,7 @@ func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time
 	if err := cw.validate(); err != nil {
 		return err
 	}
-	return x.commit(af, entry.displayPath(), mtime, time.Time{})
+	return x.commit(af, entry.displayPath(), time.Time{}, mtime)
 }
 
 func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[seqEntry, error] {
@@ -610,9 +618,6 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (
 		start := chain.offset()
 		tag, err := chain.peekTag()
 		if err != nil {
-			if te, ok := errors.AsType[*truncatedError](err); ok {
-				te.endVolume = min(chain.volumeAt(chain.offset()), len(volumes)-1)
-			}
 			return seqSection{}, nil, err
 		}
 		if tag == seqTagCatalog && catalog != nil {
@@ -627,9 +632,6 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (
 		}
 		field, err := readCheckedSeqField(chain, fieldLimit, sink)
 		if err != nil {
-			if te, ok := errors.AsType[*truncatedError](err); ok {
-				te.endVolume = min(chain.volumeAt(chain.offset()), len(volumes)-1)
-			}
 			return seqSection{}, nil, err
 		}
 		switch field.tag {
@@ -778,9 +780,11 @@ type seqIncomplete struct {
 	err         error
 }
 
-func (inc *seqIncomplete) describe() string {
+func (inc *seqIncomplete) Error() string {
 	return fmt.Sprintf("incomplete trailing snapshot starting in volume %d: %v", inc.startVolume+1, inc.err)
 }
+
+func (inc *seqIncomplete) Unwrap() error { return inc.err }
 
 type seqIndex struct {
 	sections   []seqSection
@@ -842,7 +846,7 @@ func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, warnIncomplet
 		return idx, nil, nil
 	}
 	if sliceNum == 0 && idx.incomplete != nil && warnIncomplete {
-		warnf(warn, "ignoring %s", idx.incomplete.describe())
+		warnf(warn, "ignoring %v", idx.incomplete)
 	}
 	snap, err := pickSlice(idx.snapshots, sliceNum)
 	if err != nil {
@@ -853,6 +857,7 @@ func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, warnIncomplet
 
 func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	rep := &InfoReport{
+		Layout: LayoutSequential,
 		Format: "sequential file-level",
 		Magic:  magic4468,
 	}
@@ -893,7 +898,7 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		})
 	}
 	if idx.incomplete != nil {
-		warnf(opts.Warn, "%s", idx.incomplete.describe())
+		warnf(opts.Warn, "%v", idx.incomplete)
 	}
 	return rep, nil
 }
@@ -923,10 +928,7 @@ func (a *sequentialArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 			}
 			return
 		}
-		sorted := slices.Clone(snap.entries)
-		slices.SortFunc(sorted, func(x, y seqEntry) int {
-			return cmp.Compare(x.sortKey(), y.sortKey())
-		})
+		sorted := sortSeqEntries(snap.entries)
 		for _, e := range sorted {
 			var tm time.Time
 			if e.timestampMs != 0 {
@@ -968,7 +970,7 @@ func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (Ver
 		return rep, nil
 	}
 	if opts.Slice == 0 && idx.incomplete != nil {
-		return VerifyReport{}, errors.New(idx.incomplete.describe())
+		return VerifyReport{}, idx.incomplete
 	}
 	rep := VerifyReport{
 		SliceNumber: opts.Slice,
@@ -1044,16 +1046,14 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 	}
 }
 
-func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex, entries []seqEntry, x *extractor, match string) error {
-	sorted := slices.Clone(entries)
-	slices.SortFunc(sorted, func(a, b seqEntry) int {
-		return cmp.Compare(a.sortKey(), b.sortKey())
-	})
+func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex, entries []seqEntry, x *extractor) error {
+	sorted := sortSeqEntries(entries)
+	allEntries := x.matchLower == ""
 
 	targets := make(map[int64]seqEntry)
 	for _, e := range sorted {
 		if e.kind == seqKindDir {
-			if match == "" {
+			if allEntries {
 				if err := x.mkdirAll(e.components); err != nil {
 					return err
 				}
@@ -1116,7 +1116,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		)
 	}
 
-	if match == "" {
+	if allEntries {
 		var dirs []seqEntry
 		for _, e := range sorted {
 			if e.kind == seqKindDir && e.timestampMs != 0 {
@@ -1149,7 +1149,7 @@ func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (E
 	defer x.close()
 
 	if snap != nil {
-		if err := extractSeqSnapshot(ctx, a.volumes, idx, snap.entries, x, opts.Match); err != nil {
+		if err := extractSeqSnapshot(ctx, a.volumes, idx, snap.entries, x); err != nil {
 			return x.summary(), err
 		}
 		return x.summary(), nil

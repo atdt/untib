@@ -101,12 +101,12 @@ func (a *macArchive) loadSlices(warn WarnFunc) ([]macSliceMeta, error) {
 	if a.slices != nil {
 		return a.slices, nil
 	}
-	slices, err := readMacMetafile(a.path+".metadata", warn)
+	loaded, err := readMacMetafile(a.path+".metadata", warn)
 	if err != nil {
 		return nil, err
 	}
-	a.slices = slices
-	return slices, nil
+	a.slices = loaded
+	return loaded, nil
 }
 
 func readMacRecord(r io.ReaderAt, offset int64) (macRecord, error) {
@@ -384,7 +384,7 @@ func readMacMetafile(path string, warn WarnFunc) ([]macSliceMeta, error) {
 		return nil, err
 	}
 	size := info.Size()
-	var slices []macSliceMeta
+	var metaSlices []macSliceMeta
 	for p := int64(0); p < size; {
 		prefix, err := readAtSlice(f, p, 2)
 		if err != nil {
@@ -420,11 +420,11 @@ func readMacMetafile(path string, warn WarnFunc) ([]macSliceMeta, error) {
 				if err != nil {
 					return nil, err
 				}
-				slices = append(slices, meta)
+				metaSlices = append(metaSlices, meta)
 			}
 		}
 	}
-	return slices, nil
+	return metaSlices, nil
 }
 
 type macWalkItem struct {
@@ -535,7 +535,7 @@ func readMacBlobFromChunk(chunkData []byte, h macHandle) ([]byte, error) {
 	return box.body[macBlobPrefix:end], nil
 }
 
-func streamMacFileBlobs(cache *macChunkCache, displayPath string, e macEntry, write func([]byte) error) error {
+func streamMacFileBlobs(cache *macChunkCache, path string, e macEntry, write func([]byte) error) error {
 	var total int64
 	for _, h := range e.handles {
 		if h.typ != macDataHandle {
@@ -557,24 +557,25 @@ func streamMacFileBlobs(cache *macChunkCache, displayPath string, e macEntry, wr
 		}
 	}
 	if total != e.size {
-		return fmt.Errorf("%s: blobs hold %d bytes, entry says %d", displayPath, total, e.size)
+		return fmt.Errorf("%s: blobs hold %d bytes, entry says %d", path, total, e.size)
 	}
 	return nil
 }
 
 func (a *macArchive) Info(opts InfoOptions) (*InfoReport, error) {
-	slices, err := a.loadSlices(opts.Warn)
+	metaSlices, err := a.loadSlices(opts.Warn)
 	if err != nil {
 		return nil, err
 	}
 	rep := &InfoReport{
+		Layout:           LayoutMac,
 		Format:           "Mac",
 		Magic:            magicA2B9,
 		BlockSize:        a.header.blockSize,
 		HasHeaderCheck:   true,
 		HeaderChecksumOK: a.header.checksumValid,
 	}
-	for i, s := range slices {
+	for i, s := range metaSlices {
 		si := SliceInfo{
 			Number:        i + 1,
 			ID:            s.sliceID,
@@ -594,11 +595,11 @@ func (a *macArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRepo
 	if !a.header.checksumValid {
 		return VerifyReport{}, fmt.Errorf("%s: invalid volume header checksum", a.path)
 	}
-	slices, err := a.loadSlices(opts.Warn)
+	metaSlices, err := a.loadSlices(opts.Warn)
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	chosen, err := selectSlices(slices, opts.Slice)
+	chosen, err := selectSlices(metaSlices, opts.Slice)
 	if err != nil {
 		return VerifyReport{}, err
 	}
@@ -631,12 +632,12 @@ func (a *macArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRepo
 
 func (a *macArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		slices, err := a.loadSlices(opts.Warn)
+		metaSlices, err := a.loadSlices(opts.Warn)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		s, err := pickSlice(slices, opts.Slice)
+		s, err := pickSlice(metaSlices, opts.Slice)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -662,11 +663,11 @@ func (a *macArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 }
 
 func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	slices, err := a.loadSlices(opts.Warn)
+	metaSlices, err := a.loadSlices(opts.Warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	s, err := pickSlice(slices, opts.Slice)
+	s, err := pickSlice(metaSlices, opts.Slice)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
@@ -724,7 +725,7 @@ func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractS
 		if item.entry.atimeMs != 0 {
 			atime = time.UnixMilli(int64(item.entry.atimeMs)).UTC()
 		}
-		err = x.commit(af, path, mtime, atime)
+		err = x.commit(af, path, atime, mtime)
 		af.close()
 		if err != nil {
 			return x.summary(), err

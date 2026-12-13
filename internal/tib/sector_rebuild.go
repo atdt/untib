@@ -96,7 +96,10 @@ func sliceDirsFromTags(r io.ReaderAt, tags map[uint16][]byte) ([]sectorSlice, er
 	if err != nil {
 		return nil, err
 	}
-	return parseSliceDirectory(buf), nil
+	if uint64(len(buf)) != length {
+		return nil, fmt.Errorf("truncated slice directory at 0x%x: %w", off, io.ErrUnexpectedEOF)
+	}
+	return parseSliceDirectory(buf)
 }
 
 type loadedSectorArchive struct {
@@ -106,16 +109,15 @@ type loadedSectorArchive struct {
 	protected bool
 }
 
-func loadSectorSlices(
+func openSectorStream(
 	segs *segments,
-	bounds []sliceBounds,
+	last sliceBounds,
 	pwFunc PasswordFunc,
-	needSlices bool,
-) (loadedSectorArchive, error) {
-	last := bounds[len(bounds)-1]
+	mustDecrypt bool,
+) (loadedSectorArchive, map[uint16][]byte, error) {
 	tags, err := readSectorTrailer(segs, last.end, last.end-last.start)
 	if err != nil {
-		return loadedSectorArchive{}, err
+		return loadedSectorArchive{}, nil, err
 	}
 	var reader io.ReaderAt = segs
 	var method string
@@ -127,35 +129,48 @@ func loadSectorSlices(
 			method = "unknown"
 		}
 		var pw string
-		if !needSlices {
+		if !mustDecrypt {
 			if pwFunc == nil {
-				return loadedSectorArchive{reader: reader, method: method, protected: protected}, nil
+				return loadedSectorArchive{reader: reader, method: method, protected: protected}, nil, nil
 			}
 			pw, err = pwFunc(method)
 			if err != nil {
-				return loadedSectorArchive{}, err
+				return loadedSectorArchive{}, nil, err
 			}
 			if pw == "" {
-				return loadedSectorArchive{reader: reader, method: method, protected: protected}, nil
+				return loadedSectorArchive{reader: reader, method: method, protected: protected}, nil, nil
 			}
 		} else {
 			pw, err = requirePassword(pwFunc, method)
 			if err != nil {
-				return loadedSectorArchive{}, err
+				return loadedSectorArchive{}, nil, err
 			}
 		}
 		dk, err := unwrapKey(blob, pw)
 		if err != nil {
-			return loadedSectorArchive{}, err
+			return loadedSectorArchive{}, nil, err
 		}
-		dr, err := newDecryptReader(segs, segs.Size(), dk)
+		dr, err := newDecryptReader(segs, dk)
 		if err != nil {
-			return loadedSectorArchive{}, err
+			return loadedSectorArchive{}, nil, err
 		}
 		reader = dr
 	}
+	return loadedSectorArchive{reader: reader, method: method, protected: protected}, tags, nil
+}
 
-	sectorSlices, err := sliceDirsFromTags(reader, tags)
+func loadSectorSlices(
+	segs *segments,
+	bounds []sliceBounds,
+	pwFunc PasswordFunc,
+	mustDecrypt bool,
+) (loadedSectorArchive, error) {
+	loaded, tags, err := openSectorStream(segs, bounds[len(bounds)-1], pwFunc, mustDecrypt)
+	if err != nil || len(tags) == 0 {
+		return loaded, err
+	}
+
+	sectorSlices, err := sliceDirsFromTags(loaded.reader, tags)
 	if err != nil {
 		return loadedSectorArchive{}, err
 	}
@@ -168,7 +183,7 @@ func loadSectorSlices(
 			if err != nil {
 				return loadedSectorArchive{}, err
 			}
-			sl, err := sliceDirsFromTags(reader, stags)
+			sl, err := sliceDirsFromTags(loaded.reader, stags)
 			if err != nil {
 				return loadedSectorArchive{}, err
 			}
@@ -178,12 +193,8 @@ func loadSectorSlices(
 			sectorSlices = append(perSlice, sectorSlices...)
 		}
 	}
-	return loadedSectorArchive{
-		reader:    reader,
-		slices:    sectorSlices,
-		method:    method,
-		protected: protected,
-	}, nil
+	loaded.slices = sectorSlices
+	return loaded, nil
 }
 
 func selectRebuildMaps(maps []SliceMap, partition int) (SliceMap, []SliceMap, error) {
@@ -200,10 +211,12 @@ func selectRebuildMaps(maps []SliceMap, partition int) (SliceMap, []SliceMap, er
 		}
 	}
 	if partition != 0 {
-		if partition < 1 || partition > len(parts) {
-			return SliceMap{}, nil, fmt.Errorf("no partition %d; the archive has %d", partition, len(parts))
+		for _, p := range parts {
+			if p.Partition == partition {
+				return p, nil, nil
+			}
 		}
-		return parts[partition-1], nil, nil
+		return SliceMap{}, nil, fmt.Errorf("no partition %d; the archive has %d", partition, len(parts))
 	}
 	if len(disks) > 1 {
 		return SliceMap{}, nil, errors.New("cannot rebuild multiple disks into one image")
@@ -228,16 +241,15 @@ type placedPartition struct {
 
 func computePartitionLayout(parts []SliceMap, sectorSize, diskSize int64) ([]placedPartition, error) {
 	layout := make([]placedPartition, 0, len(parts))
-	for i, p := range parts {
-		num := i + 1
+	for _, p := range parts {
 		if !p.HasFirstSector || p.FirstSector == 0 || !p.HasSize || p.Size == 0 {
-			return nil, fmt.Errorf("partition %d has no start or size; use -partition to rebuild it separately", num)
+			return nil, fmt.Errorf("partition %d has no start or size; use -partition to rebuild it separately", p.Partition)
 		}
 		start := int64(p.FirstSector) * sectorSize
 		if start+p.Size > diskSize {
-			return nil, fmt.Errorf("partition %d extends beyond the disk", num)
+			return nil, fmt.Errorf("partition %d extends beyond the disk", p.Partition)
 		}
-		layout = append(layout, placedPartition{offset: start, number: num, part: p})
+		layout = append(layout, placedPartition{offset: start, number: p.Partition, part: p})
 	}
 	slices.SortFunc(layout, func(a, b placedPartition) int {
 		return cmp.Or(cmp.Compare(a.offset, b.offset), cmp.Compare(a.number, b.number))
@@ -278,19 +290,59 @@ func chunksAreDisjoint(m *ChunkMap) bool {
 	return true
 }
 
-func writeBlockRun(w io.WriterAt, outOffset, size, shift, bs int64, startBlock uint64, runData []byte) error {
+type chunkWriteTarget struct {
+	w         io.WriterAt
+	outOffset int64
+	size      int64
+}
+
+type rebuildProgress struct {
+	fn         ProgressFunc
+	total      int
+	start      time.Time
+	doneChunks atomic.Int64
+	doneBytes  atomic.Int64
+	mu         sync.Mutex
+	lastReport time.Time
+}
+
+func newRebuildProgress(fn ProgressFunc, total int) *rebuildProgress {
+	if fn == nil {
+		return nil
+	}
+	now := time.Now()
+	return &rebuildProgress{fn: fn, total: total, start: now, lastReport: now}
+}
+
+func (p *rebuildProgress) record(chunkBytes int) {
+	if p == nil {
+		return
+	}
+	dc := int(p.doneChunks.Add(1))
+	db := p.doneBytes.Add(int64(chunkBytes))
+	now := time.Now()
+	p.mu.Lock()
+	if now.Sub(p.lastReport) >= progressInterval {
+		p.lastReport = now
+		p.fn(dc, p.total, db, now.Sub(p.start))
+	}
+	p.mu.Unlock()
+}
+
+func writeBlockRun(dst chunkWriteTarget, m *ChunkMap, startBlock uint64, runData []byte) error {
+	bs := int64(m.BlockSize)
 	var runPos int64
 	runStart, runEnd := 0, 0
 	flush := func() error {
 		if runEnd == runStart {
 			return nil
 		}
-		_, err := w.WriteAt(runData[runStart:runEnd], outOffset+runPos)
+		_, err := dst.w.WriteAt(runData[runStart:runEnd], dst.outOffset+runPos)
 		runStart, runEnd = 0, 0
 		return err
 	}
 	for off := 0; off < len(runData); off += int(bs) {
-		pos := int64(startBlock)*bs + int64(off) - shift
+		pos := int64(startBlock)*bs + int64(off) - m.ByteOffset
 		lo, hi := off, off+int(bs)
 		if pos < 0 {
 			skip := -pos
@@ -300,11 +352,11 @@ func writeBlockRun(w io.WriterAt, outOffset, size, shift, bs int64, startBlock u
 			lo += int(skip)
 			pos = 0
 		}
-		if pos >= size {
+		if pos >= dst.size {
 			break
 		}
-		if pos+int64(hi-lo) > size {
-			hi = lo + int(size-pos)
+		if pos+int64(hi-lo) > dst.size {
+			hi = lo + int(dst.size-pos)
 		}
 		if isAllZero(runData[lo:hi]) {
 			if err := flush(); err != nil {
@@ -321,18 +373,10 @@ func writeBlockRun(w io.WriterAt, outOffset, size, shift, bs int64, startBlock u
 	return flush()
 }
 
-func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, w io.WriterAt, size, outOffset int64, jobs int, progress ProgressFunc) error {
+func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst chunkWriteTarget, jobs int, progress *rebuildProgress) error {
 	if len(m.Chunks) == 0 {
 		return nil
 	}
-	shift := m.ByteOffset
-	bs := int64(m.BlockSize)
-	t0 := time.Now()
-
-	var doneChunks atomic.Int64
-	var doneBytes atomic.Int64
-	var reportMu sync.Mutex
-	lastReport := t0
 
 	workers := jobs
 	if !chunksAreDisjoint(m) {
@@ -342,22 +386,12 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, w io.WriterAt,
 	return parallelDo(ctx, len(m.Chunks), workers, func(i int) error {
 		c := m.Chunks[i]
 		_, err := decodeChunk(r, c, m, func(absBlock uint64, data []byte) error {
-			return writeBlockRun(w, outOffset, size, shift, bs, absBlock, data)
+			return writeBlockRun(dst, m, absBlock, data)
 		})
 		if err != nil {
 			return err
 		}
-		dc := int(doneChunks.Add(1))
-		db := doneBytes.Add(int64(c.Size))
-		if progress != nil {
-			now := time.Now()
-			reportMu.Lock()
-			if now.Sub(lastReport) >= progressInterval {
-				lastReport = now
-				progress(dc, len(m.Chunks), db, now.Sub(t0))
-			}
-			reportMu.Unlock()
-		}
+		progress.record(c.Size)
 		return nil
 	})
 }
@@ -433,6 +467,24 @@ func rebuildDiskImage(
 		return RebuildSummary{}, err
 	}
 
+	type loadedPart struct {
+		placedPartition
+		chunkMap *ChunkMap
+	}
+	loadedParts := make([]loadedPart, 0, len(layout))
+	totalChunks := len(m.Chunks)
+	for _, item := range layout {
+		pm, err := loadChunkMap(r, item.part.MapOffset, item.part.MapEnd)
+		if err != nil {
+			return RebuildSummary{}, err
+		}
+		if err := checkChunks(pm, item.part.Size, item.number); err != nil {
+			return RebuildSummary{}, err
+		}
+		loadedParts = append(loadedParts, loadedPart{placedPartition: item, chunkMap: pm})
+		totalChunks += len(pm.Chunks)
+	}
+
 	af, err := createAtomicFile(opts.Output)
 	if err != nil {
 		return RebuildSummary{}, err
@@ -443,21 +495,16 @@ func rebuildDiskImage(
 	if err := f.Truncate(size); err != nil {
 		return RebuildSummary{}, err
 	}
-	if err := writeChunks(ctx, r, m, f, size, 0, opts.Jobs, opts.Progress); err != nil {
+	prog := newRebuildProgress(opts.Progress, totalChunks)
+	if err := writeChunks(ctx, r, m, chunkWriteTarget{w: f, outOffset: 0, size: size}, opts.Jobs, prog); err != nil {
 		return RebuildSummary{}, err
 	}
-	for _, item := range layout {
+	for _, item := range loadedParts {
 		if err := ctx.Err(); err != nil {
 			return RebuildSummary{}, err
 		}
-		pm, err := loadChunkMap(r, item.part.MapOffset, item.part.MapEnd)
-		if err != nil {
-			return RebuildSummary{}, err
-		}
-		if err := checkChunks(pm, item.part.Size, item.number); err != nil {
-			return RebuildSummary{}, err
-		}
-		if err := writeChunks(ctx, r, pm, f, item.part.Size, item.offset, opts.Jobs, opts.Progress); err != nil {
+		dst := chunkWriteTarget{w: f, outOffset: item.offset, size: item.part.Size}
+		if err := writeChunks(ctx, r, item.chunkMap, dst, opts.Jobs, prog); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
@@ -481,7 +528,7 @@ type diskSource struct {
 
 func (d *diskSource) Close() error { return d.closer.Close() }
 
-func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
+func openDiskSource(path string, pw PasswordFunc, rawMap bool) (*diskSource, error) {
 	segs, bounds, isFileLevel, err := openTrailerSegments(path)
 	if err != nil {
 		return nil, err
@@ -502,7 +549,12 @@ func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
 			closer: f,
 		}, nil
 	}
-	loaded, err := loadSectorSlices(segs, bounds, pw, true)
+	var loaded loadedSectorArchive
+	if rawMap {
+		loaded, _, err = openSectorStream(segs, bounds[len(bounds)-1], pw, true)
+	} else {
+		loaded, err = loadSectorSlices(segs, bounds, pw, true)
+	}
 	if err != nil {
 		segs.Close()
 		return nil, err
@@ -518,7 +570,7 @@ func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
 // RebuildRawDisk rebuilds a single raw chunk map from path (which may be a
 // truncated or damaged .tib file, or a valid trailer-based archive).
 func RebuildRawDisk(ctx context.Context, path string, opts RebuildOptions) (RebuildSummary, error) {
-	src, err := openDiskSource(path, opts.Password)
+	src, err := openDiskSource(path, opts.Password, opts.MapRange != nil)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
@@ -526,9 +578,9 @@ func RebuildRawDisk(ctx context.Context, path string, opts RebuildOptions) (Rebu
 	return rebuildDiskImage(ctx, src.reader, src.slices, src.isFileLevel, opts)
 }
 
-// InspectRawMap decodes a single raw chunk map spanning r in path.
-func InspectRawMap(path string, r MapRange, pw PasswordFunc) (*ChunkMap, error) {
-	src, err := openDiskSource(path, pw)
+// InspectRawMap decodes a single raw chunk map spanning mr in path.
+func InspectRawMap(path string, mr MapRange, pw PasswordFunc) (*ChunkMap, error) {
+	src, err := openDiskSource(path, pw, true)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +588,7 @@ func InspectRawMap(path string, r MapRange, pw PasswordFunc) (*ChunkMap, error) 
 	if src.isFileLevel {
 		return nil, errors.New("not a disk image")
 	}
-	return loadChunkMap(src.reader, r.Offset, r.End)
+	return loadChunkMap(src.reader, mr.Offset, mr.End)
 }
 
 func openTrailerSegments(path string) (*segments, []sliceBounds, bool, error) {
@@ -600,12 +652,18 @@ type verifyChunkWork struct {
 	m     *ChunkMap
 }
 
-func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, jobs int) (mapsCount, chunksCount, blocksCount int, err error) {
+type verifyMapCounts struct {
+	maps   int
+	chunks int
+	blocks int
+}
+
+func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, jobs int) (verifyMapCounts, error) {
 	var work []verifyChunkWork
 	for _, sm := range sliceMaps {
 		m, err := loadChunkMap(r, sm.MapOffset, sm.MapEnd)
 		if err != nil {
-			return 0, 0, 0, err
+			return verifyMapCounts{}, err
 		}
 		for _, c := range m.Chunks {
 			key := chunkKey{
@@ -624,7 +682,7 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 		}
 	}
 	var totalBlocks atomic.Int64
-	err = parallelDo(ctx, len(work), jobs, func(i int) error {
+	err := parallelDo(ctx, len(work), jobs, func(i int) error {
 		n, err := decodeChunk(r, work[i].chunk, work[i].m, nil)
 		if err != nil {
 			return err
@@ -633,7 +691,7 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 		return nil
 	})
 	if err != nil {
-		return 0, 0, 0, err
+		return verifyMapCounts{}, err
 	}
-	return len(sliceMaps), len(work), int(totalBlocks.Load()), nil
+	return verifyMapCounts{maps: len(sliceMaps), chunks: len(work), blocks: int(totalBlocks.Load())}, nil
 }

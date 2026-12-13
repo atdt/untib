@@ -1,3 +1,4 @@
+// Package tib reads Acronis True Image .tib archives.
 package tib
 
 import (
@@ -17,6 +18,11 @@ var ErrDiskImage = errors.New("this slice is a disk image; see untib rebuild")
 // PasswordFunc supplies a password when decrypting an archive or slice.
 // Returning ("", nil) indicates no password was supplied.
 type PasswordFunc func(method string) (string, error)
+
+// StaticPassword returns a PasswordFunc that always supplies pw.
+func StaticPassword(pw string) PasswordFunc {
+	return func(string) (string, error) { return pw, nil }
+}
 
 // WarnFunc receives non-fatal diagnostic messages.
 type WarnFunc func(message string)
@@ -232,6 +238,21 @@ type ConfigInfo struct {
 	Attributes []ConfigAttr
 }
 
+// InfoLayout identifies which format family produced an InfoReport.
+type InfoLayout uint8
+
+const (
+	LayoutTrailer InfoLayout = iota
+	LayoutMac
+	LayoutSequential
+)
+
+// MapInfo pairs a slice-directory map entry with its decoded chunk map when verbose.
+type MapInfo struct {
+	SliceMap
+	Detail *ChunkMap
+}
+
 // SliceInfo summarizes one slice in an InfoReport.
 type SliceInfo struct {
 	Number            int
@@ -255,12 +276,12 @@ type SliceInfo struct {
 	Configs     []ConfigInfo
 	XML         string // Mac XML
 
-	Maps       []SliceMap
-	MapDetails []*ChunkMap // parallel to Maps when Verbose
+	Maps []MapInfo
 }
 
 // InfoReport is the structured result of Archive.Info.
 type InfoReport struct {
+	Layout           InfoLayout
 	Format           string
 	Magic            uint32
 	BlockSize        uint32
@@ -273,21 +294,18 @@ type InfoReport struct {
 	Slices           []SliceInfo
 }
 
-// SkippedEncryption returns the encryption method and content label ("entries"
-// or "partitions") if Info skipped decrypting at least one slice.
-func (r *InfoReport) SkippedEncryption() (method, contents string) {
+// SkippedEncryption returns the encryption method if Info skipped decrypting at
+// least one slice.
+func (r *InfoReport) SkippedEncryption() string {
 	if r.Encryption != "" {
 		if !slices.ContainsFunc(r.Slices, func(s SliceInfo) bool { return len(s.Maps) > 0 }) {
-			return r.Encryption, "partitions"
+			return r.Encryption
 		}
 	}
 	for _, s := range r.Slices {
 		if s.EncryptionSkipped && s.Encryption != "" {
-			if s.Kind == "disk image" {
-				return s.Encryption, "partitions"
-			}
-			return s.Encryption, "entries"
+			return s.Encryption
 		}
 	}
-	return "", ""
+	return ""
 }
