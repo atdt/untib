@@ -13,7 +13,7 @@ import (
 
 // ErrDiskImage indicates that a file-level operation (list or extract) was
 // invoked on a disk-image archive or slice.
-var ErrDiskImage = errors.New("this slice is a disk image; see untib rebuild")
+var ErrDiskImage = errors.New("this slice is a disk image; use untib rebuild or untib serve")
 
 // PasswordFunc supplies a password when decrypting an archive or slice.
 // Returning ("", nil) indicates no password was supplied.
@@ -116,12 +116,19 @@ func Open(path string) (Archive, error) {
 				return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
 			}
 		case magic4468:
-			groups, err := discover4468(path)
+			groups, found, err := discover4468(path)
 			if err != nil {
 				return nil, err
 			}
 			if groups != nil {
 				return openTrailerArchive(groups, magic4468)
+			}
+			if !isSequentialStream(found) {
+				seqs := make([]uint32, len(found))
+				for i, v := range found {
+					seqs[i] = v.sequence
+				}
+				return nil, missingTrailerError(path, seqs)
 			}
 			return openSequentialArchive(path)
 		}
@@ -154,20 +161,22 @@ type ListOptions struct {
 
 // ExtractOptions controls file extraction.
 type ExtractOptions struct {
-	Dest      string
-	Slice     int
-	Match     string
-	Limit     int // 0 means no limit
-	Password  PasswordFunc
-	OnExtract func(path string)
-	OnSkip    func(path, reason string)
-	Warn      WarnFunc
+	Dest          string
+	Slice         int
+	Match         string
+	Limit         int // 0 means no limit
+	Password      PasswordFunc
+	OnExtract     func(path string)
+	OnSkip        func(path, reason string)
+	OnNamedStream func(path, name string)
+	Warn          WarnFunc
 }
 
 // ExtractSummary reports extraction counts.
 type ExtractSummary struct {
-	Extracted int
-	Skipped   int
+	Extracted           int
+	Skipped             int
+	SkippedNamedStreams int
 }
 
 // DiskOptions controls random-access reads over a disk or partition image.

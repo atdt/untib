@@ -2,6 +2,7 @@ package tib
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -246,6 +247,13 @@ func groupSlices(items []discoveredVolume) ([][]volume, error) {
 	return out, nil
 }
 
+func missingTrailerError(path string, seqs []uint32) error {
+	if len(seqs) == 1 {
+		return fmt.Errorf("%s: no volume trailer found (found volume %d; the final volume of a split archive may be missing, or the file is truncated)", path, seqs[0])
+	}
+	return fmt.Errorf("%s: no volume trailer found across %d volumes (the final volume of the split archive may be missing or truncated)", path, len(seqs))
+}
+
 func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -296,7 +304,11 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		if !requireTrailer {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("%s: no volume of this archive has a volume trailer", path)
+		seqs := make([]uint32, 0, len(found))
+		for _, d := range found {
+			seqs = append(seqs, d.header.sequence)
+		}
+		return nil, missingTrailerError(path, seqs)
 	}
 
 	items := make([]discoveredVolume, 0, len(table))
@@ -324,15 +336,15 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 	return groupSlices(items)
 }
 
-func discover4468(path string) ([][]volume, error) {
+func discover4468(path string) ([][]volume, []volume4468, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	key, _, err := read4468Header(f)
 	f.Close()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	type discovered struct {
@@ -367,10 +379,22 @@ func discover4468(path string) ([][]volume, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if table == nil {
-		return nil, nil
+		vols := make([]volume4468, 0, len(found))
+		for seq, d := range found {
+			vols = append(vols, volume4468{
+				path:     d.path,
+				key:      key,
+				sequence: seq,
+				size:     d.fileSize,
+			})
+		}
+		slices.SortFunc(vols, func(a, b volume4468) int {
+			return cmp.Compare(a.sequence, b.sequence)
+		})
+		return nil, vols, nil
 	}
 
 	items := make([]discoveredVolume, 0, len(table))
@@ -378,7 +402,7 @@ func discover4468(path string) ([][]volume, error) {
 		seq := uint32(i + 1)
 		vol, ok := found[seq]
 		if !ok {
-			return nil, fmt.Errorf("volume %d of the archive is missing", seq)
+			return nil, nil, fmt.Errorf("volume %d of the archive is missing", seq)
 		}
 		var trailerSize int64
 		if vol.trailer != nil {
@@ -391,7 +415,8 @@ func discover4468(path string) ([][]volume, error) {
 			need:      header4468Size + int64(size) + trailerSize,
 		})
 	}
-	return groupSlices(items)
+	groups, err := groupSlices(items)
+	return groups, nil, err
 }
 
 type segment struct {

@@ -268,7 +268,7 @@ func (a *app) openArchive(fs *flag.FlagSet, path string) (tib.Archive, error) {
 	}
 	if anyFlagSet(fs, "password", "password-file") && !tib.SupportsEncryption(arch) {
 		arch.Close()
-		return nil, errors.New("encryption applies only to trailer-based archives")
+		return nil, errors.New("this archive format does not support encryption")
 	}
 	return arch, nil
 }
@@ -346,8 +346,8 @@ func (a *app) cmdInfo(args []string) error {
 	var mapOff, mapEnd numFlag
 	var pf passwordFlags
 	fs.BoolVar(&verbose, "v", false, "show detailed metadata, config XML, and chunk map geometry")
-	fs.Var(&mapOff, "map-offset", "stream offset of a raw chunk map (decimal or 0x hex)")
-	fs.Var(&mapEnd, "map-end", "stream offset where the raw chunk map ends")
+	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see FORMAT.md)")
+	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see FORMAT.md)")
 	pf.register(fs)
 
 	pos, err := parseInterspersed(fs, args)
@@ -569,7 +569,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
-	fs.BoolVar(&verbose, "v", false, "print each extracted path")
+	fs.BoolVar(&verbose, "v", false, "print each extracted path and skipped alternate data stream")
 	pf.register(fs)
 
 	pos, err := parseInterspersed(fs, args)
@@ -615,10 +615,24 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		opts.OnExtract = func(path string) {
 			fmt.Fprintf(a.stdout, "extract %s\n", path)
 		}
+		opts.OnNamedStream = func(path, name string) {
+			fmt.Fprintf(a.stderr, "warning: named stream %q of %s is not extracted\n", name, path)
+		}
 	}
 	sum, err := fa.Extract(ctx, opts)
 	if err != nil {
 		return err
+	}
+	if sum.SkippedNamedStreams > 0 {
+		noun := "alternate data streams"
+		if sum.SkippedNamedStreams == 1 {
+			noun = "alternate data stream"
+		}
+		if verbose {
+			fmt.Fprintf(a.stderr, "%d %s not extracted\n", sum.SkippedNamedStreams, noun)
+		} else {
+			fmt.Fprintf(a.stderr, "%d %s not extracted (pass -v to list)\n", sum.SkippedNamedStreams, noun)
+		}
 	}
 	fmt.Fprintf(a.stdout, "extracted files: %d, skipped: %d\n", sum.Extracted, sum.Skipped)
 	return nil
@@ -631,9 +645,9 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	var pf passwordFlags
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.IntVar(&partNum, "partition", 0, "rebuild only partition N from 'untib info'")
-	fs.Var(&mapOff, "map-offset", "stream offset of a raw chunk map (decimal or 0x hex)")
-	fs.Var(&mapEnd, "map-end", "stream offset where the raw chunk map ends")
-	fs.Var(&sizeFlag, "size", "image size in bytes (required for a raw map; disables GPT reconstruction)")
+	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see FORMAT.md)")
+	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see FORMAT.md)")
+	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for raw-map recovery or archives without size metadata; disables GPT reconstruction)")
 	fs.IntVar(&jobs, "jobs", runtime.GOMAXPROCS(0), "parallel workers for chunk decoding")
 	pf.register(fs)
 
@@ -687,10 +701,13 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		}
 		opts.Password = pwFunc
 		sum, err = tib.RebuildRawDisk(ctx, pos[0], opts)
+		if err != nil {
+			return err
+		}
 	} else {
-		arch, openErr := a.openArchive(fs, pos[0])
-		if openErr != nil {
-			return openErr
+		arch, err := a.openArchive(fs, pos[0])
+		if err != nil {
+			return err
 		}
 		defer arch.Close()
 		da, ok := arch.(tib.DiskArchive)
@@ -703,9 +720,9 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		}
 		opts.Password = pwFunc
 		sum, err = da.Rebuild(ctx, opts)
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(a.stdout, "wrote %s (%s)\n", sum.Output, formatSize(sum.Size))
 	return nil

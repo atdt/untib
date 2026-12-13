@@ -121,16 +121,18 @@ func (a *atomicFile) close() error {
 
 // extractor writes extracted archive files confined within an os.Root.
 type extractor struct {
-	root       *os.Root
-	windows    bool
-	matchLower string
-	limit      int
-	onExtract  func(path string)
-	onSkip     func(path, reason string)
-	warn       WarnFunc
+	root          *os.Root
+	windows       bool
+	matchLower    string
+	limit         int
+	onExtract     func(path string)
+	onSkip        func(path, reason string)
+	onNamedStream func(path, name string)
+	warn          WarnFunc
 
-	extracted int
-	skipped   int
+	extracted           int
+	skipped             int
+	skippedNamedStreams int
 }
 
 func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
@@ -154,13 +156,14 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 		return nil, err
 	}
 	return &extractor{
-		root:       root,
-		windows:    windows,
-		matchLower: strings.ToLower(opts.Match),
-		limit:      opts.Limit,
-		onExtract:  opts.OnExtract,
-		onSkip:     opts.OnSkip,
-		warn:       opts.Warn,
+		root:          root,
+		windows:       windows,
+		matchLower:    strings.ToLower(opts.Match),
+		limit:         opts.Limit,
+		onExtract:     opts.OnExtract,
+		onSkip:        opts.OnSkip,
+		onNamedStream: opts.OnNamedStream,
+		warn:          opts.Warn,
 	}, nil
 }
 
@@ -178,13 +181,24 @@ func (x *extractor) full() bool {
 }
 
 func (x *extractor) summary() ExtractSummary {
-	return ExtractSummary{Extracted: x.extracted, Skipped: x.skipped}
+	return ExtractSummary{
+		Extracted:           x.extracted,
+		Skipped:             x.skipped,
+		SkippedNamedStreams: x.skippedNamedStreams,
+	}
 }
 
 func (x *extractor) skip(p, reason string) {
 	x.skipped++
 	if x.onSkip != nil {
 		x.onSkip(p, reason)
+	}
+}
+
+func (x *extractor) skipNamedStream(p, name string) {
+	x.skippedNamedStreams++
+	if x.onNamedStream != nil {
+		x.onNamedStream(p, name)
 	}
 }
 

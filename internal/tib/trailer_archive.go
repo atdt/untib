@@ -271,28 +271,22 @@ func buildMapInfos(r io.ReaderAt, sliceMaps []SliceMap, verbose bool) ([]MapInfo
 }
 
 func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
-	prefix := "Windows"
-	magic := a.magic
-	if a.magic == magic4468 {
-		prefix = "0x44686EB4"
-	}
-
 	if a.isDiskOnly() {
-		return a.diskOnlyInfo(prefix, magic, opts)
+		return a.diskOnlyInfo(a.magic, opts)
 	}
 
 	hasSector := slices.ContainsFunc(a.slices, func(s trailerSlice) bool {
 		return s.form == formSector
 	})
-	kind := "file-level"
+	format := "file-level"
 	if hasSector {
-		kind = "(file-level and disk image)"
+		format = "file-level and disk image"
 	}
 
 	report := &InfoReport{
 		Layout: LayoutTrailer,
-		Format: fmt.Sprintf("%s %s", prefix, kind),
-		Magic:  magic,
+		Format: format,
+		Magic:  a.magic,
 	}
 	pwFunc := cachePassword(opts.Password)
 
@@ -396,10 +390,10 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return report, nil
 }
 
-func (a *trailerArchive) diskOnlyInfo(prefix string, magic uint32, opts InfoOptions) (*InfoReport, error) {
+func (a *trailerArchive) diskOnlyInfo(magic uint32, opts InfoOptions) (*InfoReport, error) {
 	report := &InfoReport{
 		Layout: LayoutTrailer,
-		Format: fmt.Sprintf("%s disk image", prefix),
+		Format: "disk image",
 		Magic:  magic,
 	}
 	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, false)
@@ -665,10 +659,10 @@ func orderedWinBlobs(blobs map[int64]winBlob) []orderedWinBlob {
 	return out
 }
 
-func warnNamedStreams(names [][]byte, path string, warn WarnFunc) {
+func recordNamedStreams(names [][]byte, path string, x *extractor) {
 	for _, raw := range names {
 		if len(raw) > 0 {
-			warnf(warn, "named stream %q of %s is not extracted", decodeUTF16LE(raw), path)
+			x.skipNamedStream(path, decodeUTF16LE(raw))
 		}
 	}
 }
@@ -679,7 +673,7 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 	}
 	for _, name := range slices.Sorted(maps.Keys(item.streams)) {
 		if name != "" {
-			warnf(x.warn, "named stream %q of %s is not extracted", decodeUTF16LE([]byte(name)), path)
+			x.skipNamedStream(path, decodeUTF16LE([]byte(name)))
 		}
 	}
 
@@ -700,7 +694,7 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 		if err != nil {
 			return err
 		}
-		warnNamedStreams(ns.named, path, x.warn)
+		recordNamedStreams(ns.named, path, x)
 		if ns.hasDefault {
 			runs = ns.runs
 			size = ns.size

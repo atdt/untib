@@ -585,7 +585,7 @@ func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
 	dir := t.TempDir()
 	v1 := filepath.Join(dir, "bak1.tib")
 	v2 := filepath.Join(dir, "bak2.tib")
-	if err := os.WriteFile(v1, build4468Header(0x11111111, 1), 0o600); err != nil {
+	if err := os.WriteFile(v1, append(build4468Header(0x11111111, 1), packSeqPath(t, `C:\`, seqKindDir, 0)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(v2, build4468Header(0x22222222, 2), 0o600); err != nil {

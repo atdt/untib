@@ -132,6 +132,42 @@ type sequentialArchive struct {
 	volumes []volume4468
 }
 
+func isSeqStreamTag(tag byte) bool {
+	switch tag {
+	case seqTagPayload, seqTagPath, seqTagCatalog, seqTagEnd,
+		seqTagBlockMap, seqTagBlob, seqTagBlobEnd:
+		return true
+	}
+	return false
+}
+
+// isSequentialStream reports whether the contiguous volumes starting at sequence 1
+// begin with a valid sequential file-level stream field, distinguishing sequential
+// streams from trailer-based 0x44686EB4 archives missing their final volume.
+func isSequentialStream(volumes []volume4468) bool {
+	var contiguous []volume4468
+	for _, v := range volumes {
+		if v.sequence != uint32(len(contiguous)+1) {
+			break
+		}
+		contiguous = append(contiguous, v)
+	}
+	if len(contiguous) == 0 {
+		return false
+	}
+	chain, err := newSeqChain(contiguous, 0)
+	if err != nil {
+		return false
+	}
+	defer chain.Close()
+	tag, err := chain.peekTag()
+	if err != nil || !isSeqStreamTag(tag) {
+		return false
+	}
+	_, err = readSeqField(chain, seqDefaultMaxOutput, nil, 0)
+	return err == nil
+}
+
 func openSequentialArchive(path string) (*sequentialArchive, error) {
 	vols, err := discoverSeqStreamVolumes(path)
 	if err != nil {
@@ -859,7 +895,7 @@ func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, warnIncomplet
 func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	rep := &InfoReport{
 		Layout: LayoutSequential,
-		Format: "sequential file-level",
+		Format: "file-level",
 		Magic:  magic4468,
 	}
 	for _, v := range a.volumes {
