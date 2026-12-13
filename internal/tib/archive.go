@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"time"
 )
 
@@ -280,14 +281,7 @@ type InfoReport struct {
 // or "partitions") if Info skipped decrypting at least one slice.
 func (r *InfoReport) SkippedEncryption() (method, contents string) {
 	if r.Encryption != "" {
-		hasMaps := false
-		for _, s := range r.Slices {
-			if len(s.Maps) > 0 {
-				hasMaps = true
-				break
-			}
-		}
-		if !hasMaps {
+		if !slices.ContainsFunc(r.Slices, func(s SliceInfo) bool { return len(s.Maps) > 0 }) {
 			return r.Encryption, "partitions"
 		}
 	}

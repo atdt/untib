@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/pbkdf2"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -143,16 +145,11 @@ func wrapKeyForTest(t *testing.T, ct cipherType, key []byte, pw string, salt, ch
 		// CBC-CS3 ciphertext stealing wrap.
 		p0, p1 := key[:bs], key[bs:]
 		var x0 [aes.BlockSize]byte
-		for i := range bs {
-			x0[i] = p0[i] ^ iv[i]
-		}
+		subtle.XORBytes(x0[:], p0, iv)
 		var c0 [aes.BlockSize]byte
 		blk.Encrypt(c0[:], x0[:])
 		var x1 [aes.BlockSize]byte
-		copy(x1[:], p1)
-		for i := range len(p1) {
-			x1[i] ^= c0[i]
-		}
+		subtle.XORBytes(x1[:len(p1)], p1, c0[:])
 		copy(x1[len(p1):], c0[len(p1):])
 		var c1 [aes.BlockSize]byte
 		blk.Encrypt(c1[:], x1[:])
@@ -319,8 +316,8 @@ func buildWinTrailer(hdr []byte, entries []trailerEntry) []byte {
 		out = append(out, e.volumeKey[:]...)
 		out = binary.LittleEndian.AppendUint64(out, e.size)
 	}
-	for i := len(hdr) - 1; i >= 0; i-- {
-		out = append(out, hdr[i])
+	for _, b := range slices.Backward(hdr) {
+		out = append(out, b)
 	}
 	return out
 }
@@ -379,10 +376,8 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 
 	// Verify concurrent ReadAt across segment boundaries under -race.
 	var wg sync.WaitGroup
-	for g := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
+	for id := range 8 {
+		wg.Go(func() {
 			for off := range len(want) {
 				buf := make([]byte, len(want)-off+5)
 				n, err := segs.ReadAt(buf, int64(off))
@@ -395,7 +390,7 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 					return
 				}
 			}
-		}(g)
+		})
 	}
 	wg.Wait()
 }

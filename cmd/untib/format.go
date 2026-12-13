@@ -87,13 +87,12 @@ func printSliceMaps(w io.Writer, maps []tib.SliceMap, details []*tib.ChunkMap, v
 
 func printConfigAttr(w io.Writer, key, value string) {
 	trimmed := strings.TrimSpace(value)
-	lines := strings.Split(trimmed, "\n")
-	if len(lines) <= 1 {
+	if !strings.Contains(trimmed, "\n") {
 		fmt.Fprintf(w, "  config %s: %s\n", key, trimmed)
 		return
 	}
 	fmt.Fprintf(w, "  config %s:\n", key)
-	for _, line := range lines {
+	for line := range strings.SplitSeq(trimmed, "\n") {
 		fmt.Fprintf(w, "    %s\n", strings.TrimRight(line, "\r"))
 	}
 }
@@ -142,7 +141,7 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 			if verbose {
 				fmt.Fprintf(w, "slice %d: id %x, created %s, %d entries\n",
 					s.Number, s.ID, created, s.EntryCount)
-				for _, line := range strings.Split(strings.TrimSpace(s.XML), "\n") {
+				for line := range strings.SplitSeq(strings.TrimSpace(s.XML), "\n") {
 					fmt.Fprintf(w, "  %s\n", strings.TrimRight(line, "\r"))
 				}
 			} else {

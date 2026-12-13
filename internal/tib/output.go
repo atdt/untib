@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,9 +28,9 @@ func FormatSize(n int64) string {
 	return fmt.Sprintf("%.1f TiB", value)
 }
 
-// FormatTimestamp formats t as an RFC3339-like UTC second timestamp.
+// FormatTimestamp formats t as an RFC3339 UTC second timestamp.
 func FormatTimestamp(t time.Time) string {
-	return t.UTC().Format("2006-01-02T15:04:05Z")
+	return t.UTC().Format(time.RFC3339)
 }
 
 func isDrive(component string) bool {
@@ -47,7 +48,7 @@ func displayPath(components []string) string {
 	if len(components) == 0 {
 		return ""
 	}
-	parts := append([]string(nil), components...)
+	parts := slices.Clone(components)
 	if isDrive(parts[0]) {
 		parts[0] = parts[0][:2]
 	}
@@ -58,7 +59,7 @@ func safeRelPath(components []string, windows bool) (string, error) {
 	if len(components) == 0 {
 		return "", errors.New("archive entry has no path")
 	}
-	parts := append([]string(nil), components...)
+	parts := slices.Clone(components)
 	if windows && isDrive(parts[0]) {
 		parts[0] = parts[0][:1]
 	}

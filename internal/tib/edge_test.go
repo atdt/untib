@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -343,7 +344,9 @@ func TestWideAndIndexed64AndSectorOffset(t *testing.T) {
 	var gotBlocks = make(map[uint64][]byte)
 	for _, c := range cm.Chunks {
 		_, err := decodeChunk(bytes.NewReader(stream), c, cm, func(absBlock uint64, data []byte) error {
-			gotBlocks[absBlock] = bytes.Clone(data)
+			for off := 0; off < len(data); off += cm.BlockSize {
+				gotBlocks[absBlock+uint64(off/cm.BlockSize)] = bytes.Clone(data[off : off+cm.BlockSize])
+			}
 			return nil
 		})
 		if err != nil {
@@ -635,5 +638,61 @@ func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
 	defer arch.Close()
 	if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("expected bad checksum error, got %v", err)
+	}
+}
+
+type recordingWriterAt struct {
+	buf    []byte
+	writes [][2]int64 // (offset, length)
+}
+
+func (w *recordingWriterAt) WriteAt(p []byte, off int64) (int, error) {
+	copy(w.buf[off:], p)
+	w.writes = append(w.writes, [2]int64{off, int64(len(p))})
+	return len(p), nil
+}
+
+func TestWriteChunksCoalescing(t *testing.T) {
+	const bs = 512
+	b0 := bytes.Repeat([]byte{0x11}, bs)
+	b1 := bytes.Repeat([]byte{0x22}, bs)
+	b2 := make([]byte, bs) // all-zero: must split the run and stay sparse
+	b3 := bytes.Repeat([]byte{0x33}, bs)
+	// b4 absent in bitmap: must split the run
+	b5 := bytes.Repeat([]byte{0x44}, bs)
+	b6 := bytes.Repeat([]byte{0x55}, bs)
+
+	chunk := buildPartitionChunk(t, 8, map[int][]byte{
+		0: b0, 1: b1, 2: b2, 3: b3, 5: b5, 6: b6,
+	}, false)
+	cm := &ChunkMap{
+		BlockSize: bs,
+		PerChunk:  8,
+		Chunks:    []Chunk{{Block: 0, Offset: 0, Size: len(chunk)}},
+	}
+
+	// Clip at 6.5 blocks to exercise tail clipping on a coalesced run.
+	size := int64(6*bs + bs/2)
+	rec := &recordingWriterAt{buf: make([]byte, size)}
+	if err := writeChunks(context.Background(), bytes.NewReader(chunk), cm, rec, size, 0, 1, nil); err != nil {
+		t.Fatalf("writeChunks: %v", err)
+	}
+
+	wantWrites := [][2]int64{
+		{0, 2 * bs},       // b0 + b1 coalesced
+		{3 * bs, bs},      // b3 alone (b2 zero, b4 absent)
+		{5 * bs, bs + bs/2}, // b5 + clipped b6 coalesced
+	}
+	if !slices.Equal(rec.writes, wantWrites) {
+		t.Fatalf("writes = %v, want %v", rec.writes, wantWrites)
+	}
+	if !bytes.Equal(rec.buf[0:bs], b0) ||
+		!bytes.Equal(rec.buf[bs:2*bs], b1) ||
+		!isAllZero(rec.buf[2*bs:3*bs]) ||
+		!bytes.Equal(rec.buf[3*bs:4*bs], b3) ||
+		!isAllZero(rec.buf[4*bs:5*bs]) ||
+		!bytes.Equal(rec.buf[5*bs:6*bs], b5) ||
+		!bytes.Equal(rec.buf[6*bs:], b6[:bs/2]) {
+		t.Fatalf("reconstructed buffer contents mismatch")
 	}
 }
