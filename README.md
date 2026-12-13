@@ -66,11 +66,23 @@ In a whole-disk image, partitions omitted from the backup still appear
 in the partition table but read as zeros, as do free blocks and files
 excluded by Acronis.
 
+To browse or mount a disk or partition image without writing it to disk,
+serve it read-only over NBD (loopback TCP `127.0.0.1:10809` by default):
+
+```sh
+untib serve backup.tib
+sudo nbd-client 127.0.0.1 10809 /dev/nbd0 -ro
+sudo mount -o ro /dev/nbd0p1 /mnt
+```
+
+`serve` accepts `-listen`, `-slice`, `-partition`, and the password
+options.
+
 ### Chains and verification
 
-By default, `list`, `extract`, and `rebuild` read the latest slice of an
-incremental or differential chain. Pass `-slice N` (from `untib info`)
-to read an earlier slice:
+By default, `list`, `extract`, `rebuild`, and `serve` read the latest
+slice of an incremental or differential chain. Pass `-slice N` (from
+`untib info`) to read an earlier slice:
 
 ```sh
 untib extract -slice 1 backup.tib slice1/

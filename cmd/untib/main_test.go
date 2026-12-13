@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,5 +284,99 @@ func TestNumFlagParsing(t *testing.T) {
 		if err != nil || !f.set || f.val != tc.want {
 			t.Errorf("numFlag.Set(%q) = (%d, %v, %v), want (%d, true, nil)", tc.input, f.val, f.set, err, tc.want)
 		}
+	}
+}
+
+func TestCLIServe(t *testing.T) {
+	fix := fixturesDir(t)
+
+	// File-level archive is rejected.
+	code, _, errOut := runCLI("", nil, "serve", filepath.Join(fix, "files.tib"))
+	if code != 1 || !strings.Contains(errOut, "not a disk image") {
+		t.Fatalf("serve on file-level archive: code=%d err=%q", code, errOut)
+	}
+
+	// Serve a real GPT disk image on an ephemeral loopback port and read LBA 1
+	// (primary GPT header) over NBD.
+	pr, pw := io.Pipe()
+	var outBuf bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	a := &app{
+		stdin:  strings.NewReader(""),
+		stdout: &outBuf,
+		stderr: pw,
+		isTTY:  func() bool { return false },
+		getenv: func(string) string { return "" },
+	}
+	done := make(chan int, 1)
+	go func() {
+		defer pw.Close()
+		done <- a.run(ctx, []string{"serve", "-listen", "127.0.0.1:0", filepath.Join(fix, "windows-gpt-disk.tib")})
+	}()
+
+	// Parse bound address from the startup status line.
+	br := bufio.NewReader(pr)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("reading serve status line: %v", err)
+	}
+	go io.Copy(io.Discard, pr)
+	_, addr, ok := strings.Cut(strings.TrimSpace(line), " on ")
+	if !ok {
+		t.Fatalf("unexpected serve status line: %q", line)
+	}
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+
+	// Fixed-newstyle handshake + OPT_GO + READ of primary GPT header at LBA 1.
+	var greet [18]byte
+	if _, err := io.ReadFull(conn, greet[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{0, 0, 0, 3}); err != nil { // FIXED_NEWSTYLE | NO_ZEROES
+		t.Fatal(err)
+	}
+	var optGo [22]byte
+	binary.BigEndian.PutUint64(optGo[0:8], 0x49484156454f5054) // IHAVEOPT
+	binary.BigEndian.PutUint32(optGo[8:12], 7)                 // NBD_OPT_GO
+	binary.BigEndian.PutUint32(optGo[12:16], 6)                // nameLen=0, reqCount=0
+	if _, err := conn.Write(optGo[:]); err != nil {
+		t.Fatal(err)
+	}
+	// Read INFO_EXPORT reply (20+12 bytes) + ACK reply (20 bytes).
+	var goReplies [52]byte
+	if _, err := io.ReadFull(conn, goReplies[:]); err != nil {
+		t.Fatal(err)
+	}
+	if gotSize := binary.BigEndian.Uint64(goReplies[22:30]); gotSize != 12<<20 {
+		t.Fatalf("NBD export size = %d, want %d", gotSize, 12<<20)
+	}
+
+	var req [28]byte
+	binary.BigEndian.PutUint32(req[0:4], 0x25609513) // NBD_REQUEST_MAGIC
+	binary.BigEndian.PutUint16(req[6:8], 0)          // NBD_CMD_READ
+	binary.BigEndian.PutUint64(req[8:16], 1)         // cookie
+	binary.BigEndian.PutUint64(req[16:24], 512)      // LBA 1
+	binary.BigEndian.PutUint32(req[24:28], 8)        // "EFI PART"
+	if _, err := conn.Write(req[:]); err != nil {
+		t.Fatal(err)
+	}
+	var reply [24]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		t.Fatal(err)
+	}
+	if string(reply[16:24]) != "EFI PART" {
+		t.Fatalf("LBA 1 signature = %q, want EFI PART", reply[16:24])
+	}
+
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("serve exit code = %d, want 0", code)
 	}
 }
