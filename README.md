@@ -1,12 +1,11 @@
 # untib
 
-Read and extract Acronis True Image `.tib` backups without Acronis
-software.
+Read, extract, and mount Acronis True Image `.tib` backups (via NBD)
+without Acronis software.
 
-Supports file-level backups (Windows and macOS), disk and
-partition images, split multi-volume archives, incremental and
-differential chains, and AES- and GOST-encrypted archives. `.tibx`
-archives are not supported.
+Supports disk and partition images, file-level backups (Windows and
+macOS), split multi-volume archives, incremental and differential
+chains, and encrypted archives. `.tibx` archives are not supported.
 
 ## Install
 
@@ -16,65 +15,49 @@ Requires Go 1.26 or later:
 go install github.com/atdt/untib/cmd/untib@latest
 ```
 
-Or build from a local checkout:
+## Commands
 
-```sh
-go build ./cmd/untib
-```
+| Command | Purpose |
+| --- | --- |
+| `untib info <archive>` | Show backup type, slices, partitions, and volumes |
+| `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
+| `untib serve <archive>` | Serve a disk or partition image read-only over NBD |
+| `untib list <archive>` | List files in a file-level backup |
+| `untib extract <archive> <dir>` | Extract files from a file-level backup |
+| `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 
-## Usage
-
+Start with `untib info backup.tib` to check whether an archive is a disk
+image or a file-level backup and to find slice and partition numbers.
 Pass any `.tib` file in the backup directory; `untib` discovers the
-other volumes of a split archive or chain automatically. Flags may
-appear before or after positional arguments (single or double dash
-accepted). For encrypted archives, `untib` prompts for a password on a
-terminal.
+remaining volumes of a split archive or chain automatically, accepts
+flags before or after positional arguments (single or double dash), and
+prompts for a password on a terminal when an archive is encrypted.
 
-Check whether the archive is a file-level backup or a disk image, and
-list its slices and partitions:
+## Rebuild a disk image
 
-```sh
-untib info backup.tib
-```
-
-### File-level backups
-
-```sh
-untib list backup.tib
-untib extract backup.tib out/
-untib extract -match taxes backup.tib out/
-```
-
-`-match` filters paths by a case-insensitive substring and `-limit` caps
-the number of entries (`list`) or extracted files (`extract`).
-
-### Disk and partition images
+Write a sparse raw image of a disk (or of the sole partition in a
+single-partition backup):
 
 ```sh
 untib rebuild backup.tib disk.img
 untib rebuild -partition 2 backup.tib data.img
 ```
 
-`rebuild` writes a sparse raw image of the disk (or of the sole
-partition in a single-partition backup), decoding chunks in parallel
-across available CPU cores (`-jobs`). Pass `-partition` with a number
-from `untib info` to rebuild one partition. Open the image with a tool
-that understands its partition table or filesystem, such as `7z` or
-`hdiutil`.
+Open the image with a tool that understands its partition table or
+filesystem, such as `7z` or `hdiutil`. In a whole-disk image, omitted
+partitions still appear in the partition table but read as zeros, as do
+free blocks and files excluded by Acronis.
 
-In a whole-disk image, partitions omitted from the backup still appear
-in the partition table but read as zeros, as do free blocks and files
-excluded by Acronis.
+## Mount a disk image (Linux NBD)
 
-To browse or mount a disk or partition image on Linux without writing
-the image to disk, serve it read-only over NBD (loopback TCP
-`127.0.0.1:10809` by default):
+On Linux, browse or mount a disk or partition image without writing a
+full `.img` file to disk:
 
 ```sh
-# Terminal 1: start the read-only NBD server
+# Terminal 1: start the read-only NBD server (listens on 127.0.0.1:10809)
 untib serve backup.tib
 
-# Terminal 2: attach the kernel NBD device and mount a partition
+# Terminal 2: attach the NBD device and mount a partition
 sudo modprobe nbd max_part=16
 sudo nbd-client -R 127.0.0.1 10809 /dev/nbd0
 sudo fdisk -l /dev/nbd0
@@ -82,62 +65,70 @@ sudo mkdir -p /mnt/tib
 sudo mount -o ro /dev/nbd0p1 /mnt/tib
 ```
 
-When finished, unmount and disconnect the client before stopping
-`untib serve` (Ctrl-C):
+When finished, unmount and disconnect before stopping `untib serve`
+(Ctrl-C):
 
 ```sh
 sudo umount /mnt/tib
 sudo nbd-client -d /dev/nbd0
 ```
 
-Pass `-partition N` to serve one partition directly as `/dev/nbd0`
-instead of a whole disk, `-listen ADDR` to bind another address or port,
-and `-slice N` or password flags as with `rebuild`. For multi-core bulk
-reads, pass `-C 4` to `nbd-client` (or `--connections=4` to `nbdcopy`).
-Userspace NBD clients such as `nbdinfo`, `nbdcopy`, and `qemu-img` also
-connect without loading the `nbd` kernel module.
+- Pass `-partition N` (from `untib info`) to serve one partition
+  directly as `/dev/nbd0` instead of a whole disk.
+- Pass `-listen ADDR` to bind a different address or port.
+- Pass `-C 4` to `nbd-client` (or `--connections=4` to `nbdcopy`) for
+  multi-core bulk reads.
+- Userspace clients (`nbdinfo`, `nbdcopy`, `qemu-img`) connect without
+  loading the `nbd` kernel module.
 
-### Chains and verification
+## Extract files
 
-By default, `list`, `extract`, `rebuild`, and `serve` read the latest
-slice of an incremental or differential chain. Pass `-slice N` (from
-`untib info`) to read an earlier slice:
+For file-level backups:
 
 ```sh
-untib extract -slice 1 backup.tib slice1/
-untib rebuild -slice 1 backup.tib old-disk.img
+untib list backup.tib
+untib extract backup.tib out/
+untib extract -match taxes backup.tib out/
 ```
 
-Verify headers, checksums, and streams across all slices:
+- `-match SUBSTR` filters paths by a case-insensitive substring.
+- `-limit N` caps the number of listed entries or extracted files.
+
+## Verify an archive
+
+Check headers, checksums, and compressed streams across all slices:
 
 ```sh
 untib verify backup.tib
 ```
 
-## More options
+## Options and behavior
 
-- **Non-interactive passwords:** Set `UNTIB_PASSWORD`, pass
-  `-password-file PATH` (`-` reads standard input), or pass
-  `-password PASSWORD`. On a terminal, `untib info` prints the
-  unencrypted summary before prompting for a password (press Enter to
-  skip).
-- **Output files:** `extract` and `rebuild` refuse to overwrite existing
-  files. Extracted paths are confined within the destination directory
-  via `os.Root`. Created files have mode `0600` and created directories
-  have mode `0700`.
-- **Other flags:** Run `untib <command> -h` for remaining options,
-  including `info -v`, `-bytes`, `-limit`, `-jobs`, and damaged-image
-  recovery (`-map-offset`, `-map-end`, `-size`).
-- **Format details:** [FORMAT.md](FORMAT.md) documents the on-disk
-  formats, secondary GPT reconstruction, and raw chunk-map recovery.
+- **Incremental chains:** `list`, `extract`, `rebuild`, and `serve` read
+  the latest slice by default. Pass `-slice N` (from `untib info`) to
+  read an earlier slice.
+- **Passwords:** For non-interactive use, set `UNTIB_PASSWORD`, pass
+  `-password-file PATH` (`-` reads stdin), or pass `-password PASSWORD`.
+  On a terminal, `untib info` prints the unencrypted summary before
+  prompting (press Enter to skip).
+- **Output safety:** `extract` and `rebuild` refuse to overwrite
+  existing files. Extracted paths cannot escape the destination
+  directory. Created files have mode `0600` and created directories have
+  mode `0700`.
+- **More flags:** Run `untib <command> -h` for all options, including
+  `info -v`, `-bytes`, `-jobs`, and damaged-image recovery
+  (`-map-offset`, `-map-end`, `-size`).
 
-## Tests
+## Development
 
 ```sh
+go build ./cmd/untib
 go test -race -short ./...
-# Full suite including unmocked 2^18-iteration PBKDF2-GOST94 tests:
-go test ./...
+go test ./...   # full suite including slow KDF tests
 ```
+
+[FORMAT.md](FORMAT.md) documents the on-disk `.tib` formats, secondary
+GPT reconstruction, and raw chunk-map recovery.
 
 ## License
 
