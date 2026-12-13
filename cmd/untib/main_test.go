@@ -13,6 +13,9 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/atdt/untib/internal/tib"
 )
 
 func fixturesDir(t *testing.T) string {
@@ -228,7 +231,7 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 
 	imgOut := filepath.Join(t.TempDir(), "disk.img")
 	code, out, errOut = runCLI("", nil, "rebuild", "-jobs", "2", diskVol, imgOut)
-	if code != 0 || !strings.Contains(out, "wrote ") {
+	if code != 0 || !strings.Contains(out, "wrote ") || !strings.Contains(out, "logical)") {
 		t.Fatalf("rebuild failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 	st, err := os.Stat(imgOut)
@@ -541,5 +544,87 @@ func TestCLIExtractNamedStreamsSummary(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "2 alternate data streams not extracted\n") {
 		t.Fatalf("expected ADS summary without -v hint, got stderr:\n%s", errOut)
+	}
+}
+
+func TestFormatRebuildProgress(t *testing.T) {
+	cases := []struct {
+		name       string
+		done       int
+		total      int
+		doneBytes  int64
+		totalBytes int64
+		elapsed    time.Duration
+		want       string
+	}{
+		{
+			name:       "mid-run",
+			done:       120,
+			total:      400,
+			doneBytes:  300 << 20,
+			totalBytes: 1000 << 20,
+			elapsed:    10 * time.Second,
+			want:       "chunk 120/400 (30%, 30 MiB/s, ETA 23s)",
+		},
+		{
+			name:       "large archive no overflow",
+			done:       5000,
+			total:      20000,
+			doneBytes:  100 << 30,
+			totalBytes: 400 << 30,
+			elapsed:    10 * time.Minute,
+			want:       "chunk 5000/20000 (25%, 171 MiB/s, ETA 30m0s)",
+		},
+		{
+			name:       "sub-second eta",
+			done:       999,
+			total:      1000,
+			doneBytes:  999 << 20,
+			totalBytes: 1000 << 20,
+			elapsed:    10 * time.Second,
+			want:       "chunk 999/1000 (100%, 100 MiB/s, ETA <1s)",
+		},
+		{
+			name:       "complete",
+			done:       400,
+			total:      400,
+			doneBytes:  400 << 20,
+			totalBytes: 400 << 20,
+			elapsed:    4 * time.Second,
+			want:       "chunk 400/400 (100%, 100 MiB/s)",
+		},
+		{
+			name:       "zero bytes done",
+			done:       0,
+			total:      400,
+			doneBytes:  0,
+			totalBytes: 400 << 20,
+			elapsed:    2 * time.Second,
+			want:       "chunk 0/400 (0%, 0 MiB/s)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatRebuildProgress(tc.done, tc.total, tc.doneBytes, tc.totalBytes, tc.elapsed); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatRebuildSummary(t *testing.T) {
+	if got, want := formatRebuildSummary(tib.RebuildSummary{
+		Output:  "disk.img",
+		Size:    500 << 30,
+		Written: 10 << 30,
+	}), "wrote disk.img (10.0 GiB written, 500.0 GiB logical)"; got != want {
+		t.Errorf("sparse: got %q, want %q", got, want)
+	}
+	if got, want := formatRebuildSummary(tib.RebuildSummary{
+		Output:  "disk.img",
+		Size:    16 << 20,
+		Written: 16 << 20,
+	}), "wrote disk.img (16.0 MiB)"; got != want {
+		t.Errorf("full: got %q, want %q", got, want)
 	}
 }

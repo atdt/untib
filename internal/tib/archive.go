@@ -28,7 +28,7 @@ func StaticPassword(pw string) PasswordFunc {
 type WarnFunc func(message string)
 
 // ProgressFunc receives periodic progress updates during disk rebuilds.
-type ProgressFunc func(doneChunks, totalChunks int, doneBytes int64, elapsed time.Duration)
+type ProgressFunc func(doneChunks, totalChunks int, doneBytes, totalBytes int64, elapsed time.Duration)
 
 func warnf(fn WarnFunc, format string, args ...any) {
 	if fn != nil {
@@ -200,10 +200,11 @@ type RebuildOptions struct {
 	Progress  ProgressFunc
 }
 
-// RebuildSummary reports the rebuilt image size.
+// RebuildSummary reports the rebuilt image's logical size and non-zero bytes written.
 type RebuildSummary struct {
-	Output string
-	Size   int64
+	Output  string
+	Size    int64
+	Written int64
 }
 
 // VerifyOptions controls archive verification.
