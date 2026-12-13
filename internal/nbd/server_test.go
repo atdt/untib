@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -25,7 +27,7 @@ func dialTestServer(t *testing.T, e Export) (string, func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, ln, e)
+		done <- Serve(ctx, ln, e, nil)
 	}()
 	stop := func() {
 		cancel()
@@ -355,7 +357,7 @@ func TestAcceptErrorPropagatesAndClosesActiveConns(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(context.Background(), ln, bytes.NewReader(make([]byte, 4096)))
+		done <- Serve(context.Background(), ln, bytes.NewReader(make([]byte, 4096)), nil)
 	}()
 
 	// Open an active connection, then close the listener without cancelling ctx.
@@ -368,5 +370,40 @@ func TestAcceptErrorPropagatesAndClosesActiveConns(t *testing.T) {
 	_ = ln.Close()
 	if err := <-done; err == nil {
 		t.Fatal("expected non-nil error when listener fails without context cancellation")
+	}
+}
+
+func TestServeLogging(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var logs []string
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ln, bytes.NewReader(make([]byte, 4096)), func(format string, args ...any) {
+			logs = append(logs, fmt.Sprintf(format, args...))
+		})
+	}()
+
+	cl := newTestClient(t, ln.Addr().String())
+	cl.readGreeting(flagCFixedNew | flagCNoZeroes)
+	cl.sendOpt(optGo, encodeGoPayload(""))
+	cl.readOptReply()
+	cl.readOptReply()
+	cl.sendCmd(cmdRead, 1, 0, 1024)
+	cl.readReply(1024)
+	cl.sendCmd(cmdDisc, 0, 0, 0)
+	var b [1]byte
+	_, _ = cl.conn.Read(b[:])
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, "connected") || !strings.Contains(joined, "disconnected") {
+		t.Fatalf("unexpected logs:\n%s", joined)
 	}
 }

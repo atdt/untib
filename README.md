@@ -66,17 +66,36 @@ In a whole-disk image, partitions omitted from the backup still appear
 in the partition table but read as zeros, as do free blocks and files
 excluded by Acronis.
 
-To browse or mount a disk or partition image without writing it to disk,
-serve it read-only over NBD (loopback TCP `127.0.0.1:10809` by default):
+To browse or mount a disk or partition image on Linux without writing
+the image to disk, serve it read-only over NBD (loopback TCP
+`127.0.0.1:10809` by default):
 
 ```sh
+# Terminal 1: start the read-only NBD server
 untib serve backup.tib
-sudo nbd-client 127.0.0.1 10809 /dev/nbd0 -ro
-sudo mount -o ro /dev/nbd0p1 /mnt
+
+# Terminal 2: attach the kernel NBD device and mount a partition
+sudo modprobe nbd max_part=16
+sudo nbd-client -R 127.0.0.1 10809 /dev/nbd0
+sudo fdisk -l /dev/nbd0
+sudo mkdir -p /mnt/tib
+sudo mount -o ro /dev/nbd0p1 /mnt/tib
 ```
 
-`serve` accepts `-listen`, `-slice`, `-partition`, and the password
-options.
+When finished, unmount and disconnect the client before stopping
+`untib serve` (Ctrl-C):
+
+```sh
+sudo umount /mnt/tib
+sudo nbd-client -d /dev/nbd0
+```
+
+Pass `-partition N` to serve one partition directly as `/dev/nbd0`
+instead of a whole disk, `-listen ADDR` to bind another address or port,
+and `-slice N` or password flags as with `rebuild`. For multi-core bulk
+reads, pass `-C 4` to `nbd-client` (or `--connections=4` to `nbdcopy`).
+Userspace NBD clients such as `nbdinfo`, `nbdcopy`, and `qemu-img` also
+connect without loading the `nbd` kernel module.
 
 ### Chains and verification
 

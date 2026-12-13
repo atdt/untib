@@ -733,7 +733,9 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	addr := ln.Addr().String()
 	fmt.Fprintf(a.stderr, "serving %s (%s, read-only) on %s\n", filepath.Base(pos[0]), formatSize(disk.Size()), addr)
 	if host, port, err := net.SplitHostPort(addr); err == nil {
-		fmt.Fprintf(a.stderr, "connect: sudo nbd-client %s %s /dev/nbd0 -ro\n", host, port)
+		fmt.Fprintf(a.stderr, "connect: nbd-client -R %s %s /dev/nbd0\n", host, port)
 	}
-	return nbd.Serve(ctx, ln, disk)
+	return nbd.Serve(ctx, ln, disk, func(format string, args ...any) {
+		fmt.Fprintf(a.stderr, format+"\n", args...)
+	})
 }

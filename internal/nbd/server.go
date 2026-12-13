@@ -58,8 +58,10 @@ type Export interface {
 // Serve accepts NBD client connections on ln and serves e read-only until ctx
 // is cancelled or ln.Accept fails. It always closes active connections and
 // waits for all handlers to exit before returning so the caller may safely
-// close resources backing e immediately afterward.
-func Serve(ctx context.Context, ln net.Listener, e Export) error {
+// close resources backing e immediately afterward. If logf is non-nil, Serve
+// calls it (serialized across connections) for client connects, disconnects,
+// and errors.
+func Serve(ctx context.Context, ln net.Listener, e Export, logf func(format string, args ...any)) error {
 	if e.Size() < 0 {
 		return fmt.Errorf("nbd: negative export size %d", e.Size())
 	}
@@ -68,6 +70,16 @@ func Serve(ctx context.Context, ln net.Listener, e Export) error {
 
 	stopLn := context.AfterFunc(serveCtx, func() { _ = ln.Close() })
 	defer stopLn()
+
+	var logMu sync.Mutex
+	log := func(format string, args ...any) {
+		if logf == nil {
+			return
+		}
+		logMu.Lock()
+		logf(format, args...)
+		logMu.Unlock()
+	}
 
 	var wg sync.WaitGroup
 	for {
@@ -84,20 +96,30 @@ func Serve(ctx context.Context, ln net.Listener, e Export) error {
 			defer conn.Close()
 			stopConn := context.AfterFunc(serveCtx, func() { _ = conn.Close() })
 			defer stopConn()
-			handleConn(conn, e)
+			handleConn(serveCtx, conn, e, log)
 		})
 	}
 }
 
-func handleConn(conn net.Conn, e Export) {
+func handleConn(ctx context.Context, conn net.Conn, e Export, log func(string, ...any)) {
+	addr := conn.RemoteAddr().String()
+	log("client %s connected", addr)
+	defer log("client %s disconnected", addr)
+
 	br := bufio.NewReader(conn)
 	bw := bufio.NewWriter(conn)
 
 	ok, err := handshake(br, bw, uint64(e.Size()))
-	if err != nil || !ok {
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, io.EOF) {
+			log("client %s: handshake: %v", addr, err)
+		}
 		return
 	}
-	serveTransmission(br, bw, e)
+	if !ok {
+		return
+	}
+	serveTransmission(ctx, addr, br, bw, e, log)
 }
 
 func handshake(br *bufio.Reader, bw *bufio.Writer, size uint64) (bool, error) {
@@ -222,15 +244,26 @@ func writeOptReply(bw *bufio.Writer, opt, typ uint32, payload []byte) error {
 	return bw.Flush()
 }
 
-func serveTransmission(br *bufio.Reader, bw *bufio.Writer, e Export) {
+func serveTransmission(
+	ctx context.Context,
+	addr string,
+	br *bufio.Reader,
+	bw *bufio.Writer,
+	e Export,
+	log func(string, ...any),
+) {
 	size := uint64(e.Size())
 	var buf []byte
 	for {
 		var req [28]byte
 		if _, err := io.ReadFull(br, req[:]); err != nil {
+			if ctx.Err() == nil && !errors.Is(err, io.EOF) {
+				log("client %s: read request: %v", addr, err)
+			}
 			return
 		}
 		if binary.BigEndian.Uint32(req[0:4]) != magicRequest {
+			log("client %s: bad request magic 0x%x", addr, binary.BigEndian.Uint32(req[0:4]))
 			return
 		}
 		cmdFlags := binary.BigEndian.Uint16(req[4:6])
@@ -254,6 +287,7 @@ func serveTransmission(br *bufio.Reader, bw *bufio.Writer, e Export) {
 			if length > 0 {
 				n, err := e.ReadAt(data, int64(off))
 				if err != nil && !(errors.Is(err, io.EOF) && n == int(length)) {
+					log("client %s: read at 0x%x (%d bytes): %v", addr, off, length, err)
 					if err := writeSimpleReply(bw, errIO, cookie, nil); err != nil {
 						return
 					}
@@ -268,6 +302,7 @@ func serveTransmission(br *bufio.Reader, bw *bufio.Writer, e Export) {
 			return
 
 		default:
+			log("client %s: unexpected command %d", addr, cmd)
 			return
 		}
 	}
