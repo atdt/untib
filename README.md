@@ -9,7 +9,12 @@ chains, and encrypted archives. `.tibx` archives are not supported.
 
 ## Install
 
-Requires Go 1.26 or later:
+Download a prebuilt binary for Linux, macOS, or Windows from
+[GitHub Releases](https://github.com/atdt/untib/releases). Releases
+include `checksums.txt` and GitHub build-provenance attestations
+(verifiable with `gh attestation verify <file> --owner atdt`).
+
+Or install from source with Go 1.26 or later:
 
 ```sh
 go install github.com/atdt/untib/cmd/untib@latest

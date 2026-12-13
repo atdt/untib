@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,61 @@ func TestVersionAndUsage(t *testing.T) {
 	code, _, errOut := runCLI("", nil, "nope")
 	if code != 2 || !strings.Contains(errOut, "unknown command") {
 		t.Fatalf("unknown cmd: code=%d err=%q", code, errOut)
+	}
+}
+
+func TestResolveVersion(t *testing.T) {
+	cases := []struct {
+		name     string
+		injected string
+		info     *debug.BuildInfo
+		want     string
+	}{
+		{
+			name:     "injected",
+			injected: "0.2.0",
+			want:     "0.2.0",
+		},
+		{
+			name:     "injected with v prefix",
+			injected: "v0.2.0",
+			want:     "0.2.0",
+		},
+		{
+			name: "module version from go install",
+			info: &debug.BuildInfo{Main: debug.Module{Version: "v0.3.1"}},
+			want: "0.3.1",
+		},
+		{
+			name: "devel with vcs revision",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "1234567890abcdef"},
+				},
+			},
+			want: "dev+1234567",
+		},
+		{
+			name: "devel dirty",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "1234567890abcdef"},
+					{Key: "vcs.modified", Value: "true"},
+				},
+			},
+			want: "dev+1234567-dirty",
+		},
+		{
+			name: "fallback",
+			want: "dev",
+		},
+	}
+	for _, tc := range cases {
+		if got := resolveVersion(tc.injected, tc.info); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
