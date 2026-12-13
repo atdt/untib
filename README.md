@@ -1,7 +1,8 @@
 # untib
 
 Read, extract, and mount Acronis True Image `.tib` backups without
-Acronis software.
+Acronis software. `untib` opens archives read-only and never modifies
+`.tib` files.
 
 Supports disk and partition images, file-level backups (Windows and
 macOS), split multi-volume archives, incremental and differential
@@ -29,9 +30,14 @@ go install github.com/atdt/untib/cmd/untib@latest
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 
 Start with `untib info backup.tib` to check whether an archive is a disk
-image or a file-level backup and to find slice and partition numbers.
-Pass any `.tib` file in the backup directory. `untib` discovers the
-remaining volumes of a split archive or chain automatically.
+image or a file-level backup and to find slice and partition numbers (a
+*slice* is one point-in-time backup in a full/incremental chain). Pass
+any `.tib` file in the backup directory. `untib` discovers the remaining
+volumes of a split archive or chain automatically.
+
+For disk images, use `rebuild` with `7z` if you have disk space for the
+used data; use `serve` if you are on Linux (or a Linux VM / WSL2) and
+want to browse files without writing an image file.
 
 ## Rebuild a disk image
 
@@ -43,16 +49,26 @@ untib rebuild -partition 2 backup.tib data.img
 ```
 
 Without `-partition`, `rebuild` writes the whole disk (or the sole
-partition in a single-partition backup). Inspect or mount the image with
-`7z`, `hdiutil`, or `losetup`.
+partition in a single-partition backup). On a filesystem that supports
+sparse files (such as ext4, APFS, or NTFS; not FAT32 or exFAT), the
+image occupies roughly the `used` size shown by `untib info`.
+
+List and extract files from the image with `7z`, or mount it with
+`hdiutil` or `losetup`:
+
+```sh
+7z l data.img
+7z x -orecovered data.img
+```
 
 ## Serve a disk image over NBD
 
-Export a disk or partition image read-only over NBD to browse or copy
-from it on demand without allocating disk space for a full `.img` file.
-`untib serve` runs on any OS. Mount the export from Linux (locally or
-from a Linux VM/WSL2) or connect directly with userspace clients such as
-`qemu-img`, `nbdcopy`, and `nbdinfo`:
+Export a disk or partition image read-only over NBD to access it on
+demand without allocating disk space for a full `.img` file. `untib
+serve` runs on any OS, but browsing files without copying requires Linux
+(locally, in a Linux VM, or in WSL2) with the `nbd` kernel module.
+Userspace clients such as `nbdinfo`, `nbdcopy`, and `qemu-img` can
+inspect or copy the export without the kernel module:
 
 ```sh
 # Terminal 1: start the read-only NBD server (listens on 127.0.0.1:10809)
@@ -86,6 +102,9 @@ untib list backup.tib
 untib extract backup.tib out/
 untib extract -match taxes backup.tib out/
 ```
+
+Re-running `extract` into the same directory skips existing files, so an
+interrupted extraction can be resumed.
 
 ## Options
 

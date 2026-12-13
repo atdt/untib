@@ -449,7 +449,7 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sequential Info: %v", err)
 	}
-	if info.Format != "sequential file-level" || len(info.Volumes) != 2 || len(info.Slices) != 1 {
+	if info.Format != "file-level" || len(info.Volumes) != 2 || len(info.Slices) != 1 {
 		t.Fatalf("unexpected sequential info: %+v", info)
 	}
 

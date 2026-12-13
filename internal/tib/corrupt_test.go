@@ -606,18 +606,33 @@ func TestMissingSplitVolumes(t *testing.T) {
 		dir := t.TempDir()
 		v1 := copyFixtureTo(t, dir, "whole-disk-split-64kb-volume1.tib")
 		copyFixtureTo(t, dir, "whole-disk-split-64kb-volume2.tib")
-		arch, err := Open(v1)
+		_, err := Open(v1)
+		if err == nil || !strings.Contains(err.Error(), "trailer") || !strings.Contains(err.Error(), "2 volumes") {
+			t.Fatalf("Open err = %v, want missing volume trailer across 2 volumes", err)
+		}
+	})
+
+	t.Run("4468-disk-missing-last-trailer-non-numbered-name", func(t *testing.T) {
+		dir := t.TempDir()
+		v1 := filepath.Join(dir, "Backup.tib")
+		v2 := filepath.Join(dir, "Backup1.tib")
+		data1, err := os.ReadFile(filepath.Join(fixturesDir(t), "whole-disk-split-64kb-volume1.tib"))
 		if err != nil {
-			t.Fatalf("Open: %v", err)
+			t.Fatal(err)
 		}
-		defer arch.Close()
-		var warns []string
-		rep, err := arch.Info(InfoOptions{Warn: func(m string) { warns = append(warns, m) }})
-		if err != nil || len(rep.Volumes) != 2 || len(warns) == 0 {
-			t.Fatalf("Info expected 2 volumes + warning, got rep=%+v warns=%v err=%v", rep, warns, err)
+		data2, err := os.ReadFile(filepath.Join(fixturesDir(t), "whole-disk-split-64kb-volume2.tib"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
-			t.Fatal("expected Verify to fail on missing final volume")
+		if err := os.WriteFile(v1, data1, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(v2, data2, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = Open(v1)
+		if err == nil || !strings.Contains(err.Error(), "trailer") || !strings.Contains(err.Error(), "2 volumes") {
+			t.Fatalf("Open err = %v, want missing volume trailer across 2 volumes", err)
 		}
 	})
 }

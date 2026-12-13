@@ -217,7 +217,7 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	// Disk image: list is rejected, info -v shows partitions, rebuild writes image.
 	diskVol := filepath.Join(fix, "windows-gpt-disk.tib")
 	code, _, errOut = runCLI("", nil, "list", diskVol)
-	if code != 1 || !strings.Contains(errOut, "disk image") {
+	if code != 1 || !strings.Contains(errOut, "untib rebuild or untib serve") {
 		t.Fatalf("list on disk image: code=%d err=%s", code, errOut)
 	}
 
@@ -434,5 +434,112 @@ func TestCLIServe(t *testing.T) {
 	cancel()
 	if code := <-done; code != 0 {
 		t.Fatalf("serve exit code = %d, want 0", code)
+	}
+}
+
+func TestCLIRebuildErrors(t *testing.T) {
+	fix := fixturesDir(t)
+	dir := t.TempDir()
+
+	// Existing output file must fail with non-zero exit and leave file untouched.
+	existing := filepath.Join(dir, "existing.img")
+	if err := os.WriteFile(existing, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI("", nil, "rebuild", filepath.Join(fix, "whole-disk.tib"), existing)
+	if code != 1 || out != "" || !strings.Contains(errOut, "refusing to overwrite") {
+		t.Fatalf("existing output: code=%d out=%q err=%q", code, out, errOut)
+	}
+	got, err := os.ReadFile(existing)
+	if err != nil || string(got) != "keep" {
+		t.Fatalf("existing output modified: got=%q err=%v", got, err)
+	}
+
+	// Wrong password must fail with non-zero exit and create no output file.
+	encOut := filepath.Join(dir, "enc.img")
+	code, out, errOut = runCLI("", nil, "rebuild", "-password", "wrong", filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), encOut)
+	if code != 1 || out != "" || !strings.Contains(errOut, "wrong password") {
+		t.Fatalf("wrong password: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Stat(encOut); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s not to exist, err=%v", encOut, err)
+	}
+
+	// Out-of-range partition must fail with non-zero exit and create no output file.
+	partOut := filepath.Join(dir, "part9.img")
+	code, out, errOut = runCLI("", nil, "rebuild", "-partition", "9", filepath.Join(fix, "whole-disk.tib"), partOut)
+	if code != 1 || out != "" || errOut == "" {
+		t.Fatalf("bad partition: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Stat(partOut); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s not to exist, err=%v", partOut, err)
+	}
+
+	// Raw map error must also propagate cleanly.
+	rawOut := filepath.Join(dir, "raw.img")
+	code, out, errOut = runCLI("", nil, "rebuild", "-map-offset", "0", "-map-end", "4", "-size", "512", filepath.Join(fix, "whole-disk.tib"), rawOut)
+	if code != 1 || out != "" || errOut == "" {
+		t.Fatalf("bad raw map: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Stat(rawOut); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %s not to exist, err=%v", rawOut, err)
+	}
+}
+
+func TestCLIFormatLabels(t *testing.T) {
+	fix := fixturesDir(t)
+
+	code, out, errOut := runCLI("", nil, "info", filepath.Join(fix, "whole-disk.tib"))
+	if code != 0 {
+		t.Fatalf("info whole-disk: code=%d err=%s", code, errOut)
+	}
+	if !strings.HasPrefix(out, "format: disk image\n") {
+		t.Fatalf("expected plain disk image format, got:\n%s", out)
+	}
+
+	code, out, errOut = runCLI("", nil, "info", "-v", filepath.Join(fix, "whole-disk.tib"))
+	if code != 0 {
+		t.Fatalf("info -v whole-disk: code=%d err=%s", code, errOut)
+	}
+	if !strings.HasPrefix(out, "format: disk image, magic 0x44686EB4\n") {
+		t.Fatalf("expected magic in verbose info, got:\n%s", out)
+	}
+
+	code, out, errOut = runCLI("", nil, "info", filepath.Join(fix, "files.tib"))
+	if code != 0 {
+		t.Fatalf("info files: code=%d err=%s", code, errOut)
+	}
+	if !strings.HasPrefix(out, "format: file-level\n") {
+		t.Fatalf("expected plain file-level format, got:\n%s", out)
+	}
+}
+
+func TestCLIExtractNamedStreamsSummary(t *testing.T) {
+	vol := filepath.Join(fixturesDir(t), "files-v5-aes256-password-tibpass.tib")
+
+	// Default mode summarizes skipped alternate data streams without per-stream warnings.
+	dest1 := filepath.Join(t.TempDir(), "out1")
+	code, _, errOut := runCLI("", nil, "extract", "-password", "tibpass", vol, dest1)
+	if code != 0 {
+		t.Fatalf("extract: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(errOut, "2 alternate data streams not extracted (pass -v to list)") {
+		t.Fatalf("expected ADS summary, got stderr:\n%s", errOut)
+	}
+	if strings.Contains(errOut, "warning: named stream") {
+		t.Fatalf("did not expect per-stream warnings without -v:\n%s", errOut)
+	}
+
+	// Verbose mode lists each named stream and summarizes without the -v hint.
+	dest2 := filepath.Join(t.TempDir(), "out2")
+	code, _, errOut = runCLI("", nil, "extract", "-v", "-password", "tibpass", vol, dest2)
+	if code != 0 {
+		t.Fatalf("extract -v: code=%d err=%s", code, errOut)
+	}
+	if strings.Count(errOut, "warning: named stream") != 2 {
+		t.Fatalf("expected 2 per-stream warnings with -v, got stderr:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "2 alternate data streams not extracted\n") {
+		t.Fatalf("expected ADS summary without -v hint, got stderr:\n%s", errOut)
 	}
 }
