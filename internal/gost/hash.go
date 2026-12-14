@@ -33,9 +33,8 @@ func NewHash() hash.Hash {
 	return &digest94{tables: &defaultTables}
 }
 
-// NewHashWithSBox returns a GOST R 34.11-94 hash.Hash with the given S-box.
-func NewHashWithSBox(sbox SBox) hash.Hash {
-	return &digest94{tables: tablesFor(sbox)}
+func newHashWithSBox(sb sbox) hash.Hash {
+	return &digest94{tables: new(makeTables(sb))}
 }
 
 func (d *digest94) Size() int      { return HashSize }
