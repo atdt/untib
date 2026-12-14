@@ -68,9 +68,11 @@ func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []b
 	valid := h.Length >= 92 && int64(h.Length) <= sectorSize &&
 		crc32.ChecksumIEEE(raw[:h.Length]) == h.CRC &&
 		h.Current == 1 &&
-		(h.Backup+1)*uint64(sectorSize) == uint64(size) &&
+		uint64(size)%uint64(sectorSize) == 0 &&
+		h.Backup == uint64(size)/uint64(sectorSize)-1 &&
 		h.Table >= 2 &&
-		h.Table+sectors <= h.First && h.First <= h.Last && h.Last < backupTable &&
+		h.Table <= h.First && sectors <= h.First-h.Table &&
+		h.First <= h.Last && h.Last < backupTable &&
 		h.Stride >= 128 &&
 		tableSize > 0 && tableSize <= maxGPTTableBytes
 	if !valid {
