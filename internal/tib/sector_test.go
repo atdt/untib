@@ -18,17 +18,18 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "sub", "out.img")
 
-	// Abort cleans up partial file.
+	// Abort cleans up the temporary file.
 	af, err := createAtomicFile(outPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	tmpPath := filepath.Join(filepath.Dir(outPath), af.tmp)
 	af.file.Write([]byte("partial"))
 	if err := af.close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(outPath + partialSuffix); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("partial file not removed: %v", err)
+	if _, err := os.Lstat(tmpPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("temporary file not removed: %v", err)
 	}
 
 	// Commit writes atomically with 0600 and refuses overwrite.
