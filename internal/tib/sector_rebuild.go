@@ -501,16 +501,12 @@ func planDisk(
 }
 
 type countingReadWriterAt struct {
-	rw      readWriterAt
+	readWriterAt
 	written atomic.Int64
 }
 
-func (c *countingReadWriterAt) ReadAt(p []byte, off int64) (int, error) {
-	return c.rw.ReadAt(p, off)
-}
-
 func (c *countingReadWriterAt) WriteAt(p []byte, off int64) (int, error) {
-	n, err := c.rw.WriteAt(p, off)
+	n, err := c.readWriterAt.WriteAt(p, off)
 	c.written.Add(int64(n))
 	return n, err
 }
@@ -557,7 +553,7 @@ func rebuildDiskImage(
 	if err := f.Truncate(layout.size); err != nil {
 		return RebuildSummary{}, err
 	}
-	cw := &countingReadWriterAt{rw: f}
+	cw := &countingReadWriterAt{readWriterAt: f}
 	prog := newRebuildProgress(opts.Progress, totalChunks, totalBytes)
 	for _, l := range layout.layers {
 		if err := ctx.Err(); err != nil {

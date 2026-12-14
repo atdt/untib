@@ -45,9 +45,7 @@ func safeRelPath(components []string, windows bool) (string, error) {
 		parts[0] = parts[0][:1]
 	}
 	for _, p := range parts {
-		if p == "" || p == "." || p == ".." ||
-			strings.ContainsAny(p, "/\\\x00") ||
-			strings.ContainsRune(p, os.PathSeparator) {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\\x00") {
 			return "", fmt.Errorf("unsafe archive path component %q in %q", p, components)
 		}
 	}
