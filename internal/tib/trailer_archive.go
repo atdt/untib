@@ -747,7 +747,7 @@ func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (Rebu
 	if err != nil {
 		return RebuildSummary{}, err
 	}
-	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, isFileLevel, opts)
+	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, isFileLevel, nil, opts)
 }
 
 func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {

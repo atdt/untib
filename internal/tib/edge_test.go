@@ -233,10 +233,9 @@ func TestRawMapStreamOffsets(t *testing.T) {
 
 			outPath := filepath.Join(t.TempDir(), "out.img")
 			sz := int64(sectors * sectorSize)
-			sum, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
-				Output:   outPath,
-				MapRange: &MapRange{Offset: mapOff, End: mapEnd},
-				Size:     &sz,
+			sum, err := RebuildRawDisk(context.Background(), volPath, MapRange{Offset: mapOff, End: mapEnd}, RebuildOptions{
+				Output: outPath,
+				Size:   &sz,
 			})
 			if err != nil {
 				t.Fatalf("RebuildRawDisk: %v", err)
@@ -827,10 +826,9 @@ func TestRawMapWorksWithDamagedSliceDirectory(t *testing.T) {
 
 	outPath := filepath.Join(t.TempDir(), "out.img")
 	sz := int64(4 * sectorSize)
-	sum, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
-		Output:   outPath,
-		MapRange: &MapRange{Offset: mapOff, End: mapEnd},
-		Size:     &sz,
+	sum, err := RebuildRawDisk(context.Background(), volPath, MapRange{Offset: mapOff, End: mapEnd}, RebuildOptions{
+		Output: outPath,
+		Size:   &sz,
 	})
 	if err != nil {
 		t.Fatalf("RebuildRawDisk: %v", err)

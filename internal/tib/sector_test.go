@@ -232,11 +232,18 @@ func TestRealDiskImageFixtures(t *testing.T) {
 				pwFn = StaticPassword(tc.pw)
 			}
 
+			arch, err := Open(volPath)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer arch.Close()
+			da := arch.(DiskArchive)
+
 			// Rebuild sequentially and in parallel; verify byte-for-byte identical output.
 			seqOut := filepath.Join(t.TempDir(), "seq.img")
 			parOut := filepath.Join(t.TempDir(), "par.img")
 
-			s1, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
+			s1, err := da.Rebuild(context.Background(), RebuildOptions{
 				Output:    seqOut,
 				Slice:     tc.slice,
 				Partition: tc.partition,
@@ -250,7 +257,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 				t.Fatalf("size = %d, want %d", s1.Size, tc.wantSize)
 			}
 
-			s2, err := RebuildRawDisk(context.Background(), volPath, RebuildOptions{
+			s2, err := da.Rebuild(context.Background(), RebuildOptions{
 				Output:    parOut,
 				Slice:     tc.slice,
 				Partition: tc.partition,
@@ -305,8 +312,15 @@ func TestRealDiskImageFixtures(t *testing.T) {
 		})
 	}
 
+	encArch, err := Open(filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encArch.Close()
+	encDisk := encArch.(DiskArchive)
+
 	// Wrong password must return ErrWrongPassword.
-	_, err := RebuildRawDisk(context.Background(), filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), RebuildOptions{
+	_, err = encDisk.Rebuild(context.Background(), RebuildOptions{
 		Output:   filepath.Join(t.TempDir(), "bad.img"),
 		Password: StaticPassword("wrong"),
 	})
@@ -315,7 +329,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	}
 
 	// Missing password must report encryption method.
-	_, err = RebuildRawDisk(context.Background(), filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), RebuildOptions{
+	_, err = encDisk.Rebuild(context.Background(), RebuildOptions{
 		Output: filepath.Join(t.TempDir(), "nopw.img"),
 	})
 	if err == nil || !strings.Contains(err.Error(), "encrypted (aes256)") {

@@ -670,6 +670,9 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if mapOff.set != mapEnd.set {
 		return errors.New("pass both -map-offset and -map-end")
 	}
+	if mapOff.set && (sliceNum != 0 || partNum != 0) {
+		return errors.New("cannot combine -map-offset/-map-end with -slice or -partition")
+	}
 	if err := pf.validate(fs); err != nil {
 		return err
 	}
@@ -684,21 +687,19 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			fmt.Fprintln(a.stderr, formatRebuildProgress(done, total, doneBytes, totalBytes, elapsed))
 		},
 	}
-	if mapOff.set {
-		opts.MapRange = &tib.MapRange{Offset: mapOff.val, End: mapEnd.val}
-	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)
 	}
 
 	var sum tib.RebuildSummary
-	if opts.MapRange != nil {
+	if mapOff.set {
 		pwFunc, _, err := a.resolvePassword(fs, &pf)
 		if err != nil {
 			return err
 		}
 		opts.Password = pwFunc
-		sum, err = tib.RebuildRawDisk(ctx, pos[0], opts)
+		mr := tib.MapRange{Offset: mapOff.val, End: mapEnd.val}
+		sum, err = tib.RebuildRawDisk(ctx, pos[0], mr, opts)
 		if err != nil {
 			return err
 		}
