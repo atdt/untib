@@ -16,8 +16,8 @@ func formatSize(n int64) string {
 	if n < 1024 {
 		return fmt.Sprintf("%d B", n)
 	}
-	value := float64(n)
-	for _, unit := range []string{"B", "KiB", "MiB", "GiB"} {
+	value := float64(n) / 1024
+	for _, unit := range []string{"KiB", "MiB", "GiB"} {
 		if value < 1024 {
 			return fmt.Sprintf("%.1f %s", value, unit)
 		}
@@ -177,14 +177,22 @@ func printInfoReport(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	printInfoSlices(w, rep, verbose, showPassHint)
 }
 
+func printEncryption(w io.Writer, indent, method string, passwordOnly bool, hintTarget string) {
+	if method != "" {
+		if hintTarget != "" {
+			fmt.Fprintf(w, "%sencryption: %s (pass -password to list %s)\n", indent, method, hintTarget)
+		} else {
+			fmt.Fprintf(w, "%sencryption: %s\n", indent, method)
+		}
+	} else if passwordOnly {
+		fmt.Fprintf(w, "%spassword-protected\n", indent)
+	}
+}
+
 func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
 	if len(rep.UnmatchedVolumes) > 0 {
 		fmt.Fprintf(w, "%s\n", formatVolumes(rep.UnmatchedVolumes, ": "))
-		if rep.Encryption != "" {
-			fmt.Fprintf(w, "encryption: %s\n", rep.Encryption)
-		} else if rep.PasswordOnly {
-			fmt.Fprintln(w, "password-protected")
-		}
+		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, "")
 	}
 
 	for _, s := range rep.Slices {
@@ -208,19 +216,14 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 		}
 
 		printSliceHeader(w, s)
-		if s.Encryption != "" {
-			if s.EncryptionSkipped && showPassHint {
-				contents := "entries"
-				if s.Kind == "disk image" {
-					contents = "partitions"
-				}
-				fmt.Fprintf(w, "  encryption: %s (pass -password to list %s)\n", s.Encryption, contents)
-			} else {
-				fmt.Fprintf(w, "  encryption: %s\n", s.Encryption)
+		hint := ""
+		if s.EncryptionSkipped && showPassHint {
+			hint = "entries"
+			if s.Kind == "disk image" {
+				hint = "partitions"
 			}
-		} else if s.PasswordOnly {
-			fmt.Fprintln(w, "  password-protected")
 		}
+		printEncryption(w, "  ", s.Encryption, s.PasswordOnly, hint)
 		if s.HasEntries {
 			sizeStr := ""
 			if s.TotalFileSize >= 0 {
@@ -244,16 +247,12 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	}
 
 	// Disk-only archive with no decrypted slices yet.
-	if len(rep.UnmatchedVolumes) == 0 && (rep.Encryption != "" || rep.PasswordOnly) {
-		if rep.Encryption != "" {
-			if showPassHint {
-				fmt.Fprintf(w, "  encryption: %s (pass -password to list partitions)\n", rep.Encryption)
-			} else {
-				fmt.Fprintf(w, "  encryption: %s\n", rep.Encryption)
-			}
-		} else {
-			fmt.Fprintln(w, "  password-protected")
+	if len(rep.UnmatchedVolumes) == 0 {
+		hint := ""
+		if showPassHint {
+			hint = "partitions"
 		}
+		printEncryption(w, "  ", rep.Encryption, rep.PasswordOnly, hint)
 	}
 }
 
