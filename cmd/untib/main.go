@@ -278,17 +278,18 @@ func (a *app) openArchive(fs *flag.FlagSet, path string) (tib.Archive, error) {
 	return arch, nil
 }
 
-func (a *app) openFileArchive(fs *flag.FlagSet, path, cmd string) (tib.FileArchive, error) {
+func openArchiveAs[T tib.Archive](a *app, fs *flag.FlagSet, path, cmd string) (T, error) {
+	var zero T
 	arch, err := a.openArchive(fs, path)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
-	fa, ok := arch.(tib.FileArchive)
+	typed, ok := arch.(T)
 	if !ok {
 		arch.Close()
-		return nil, fmt.Errorf("%s does not apply to this archive", cmd)
+		return zero, fmt.Errorf("%s does not apply to this archive", cmd)
 	}
-	return fa, nil
+	return typed, nil
 }
 
 func (a *app) warnFunc() tib.WarnFunc {
@@ -366,10 +367,10 @@ func (a *app) cmdInfo(args []string) error {
 		return err
 	}
 
-	if mapOff.set || mapEnd.set {
-		if !mapOff.set || !mapEnd.set {
-			return errors.New("pass both -map-offset and -map-end")
-		}
+	if mapOff.set != mapEnd.set {
+		return errors.New("pass both -map-offset and -map-end")
+	}
+	if mapOff.set {
 		pwFunc, err := a.resolvePassword(fs, &pf)
 		if err != nil {
 			return err
@@ -516,7 +517,7 @@ func (a *app) cmdList(args []string) error {
 		return err
 	}
 
-	fa, err := a.openFileArchive(fs, pos[0], "list")
+	fa, err := openArchiveAs[tib.FileArchive](a, fs, pos[0], "list")
 	if err != nil {
 		return err
 	}
@@ -594,7 +595,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	fa, err := a.openFileArchive(fs, pos[0], "extract")
+	fa, err := openArchiveAs[tib.FileArchive](a, fs, pos[0], "extract")
 	if err != nil {
 		return err
 	}
@@ -709,15 +710,11 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			return err
 		}
 	} else {
-		arch, err := a.openArchive(fs, pos[0])
+		da, err := openArchiveAs[tib.DiskArchive](a, fs, pos[0], "rebuild")
 		if err != nil {
 			return err
 		}
-		defer arch.Close()
-		da, ok := arch.(tib.DiskArchive)
-		if !ok {
-			return errors.New("rebuild does not apply to this archive")
-		}
+		defer da.Close()
 		pwFunc, err := a.resolvePassword(fs, &pf)
 		if err != nil {
 			return err
@@ -759,16 +756,11 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, err := a.openArchive(fs, pos[0])
+	da, err := openArchiveAs[tib.DiskArchive](a, fs, pos[0], "serve")
 	if err != nil {
 		return err
 	}
-	defer arch.Close()
-
-	da, ok := arch.(tib.DiskArchive)
-	if !ok {
-		return errors.New("serve does not apply to this archive")
-	}
+	defer da.Close()
 	pwFunc, err := a.resolvePassword(fs, &pf)
 	if err != nil {
 		return err
