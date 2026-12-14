@@ -32,8 +32,9 @@ go install github.com/atdt/untib/cmd/untib@latest
 Start with `untib info backup.tib` to check whether an archive is a disk
 image or a file-level backup and to find slice and partition numbers (a
 *slice* is one point-in-time backup in a full/incremental chain). Pass
-any `.tib` file in the backup directory. `untib` discovers the remaining
-volumes of a split archive or chain automatically.
+the `.tib` file for the backup you want (or volume 1 of a split backup);
+`untib` discovers the remaining volumes of a split archive or earlier
+slices in the chain automatically.
 
 For disk images, use `rebuild` with `7z` if you have disk space for the
 used data; use `serve` if you are on Linux (or a Linux VM / WSL2) and

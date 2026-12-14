@@ -328,7 +328,15 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	slices, err := discoverWindows(p1, true)
+	// Passing volume 1 of slice 1 discovers slice 1 ([p1, p2]); passing p3 discovers both slices.
+	s1, err := discoverWindows(p1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s1) != 1 || len(s1[0]) != 2 {
+		t.Fatalf("discoverWindows(p1) = %+v, want 1 slice of 2 volumes", s1)
+	}
+	slices, err := discoverWindows(p3, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +420,7 @@ func TestDiscoverRejectsOversizedTrailerSize(t *testing.T) {
 			if err := os.WriteFile(p2, v2, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err := discover4468(p1)
+			_, _, err := discover4468(p1, true)
 			if err == nil || !strings.Contains(err.Error(), "truncated") {
 				t.Fatalf("discover4468 err = %v, want truncated error", err)
 			}

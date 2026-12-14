@@ -867,3 +867,121 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"+partialSuffix))
 	})
 }
+
+func TestTruncatedIncrementalRejectedAndBaseRecoverable(t *testing.T) {
+	cases := []struct {
+		name   string
+		base   string
+		inc    string
+		isDisk bool
+	}{
+		{"win-file-inc", "files.tib", "files-incremental.tib", false},
+		{"4468-file-inc", "files-4468.tib", "files-4468-incremental.tib", false},
+		{"win-gpt-diff", "windows-gpt-disk.tib", "windows-gpt-disk-differential.tib", true},
+		{"4468-disk-inc", "whole-disk.tib", "whole-disk-incremental.tib", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			basePath := copyFixtureTo(t, dir, tc.base)
+			incPath := copyFixtureTo(t, dir, tc.inc)
+
+			info, err := os.Stat(incPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Truncate the incremental by 1 byte so its volume trailer fails validation.
+			if err := os.Truncate(incPath, info.Size()-1); err != nil {
+				t.Fatal(err)
+			}
+
+			// Opening the truncated incremental must fail instead of falling back to the base.
+			if _, err := Open(incPath); err == nil || !strings.Contains(err.Error(), "trailer") {
+				t.Fatalf("Open(%s) err = %v, want missing volume trailer error", tc.inc, err)
+			}
+
+			// Opening the intact base volume directly still works without moving the truncated file.
+			arch, err := Open(basePath)
+			if err != nil {
+				t.Fatalf("Open(%s): %v", tc.base, err)
+			}
+			defer arch.Close()
+
+			rep, err := arch.Info(InfoOptions{})
+			if err != nil {
+				t.Fatalf("Info(%s): %v", tc.base, err)
+			}
+			if len(rep.Slices) != 1 {
+				t.Fatalf("Info(%s) slices = %d, want 1", tc.base, len(rep.Slices))
+			}
+			if _, err := arch.Verify(context.Background(), VerifyOptions{}); err != nil {
+				t.Fatalf("Verify(%s): %v", tc.base, err)
+			}
+		})
+	}
+}
+
+func TestDiscoverWindowsSiblingDifferentials(t *testing.T) {
+	dir := t.TempDir()
+	ak := [4]byte{1, 2, 3, 4}
+	vkBase := [4]byte{0x11, 0, 0, 0}
+	vkDiff1 := [4]byte{0x22, 0, 0, 0}
+	vkDiff2 := [4]byte{0x33, 0, 0, 0}
+
+	dBase := []byte("base-payload")
+	d1 := []byte("diff-one-payload")
+	d2 := []byte("diff-two-payload")
+
+	hBase := buildWinHeader(ak, vkBase, 1)
+	h1 := buildWinHeader(ak, vkDiff1, 2)
+	h2 := buildWinHeader(ak, vkDiff2, 2)
+
+	fBase := buildWinTrailer(hBase, []trailerEntry{{vkBase, uint64(len(dBase))}})
+	f1 := buildWinTrailer(h1, []trailerEntry{{vkBase, uint64(len(dBase))}, {vkDiff1, uint64(len(d1))}})
+	f2 := buildWinTrailer(h2, []trailerEntry{{vkBase, uint64(len(dBase))}, {vkDiff2, uint64(len(d2))}})
+
+	pBase := filepath.Join(dir, "base.tib")
+	p1 := filepath.Join(dir, "diff1.tib")
+	p2 := filepath.Join(dir, "diff2.tib")
+	for _, item := range []struct {
+		path string
+		data []byte
+	}{
+		{pBase, append(append(bytes.Clone(hBase), dBase...), fBase...)},
+		{p1, append(append(bytes.Clone(h1), d1...), f1...)},
+		{p2, append(append(bytes.Clone(h2), d2...), f2...)},
+	} {
+		if err := os.WriteFile(item.path, item.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		target   string
+		wantVols []string
+	}{
+		{pBase, []string{pBase}},
+		{p1, []string{pBase, p1}},
+		{p2, []string{pBase, p2}},
+	} {
+		groups, err := discoverWindows(tc.target, true)
+		if err != nil {
+			t.Fatalf("discoverWindows(%s): %v", filepath.Base(tc.target), err)
+		}
+		var got []string
+		for _, g := range groups {
+			for _, v := range g {
+				got = append(got, v.path)
+			}
+		}
+		if len(got) != len(tc.wantVols) {
+			t.Fatalf("discoverWindows(%s) = %v, want %v", filepath.Base(tc.target), got, tc.wantVols)
+		}
+		for i := range got {
+			if got[i] != tc.wantVols[i] {
+				t.Fatalf("discoverWindows(%s)[%d] = %s, want %s", filepath.Base(tc.target), i, got[i], tc.wantVols[i])
+			}
+		}
+	}
+}

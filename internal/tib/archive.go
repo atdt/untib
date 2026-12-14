@@ -123,7 +123,7 @@ func Open(path string) (Archive, error) {
 				return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
 			}
 		case magic4468:
-			groups, found, err := discover4468(path)
+			groups, found, err := discover4468(path, true)
 			if err != nil {
 				return nil, err
 			}

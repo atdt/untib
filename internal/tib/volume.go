@@ -268,9 +268,6 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		trailer  []trailerEntry
 	}
 	found := make(map[[4]byte]discovered)
-	var lastSeq uint32
-	var table []trailerEntry
-
 	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
 		vh, err := readVolumeHeader(vf)
 		if err != nil || vh.variant != variantWindows || vh.archiveKey != h.archiveKey {
@@ -284,22 +281,41 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 			return err
 		}
 		found[vh.volumeKey] = discovered{full, vh, fileSize, trailer}
-		if trailer != nil && vh.sequence > lastSeq {
-			lastSeq = vh.sequence
-			table = trailer
-		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
+	var table []trailerEntry
+	if target, ok := found[h.volumeKey]; ok && target.trailer != nil {
+		table = target.trailer
+	} else {
+		// Passed volume has no volume trailer (e.g. an earlier volume of a split slice);
+		// pick the lowest-sequence valid volume trailer that covers it.
+		var bestSeq uint32
+		for _, d := range found {
+			if d.trailer == nil {
+				continue
+			}
+			if !slices.ContainsFunc(d.trailer, func(e trailerEntry) bool { return e.volumeKey == h.volumeKey }) {
+				continue
+			}
+			if table == nil || d.header.sequence < bestSeq {
+				bestSeq = d.header.sequence
+				table = d.trailer
+			}
+		}
+	}
 	if table == nil {
 		if !requireTrailer {
 			return nil, nil
 		}
-		seqs := make([]uint32, 0, len(found))
+		var seqs []uint32
 		for _, d := range found {
-			seqs = append(seqs, d.header.sequence)
+			if d.trailer == nil {
+				seqs = append(seqs, d.header.sequence)
+			}
 		}
 		return nil, missingTrailerError(path, seqs)
 	}
@@ -346,15 +362,18 @@ func numberedPrefix(path string) (string, bool) {
 	return m[1], true
 }
 
-func discover4468(path string) ([][]volume, []volume4468, error) {
+func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	key, _, err := read4468Header(f)
+	key, targetSeq, err := read4468Header(f)
 	f.Close()
 	if err != nil {
 		return nil, nil, err
+	}
+	if targetSeq < 1 {
+		return nil, nil, fmt.Errorf("%s: invalid volume sequence %d", path, targetSeq)
 	}
 
 	prefix, hasPrefix := numberedPrefix(path)
@@ -365,8 +384,7 @@ func discover4468(path string) ([][]volume, []volume4468, error) {
 		trailer  []uint64
 	}
 	found := make(map[uint32]discovered)
-	var lastSeq uint32
-	var table []uint64
+	var hasAnyTrailer bool
 	var keyMismatch error
 
 	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
@@ -394,16 +412,37 @@ func discover4468(path string) ([][]volume, []volume4468, error) {
 			return err
 		}
 		found[vseq] = discovered{full, fileSize, trailer}
-		if trailer != nil && vseq > lastSeq {
-			lastSeq = vseq
-			table = trailer
+		if trailer != nil {
+			hasAnyTrailer = true
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
+
+	var table []uint64
+	if target, ok := found[targetSeq]; ok && target.trailer != nil {
+		table = target.trailer
+	} else {
+		var bestSeq uint32
+		for seq, d := range found {
+			if d.trailer == nil || seq < targetSeq {
+				continue
+			}
+			if table == nil || seq < bestSeq {
+				bestSeq = seq
+				table = d.trailer
+			}
+		}
+	}
 	if table == nil {
+		if hasAnyTrailer {
+			if !requireTrailer {
+				return nil, nil, nil
+			}
+			return nil, nil, missingTrailerError(path, []uint32{targetSeq})
+		}
 		if keyMismatch != nil {
 			return nil, nil, keyMismatch
 		}

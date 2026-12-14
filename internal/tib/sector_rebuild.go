@@ -649,7 +649,7 @@ func openTrailerSegments(path string) (*segments, []sliceBounds, bool, error) {
 	var groups [][]volume
 	switch magic {
 	case magic4468:
-		groups, _, err = discover4468(path)
+		groups, _, err = discover4468(path, false)
 	case magicA2B9:
 		groups, err = discoverWindows(path, false)
 	default:
