@@ -120,8 +120,12 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 		bs := int64(l.m.BlockSize)
 		if l.m.Indexed {
 			for _, run := range d.indexed[i] {
-				runLo := l.offset + int64(run.start)*bs - l.m.ByteOffset
-				if runLo >= reqHi || runLo+int64(len(run.data)) <= reqLo {
+				blkPos, ok := checkedMulInt64(run.start, uint64(bs))
+				if !ok {
+					continue
+				}
+				runPos := blkPos - l.m.ByteOffset
+				if runPos >= layHi || runPos <= layLo-int64(len(run.data)) {
 					continue
 				}
 				if err := writeBlockRun(target, l.m, run.start, run.data); err != nil {
@@ -131,12 +135,12 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 			continue
 		}
 
-		loBlock := uint64((layLo + l.m.ByteOffset) / bs)
-		hiBlock := uint64((layHi+l.m.ByteOffset-1)/bs) + 1
+		loBlock := (uint64(layLo) + uint64(l.m.ByteOffset)) / uint64(bs)
+		hiBlock := (uint64(layHi)-1+uint64(l.m.ByteOffset))/uint64(bs) + 1
 		per := uint64(l.m.PerChunk)
 		chunks := l.m.Chunks
 		first, _ := slices.BinarySearchFunc(chunks, loBlock, func(c Chunk, want uint64) int {
-			if c.Block+per <= want {
+			if c.Block <= want && want-c.Block >= per {
 				return -1
 			}
 			return 1

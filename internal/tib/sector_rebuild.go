@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"sync"
@@ -94,6 +95,9 @@ func sliceDirsFromTags(r io.ReaderAt, tags map[uint16][]byte) ([]sectorSlice, er
 	}
 	if length > uint64(defaultMaxRecordSize) {
 		return nil, fmt.Errorf("slice directory at 0x%x exceeds %d-byte limit", off, defaultMaxRecordSize)
+	}
+	if _, ok := checkedAddInt64(off, length); !ok {
+		return nil, fmt.Errorf("slice directory range 0x%x+0x%x overflows", off, length)
 	}
 	buf := make([]byte, length)
 	if err := readFullAt(r, buf, int64(off)); err != nil {
@@ -240,13 +244,19 @@ type placedPartition struct {
 }
 
 func computePartitionLayout(parts []SliceMap, sectorSize, diskSize int64) ([]placedPartition, error) {
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	if sectorSize <= 0 {
+		return nil, fmt.Errorf("invalid disk sector size %d", sectorSize)
+	}
 	layout := make([]placedPartition, 0, len(parts))
 	for _, p := range parts {
-		if !p.HasFirstSector || p.FirstSector == 0 || !p.HasSize || p.Size == 0 {
+		if !p.HasFirstSector || p.FirstSector == 0 || !p.HasSize || p.Size <= 0 {
 			return nil, fmt.Errorf("partition %d has no start or size; use -partition to rebuild it separately", p.Partition)
 		}
-		start := int64(p.FirstSector) * sectorSize
-		if start+p.Size > diskSize {
+		start, ok := checkedMulInt64(p.FirstSector, uint64(sectorSize))
+		if !ok || start > diskSize || p.Size > diskSize-start {
 			return nil, fmt.Errorf("partition %d extends beyond the disk", p.Partition)
 		}
 		layout = append(layout, placedPartition{offset: start, number: p.Partition, part: p})
@@ -268,8 +278,12 @@ func checkChunks(m *ChunkMap, size int64, partition int) error {
 	if len(m.Chunks) == 0 {
 		return nil
 	}
+	if m.BlockSize <= 0 {
+		return errors.New("invalid chunk map block size")
+	}
 	last := m.Chunks[len(m.Chunks)-1].Block
-	if int64(last)*int64(m.BlockSize)-m.ByteOffset >= size {
+	pos, ok := checkedMulInt64(last, uint64(m.BlockSize))
+	if !ok || pos-m.ByteOffset >= size {
 		if partition != 0 {
 			return fmt.Errorf("partition %d: chunk at block %d lies beyond the image size %d", partition, last, size)
 		}
@@ -283,7 +297,8 @@ func chunksAreDisjoint(m *ChunkMap) bool {
 		return false
 	}
 	for i := 1; i < len(m.Chunks); i++ {
-		if m.Chunks[i].Block < m.Chunks[i-1].Block+uint64(m.PerChunk) {
+		prev, cur := m.Chunks[i-1].Block, m.Chunks[i].Block
+		if cur < prev || cur-prev < uint64(m.PerChunk) {
 			return false
 		}
 	}
@@ -342,8 +357,15 @@ func writeBlockRun(dst chunkWriteTarget, m *ChunkMap, startBlock uint64, runData
 		runStart, runEnd = 0, 0
 		return err
 	}
+	basePos, ok := checkedMulInt64(startBlock, uint64(bs))
+	if !ok {
+		return nil
+	}
 	for off := 0; off < len(runData); off += int(bs) {
-		pos := int64(startBlock)*bs + int64(off) - m.ByteOffset
+		if int64(off) > math.MaxInt64-basePos {
+			break
+		}
+		pos := basePos + int64(off) - m.ByteOffset
 		lo, hi := off, off+int(bs)
 		if pos < 0 {
 			skip := -pos
@@ -356,7 +378,7 @@ func writeBlockRun(dst chunkWriteTarget, m *ChunkMap, startBlock uint64, runData
 		if pos >= dst.size {
 			break
 		}
-		if pos+int64(hi-lo) > dst.size {
+		if int64(hi-lo) > dst.size-pos {
 			hi = lo + int(dst.size-pos)
 		}
 		if isAllZero(runData[lo:hi]) {

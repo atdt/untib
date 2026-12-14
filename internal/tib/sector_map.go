@@ -9,6 +9,7 @@ import (
 	"hash/adler32"
 	"io"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 	"time"
@@ -72,14 +73,37 @@ type ChunkMap struct {
 	ByteOffset   int64
 }
 
+func checkedAddInt64(a, b uint64) (int64, bool) {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 || sum > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(sum), true
+}
+
+func checkedMulInt64(a, b uint64) (int64, bool) {
+	hi, lo := bits.Mul64(a, b)
+	if hi != 0 || lo > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(lo), true
+}
+
 // MinImageSize returns the minimum image size implied by the last stored chunk,
-// and false if the map contains no chunks.
+// and false if the map contains no chunks or the implied size overflows int64.
 func (m *ChunkMap) MinImageSize() (int64, bool) {
-	if len(m.Chunks) == 0 {
+	if len(m.Chunks) == 0 || m.PerChunk <= 0 || m.BlockSize <= 0 || m.ByteOffset < 0 {
 		return 0, false
 	}
 	last := m.Chunks[len(m.Chunks)-1].Block
-	span := (int64(last) + int64(m.PerChunk)) * int64(m.BlockSize)
+	blocks, carry := bits.Add64(last, uint64(m.PerChunk), 0)
+	if carry != 0 {
+		return 0, false
+	}
+	span, ok := checkedMulInt64(blocks, uint64(m.BlockSize))
+	if !ok {
+		return 0, false
+	}
 	return max(0, span-m.ByteOffset), true
 }
 
@@ -231,20 +255,28 @@ func usedSize(tags map[uint16][]byte, sectorSize uint64, hasSectorSize bool) (in
 	if spc == 0 {
 		return 0, false
 	}
-	return int64((total - free) * sectorSize * spc), true
+	clusterBytes, ok := checkedMulInt64(sectorSize, spc)
+	if !ok {
+		return 0, false
+	}
+	return checkedMulInt64(total-free, uint64(clusterBytes))
 }
 
-func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool) {
+func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool, error) {
 	if _, ok := tags[tagExtra1]; ok {
-		return SliceMap{}, false
+		return SliceMap{}, false, nil
 	}
 	if _, ok := tags[tagExtra2]; ok {
-		return SliceMap{}, false
+		return SliceMap{}, false, nil
 	}
 	offset, okOff := tagUint(tags, tagOffset)
 	length, okLen := tagUint(tags, tagLength)
 	if !okOff || !okLen || length == 0 {
-		return SliceMap{}, false
+		return SliceMap{}, false, nil
+	}
+	mapEnd, ok := checkedAddInt64(offset, length)
+	if !ok {
+		return SliceMap{}, false, fmt.Errorf("map range 0x%x+0x%x overflows", offset, length)
 	}
 
 	sectorSize, hasSectorSize := tagUint(tags, tagSectorSize)
@@ -252,7 +284,10 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool) {
 	var size int64
 	hasSize := hasSectorSize && hasSectors
 	if hasSize {
-		size = int64(sectorSize * sectors)
+		size, ok = checkedMulInt64(sectorSize, sectors)
+		if !ok {
+			return SliceMap{}, false, fmt.Errorf("image size (%d * %d) overflows", sectorSize, sectors)
+		}
 	}
 
 	kind := "partition"
@@ -276,14 +311,16 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool) {
 	firstSector, hasFirst := tagUint(tags, tagFirstSector)
 	var diskSectorSize int64
 	if kind == "disk" && hasSectorSize {
+		if sectorSize > math.MaxInt64 {
+			return SliceMap{}, false, fmt.Errorf("sector size %d overflows", sectorSize)
+		}
 		diskSectorSize = int64(sectorSize)
 	}
 
-	start := int64(offset)
 	return SliceMap{
 		Kind:           kind,
-		MapOffset:      start,
-		MapEnd:         start + int64(length),
+		MapOffset:      int64(offset),
+		MapEnd:         mapEnd,
 		Size:           size,
 		HasSize:        hasSize,
 		Label:          decodeLabel(tags, fsType, drive),
@@ -294,7 +331,7 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool) {
 		FirstSector:    firstSector,
 		HasFirstSector: hasFirst,
 		DiskSectorSize: diskSectorSize,
-	}, true
+	}, true, nil
 }
 
 func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
@@ -324,7 +361,9 @@ func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
 			}
 			out = append(out, sectorSlice{timestamp: t})
 			partNum = 0
-		} else if sm, ok := parseSliceMap(tags); ok {
+		} else if sm, ok, err := parseSliceMap(tags); err != nil {
+			return nil, fmt.Errorf("malformed slice directory: %w", err)
+		} else if ok {
 			if len(out) == 0 {
 				out = append(out, sectorSlice{})
 			}
@@ -446,10 +485,10 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 	if perChunk > uint64(defaultMaxRecordSize)/stride {
 		return nil, fmt.Errorf("chunk map at 0x%x has invalid geometry", start)
 	}
-	if tags[tagSectorOffset] > uint64(math.MaxInt64)/sectorSize {
+	byteOffset, ok := checkedMulInt64(tags[tagSectorOffset], sectorSize)
+	if !ok {
 		return nil, fmt.Errorf("chunk map at 0x%x has invalid sector offset", start)
 	}
-	byteOffset := int64(tags[tagSectorOffset] * sectorSize)
 	if nEntries > uint64(defaultMaxRecordSize)/uint64(width) {
 		return nil, fmt.Errorf("entry table at 0x%x exceeds %d-byte limit", start, defaultMaxRecordSize)
 	}
@@ -504,21 +543,27 @@ func decodeEntries(table []byte, n, width, perChunk int, indexed bool) ([]Chunk,
 
 	chunks := make([]Chunk, 0, n)
 	var end int64
-	var nextKey uint64
+	var prevKey uint64
 	for i := range n {
 		v := planeUint(0, 8, i)
 		size := int(planeUint(8, 12, i))
-		delta := int64(v >> 1)
 		var off int64
+		var ok bool
 		if v&1 != 0 {
-			off = end - delta
+			off = end - int64(v>>1)
+			if off < 0 {
+				return nil, fmt.Errorf("entry %d: negative offset %d", i, off)
+			}
 		} else {
-			off = end + delta
+			off, ok = checkedAddInt64(uint64(end), v>>1)
+			if !ok {
+				return nil, fmt.Errorf("entry %d: offset overflow", i)
+			}
 		}
-		if off < 0 {
-			return nil, fmt.Errorf("entry %d: negative offset %d", i, off)
+		end, ok = checkedAddInt64(uint64(off), uint64(size))
+		if !ok {
+			return nil, fmt.Errorf("entry %d: offset overflow", i)
 		}
-		end = off + int64(size)
 
 		var first uint64
 		if indexed || width == 20 {
@@ -528,13 +573,23 @@ func decodeEntries(table []byte, n, width, perChunk int, indexed bool) ([]Chunk,
 			storedKey := planeUint(12, width, i)
 			if indexed {
 				first = storedKey
-				if first < nextKey {
+				if i > 0 && first <= prevKey {
 					return nil, fmt.Errorf("entry %d: non-increasing key %d", i, first)
 				}
 			} else {
-				first = nextKey + storedKey
+				var carry uint64
+				if i > 0 {
+					first, carry = bits.Add64(prevKey, 1, 0)
+					if carry != 0 {
+						return nil, fmt.Errorf("entry %d: block key overflow", i)
+					}
+				}
+				first, carry = bits.Add64(first, storedKey, 0)
+				if carry != 0 {
+					return nil, fmt.Errorf("entry %d: block key overflow", i)
+				}
 			}
-			nextKey = first + 1
+			prevKey = first
 		} else if size == 0 {
 			continue
 		} else {

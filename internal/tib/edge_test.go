@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/adler32"
 	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -913,5 +914,139 @@ func TestRawMapWorksWithDamagedSliceDirectory(t *testing.T) {
 	}
 	if !bytes.Equal(img[:sectorSize], blk0) {
 		t.Fatalf("rebuilt block 0 mismatch")
+	}
+}
+
+func TestDiskGeometryOverflow(t *testing.T) {
+	// 1. parseSliceDirectory rejects map offset+length overflow, image size
+	// (sectorSize*sectors) overflow, and disk sectorSize > MaxInt64.
+	mkDir := func(tags ...[]byte) []byte {
+		var body []byte
+		for _, tag := range tags {
+			body = append(body, tag...)
+		}
+		return buildSliceDirRecord(body)
+	}
+	if _, err := parseSliceDirectory(mkDir(
+		encodeUintTag(tagOffset, math.MaxInt64),
+		encodeUintTag(tagLength, 16),
+	)); err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Fatalf("map range overflow: got %v", err)
+	}
+	if _, err := parseSliceDirectory(mkDir(
+		encodeUintTag(tagOffset, 0x100),
+		encodeUintTag(tagLength, 0x40),
+		encodeUintTag(tagSectorSize, 512),
+		encodeUintTag(tagSectors, 1<<55), // 512 * (1<<55) wraps uint64 to 0
+	)); err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Fatalf("sectorSize*sectors uint64 wrap: got %v", err)
+	}
+	if _, err := parseSliceDirectory(mkDir(
+		encodeUintTag(tagOffset, 0x100),
+		encodeUintTag(tagLength, 0x40),
+		encodeUintTag(tagSectorSize, 512),
+		encodeUintTag(tagSectors, 1<<54), // 512 * (1<<54) == 1<<63 > MaxInt64
+	)); err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Fatalf("sectorSize*sectors int64 overflow: got %v", err)
+	}
+	if _, err := parseSliceDirectory(mkDir(
+		encodeUintTag(tagOffset, 0x100),
+		encodeUintTag(tagLength, 0x40),
+		encodeTag(tagDisk, nil),
+		encodeUintTag(tagSectorSize, uint64(math.MaxInt64)+1),
+	)); err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Fatalf("disk sectorSize overflow: got %v", err)
+	}
+
+	// 2. usedSize returns false on cluster-byte or total-byte overflow.
+	u16Bytes := func(v uint64) []byte {
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], v)
+		return b[:]
+	}
+	if _, ok := usedSize(map[uint16][]byte{
+		tagClusters:       u16Bytes(10),
+		tagFreeClusters:   u16Bytes(0),
+		tagClusterSectors: u16Bytes(1 << 55),
+	}, 512, true); ok {
+		t.Fatal("usedSize should return false when sectorSize*spc overflows")
+	}
+	if _, ok := usedSize(map[uint16][]byte{
+		tagClusters:       u16Bytes(1 << 54),
+		tagFreeClusters:   u16Bytes(0),
+		tagClusterSectors: u16Bytes(1),
+	}, 512, true); ok {
+		t.Fatal("usedSize should return false when (total-free)*clusterBytes overflows")
+	}
+
+	// 3. ChunkMap.MinImageSize returns false on block or byte overflow.
+	cmAddOv := &ChunkMap{BlockSize: 512, PerChunk: 4, Chunks: []Chunk{{Block: math.MaxUint64 - 1}}}
+	if _, ok := cmAddOv.MinImageSize(); ok {
+		t.Fatal("MinImageSize should return false when last+PerChunk overflows uint64")
+	}
+	cmMulOv := &ChunkMap{BlockSize: 512, PerChunk: 1, Chunks: []Chunk{{Block: 1 << 54}}}
+	if _, ok := cmMulOv.MinImageSize(); ok {
+		t.Fatal("MinImageSize should return false when span overflows int64")
+	}
+
+	// 4. computePartitionLayout rejects FirstSector*sectorSize and start+Size overflow.
+	if _, err := computePartitionLayout([]SliceMap{
+		{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 1 << 55, HasSize: true, Size: 512},
+	}, 512, 1<<20); err == nil || !strings.Contains(err.Error(), "beyond the disk") {
+		t.Fatalf("FirstSector*sectorSize wrap: got %v", err)
+	}
+	if _, err := computePartitionLayout([]SliceMap{
+		{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: (math.MaxInt64 / 512), HasSize: true, Size: 1024},
+	}, 512, math.MaxInt64); err == nil || !strings.Contains(err.Error(), "beyond the disk") {
+		t.Fatalf("start+Size int64 overflow: got %v", err)
+	}
+
+	// 5. checkChunks rejects last*BlockSize overflow (wraps to 0 without checked mul).
+	cmWrap := &ChunkMap{BlockSize: 512, PerChunk: 1, Chunks: []Chunk{{Block: 1 << 55}}}
+	if err := checkChunks(cmWrap, 4096, 1); err == nil || !strings.Contains(err.Error(), "lies beyond") {
+		t.Fatalf("checkChunks wrap: got %v", err)
+	}
+
+	// 6. decodeEntries rejects end=off+size overflow and uint64 key wrap.
+	tblOffOv := encodeTransposedTable([]synthMapEntry{
+		{offset: math.MaxInt64 - 4, size: 10, key: 0},
+	}, 12, false)
+	if _, err := decodeEntries(tblOffOv, 1, 12, 4, false); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("decodeEntries end overflow: got %v", err)
+	}
+	tblIdxWrap := encodeTransposedTable([]synthMapEntry{
+		{offset: 0, size: 10, key: math.MaxUint64},
+		{offset: 10, size: 10, key: 0},
+	}, 20, true)
+	if _, err := decodeEntries(tblIdxWrap, 2, 20, 4, true); err == nil || !strings.Contains(err.Error(), "non-increasing") {
+		t.Fatalf("decodeEntries MaxUint64 key wrap: got %v", err)
+	}
+
+	// 7. backupGPT rejects a primary header whose (Backup+1)*sectorSize wraps to diskSize.
+	const sectorSize = 512
+	const totalSectors = 100
+	const diskSize = totalSectors * sectorSize
+	img := make([]byte, diskSize)
+	h := gptHeader{
+		Signature: [8]byte{'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'},
+		Revision:  0x00010000,
+		Length:    92,
+		Current:   1,
+		Backup:    (1 << 55) + totalSectors - 1, // (Backup+1)*512 wraps mod 2^64 to diskSize
+		First:     34,
+		Last:      66,
+		Table:     2,
+		Count:     128,
+		Stride:    128,
+	}
+	_, _ = binary.Encode(img[sectorSize:sectorSize+92], binary.LittleEndian, h)
+	binary.LittleEndian.PutUint32(img[sectorSize+16:sectorSize+20], crc32.ChecksumIEEE(img[sectorSize:sectorSize+92]))
+	var warns []string
+	_, patch, err := backupGPT(bytes.NewReader(img), sectorSize, diskSize, func(m string) { warns = append(warns, m) })
+	if err != nil {
+		t.Fatalf("backupGPT wrap err: %v", err)
+	}
+	if len(patch) != 0 || len(warns) != 1 {
+		t.Fatalf("backupGPT wrap: patch=%d warns=%v, want empty patch and 1 warning", len(patch), warns)
 	}
 }
