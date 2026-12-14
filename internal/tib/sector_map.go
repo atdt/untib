@@ -435,18 +435,15 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 		}
 	}
 	if sectorSize == 0 || clusterSectors == 0 || perChunk == 0 ||
-		clusterSectors > uint64(math.MaxInt64)/sectorSize {
+		clusterSectors > uint64(defaultMaxRecordSize)/sectorSize {
 		return nil, fmt.Errorf("chunk map at 0x%x has invalid geometry", start)
 	}
 	blockSize := sectorSize * clusterSectors
 	stride := blockSize
 	if indexed {
-		if blockSize > uint64(math.MaxInt64)-4 {
-			return nil, fmt.Errorf("chunk map at 0x%x has invalid geometry", start)
-		}
-		stride = blockSize + 4
+		stride += 4
 	}
-	if blockSize > uint64(math.MaxInt)-4 || perChunk > uint64(defaultMaxRecordSize)/stride {
+	if perChunk > uint64(defaultMaxRecordSize)/stride {
 		return nil, fmt.Errorf("chunk map at 0x%x has invalid geometry", start)
 	}
 	if tags[tagSectorOffset] > uint64(math.MaxInt64)/sectorSize {
