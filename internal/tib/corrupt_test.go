@@ -3,6 +3,7 @@ package tib
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -1076,4 +1077,163 @@ func TestDiscoverWindowsSiblingDifferentials(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestWinVerifyExtractAgreement(t *testing.T) {
+	buildArchive := func(t *testing.T, name string, entry winEntry, fileAttr uint32, extraRecords [][]byte) string {
+		t.Helper()
+		var stream []byte
+		metaOff := int64(len(stream))
+		stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+		attr := make([]byte, 4)
+		binary.LittleEndian.PutUint32(attr, fileAttr)
+		stream = append(stream, packWinRecord(t, attrFileAttributes, attr)...)
+		for _, rec := range extraRecords {
+			stream = append(stream, rec...)
+		}
+		stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+
+		entry.metaOffset = metaOff
+		entry.state = 1
+		metaStart := uint64(len(stream))
+		stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52(nil))...)
+		stream = append(stream, packWinRecord(t, recListing, buildWinListingV4([]winEntry{entry}))...)
+		stream = append(stream, packWinRecord(t, recEnd, nil)...)
+		stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+		stream = append(stream, trailerFile[:]...)
+
+		p := filepath.Join(t.TempDir(), name+".tib")
+		if err := os.WriteFile(p, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("non-empty-file-no-data", func(t *testing.T) {
+		p := buildArchive(t, "nodata", winEntry{
+			path: "C:/missing.txt", name: "missing.txt", size: 7, flags: 0,
+		}, 0x20, nil)
+		arch, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch.Close()
+
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "no file data found") {
+			t.Fatalf("Verify err = %v, want no file data found", err)
+		}
+		dest := t.TempDir()
+		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil || !strings.Contains(err.Error(), "no file data found") {
+			t.Fatalf("Extract err = %v, want no file data found", err)
+		}
+		assertNotExist(t, filepath.Join(dest, "C", "missing.txt"))
+	})
+
+	t.Run("non-empty-file-only-named-stream", func(t *testing.T) {
+		var stream []byte
+		adsData := []byte("alt")
+		blobOff := uint64(len(stream))
+		stream = append(stream, packWinRecord(t, recBlob, adsData)...)
+		stream = append(stream, packWinRecord(t, recBlobSuffix, nil)...)
+
+		metaOff := int64(len(stream))
+		stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+		attr := make([]byte, 4)
+		binary.LittleEndian.PutUint32(attr, 0x20)
+		stream = append(stream, packWinRecord(t, attrFileAttributes, attr)...)
+		bm := buildWinBlockMap(string(encodeUTF16LEBytes(":ads:$DATA")), uint64(len(adsData)), []struct {
+			streamOff uint64
+			recOff    uint64
+			digest    [16]byte
+		}{{streamOff: 0, recOff: blobOff, digest: md5.Sum(adsData)}})
+		stream = append(stream, packWinRecord(t, recBlockMap, bm)...)
+		stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+
+		metaStart := uint64(len(stream))
+		stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52(nil))...)
+		stream = append(stream, packWinRecord(t, recListing, buildWinListingV4([]winEntry{{
+			path: "C:/onlyads.txt", name: "onlyads.txt", size: 7, metaOffset: metaOff, flags: 0, state: 1,
+		}}))...)
+		stream = append(stream, packWinRecord(t, recEnd, nil)...)
+		stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+		stream = append(stream, trailerFile[:]...)
+
+		p := filepath.Join(t.TempDir(), "onlyads.tib")
+		if err := os.WriteFile(p, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arch, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch.Close()
+
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "no file data found") {
+			t.Fatalf("Verify err = %v, want no file data found", err)
+		}
+		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no file data found") {
+			t.Fatalf("Extract err = %v, want no file data found", err)
+		}
+	})
+
+	t.Run("listing-file-attr-dir", func(t *testing.T) {
+		p := buildArchive(t, "file-as-dir", winEntry{
+			path: "C:/mismatch", name: "mismatch", size: 0, flags: 0,
+		}, fileAttrDirectory, nil)
+		arch, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch.Close()
+
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
+			t.Fatalf("Verify err = %v, want mismatch error", err)
+		}
+		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
+			t.Fatalf("Extract err = %v, want mismatch error", err)
+		}
+	})
+
+	t.Run("listing-dir-attr-file", func(t *testing.T) {
+		p := buildArchive(t, "dir-as-file", winEntry{
+			path: "C:/mismatch", name: "mismatch", size: 0, flags: listingDirectoryFlag,
+		}, 0x20, nil)
+		arch, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch.Close()
+
+		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
+			t.Fatalf("Verify err = %v, want mismatch error", err)
+		}
+		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
+			t.Fatalf("Extract err = %v, want mismatch error", err)
+		}
+	})
+
+	t.Run("empty-file-no-data-valid", func(t *testing.T) {
+		p := buildArchive(t, "empty", winEntry{
+			path: "C:/empty.txt", name: "empty.txt", size: 0, flags: 0,
+		}, 0x20, nil)
+		arch, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch.Close()
+
+		rep, err := arch.Verify(context.Background(), VerifyOptions{})
+		if err != nil || rep.Files != 1 || rep.Dirs != 0 {
+			t.Fatalf("Verify = %+v, err = %v, want 1 file", rep, err)
+		}
+		dest := t.TempDir()
+		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+		if err != nil || sum.Extracted != 1 {
+			t.Fatalf("Extract = %+v, err = %v, want 1 extracted", sum, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dest, "C", "empty.txt"))
+		if err != nil || len(got) != 0 {
+			t.Fatalf("extracted empty file: len=%d err=%v", len(got), err)
+		}
+	})
 }
