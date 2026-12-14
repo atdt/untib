@@ -239,7 +239,6 @@ func selectRebuildMaps(maps []SliceMap, partition int) (SliceMap, []SliceMap, er
 
 type placedPartition struct {
 	offset int64
-	number int
 	part   SliceMap
 }
 
@@ -259,10 +258,10 @@ func computePartitionLayout(parts []SliceMap, sectorSize, diskSize int64) ([]pla
 		if !ok || start > diskSize || p.Size > diskSize-start {
 			return nil, fmt.Errorf("partition %d extends beyond the disk", p.Partition)
 		}
-		layout = append(layout, placedPartition{offset: start, number: p.Partition, part: p})
+		layout = append(layout, placedPartition{offset: start, part: p})
 	}
 	slices.SortFunc(layout, func(a, b placedPartition) int {
-		return cmp.Or(cmp.Compare(a.offset, b.offset), cmp.Compare(a.number, b.number))
+		return cmp.Or(cmp.Compare(a.offset, b.offset), cmp.Compare(a.part.Partition, b.part.Partition))
 	})
 	var end int64
 	for _, item := range layout {
@@ -509,7 +508,7 @@ func planDisk(
 		if err != nil {
 			return diskLayout{}, err
 		}
-		if err := checkChunks(pm, item.part.Size, item.number); err != nil {
+		if err := checkChunks(pm, item.part.Size, item.part.Partition); err != nil {
 			return diskLayout{}, err
 		}
 		layers = append(layers, diskLayer{offset: item.offset, size: item.part.Size, m: pm})
