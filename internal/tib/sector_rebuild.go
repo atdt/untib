@@ -423,7 +423,6 @@ type diskLayout struct {
 func planDisk(
 	r io.ReaderAt,
 	sectorSlices []sectorSlice,
-	isFileLevel bool,
 	opts diskPlanOpts,
 ) (diskLayout, error) {
 	var base SliceMap
@@ -434,9 +433,6 @@ func planDisk(
 		}
 		base = SliceMap{Kind: "raw", MapOffset: opts.mapRange.Offset, MapEnd: opts.mapRange.End}
 	} else {
-		if isFileLevel {
-			return diskLayout{}, errors.New("not a disk image")
-		}
 		var sliceMaps []SliceMap
 		if len(sectorSlices) > 0 {
 			picked, err := pickSlice(sectorSlices, opts.slice)
@@ -523,7 +519,6 @@ func rebuildDiskImage(
 	ctx context.Context,
 	r io.ReaderAt,
 	sectorSlices []sectorSlice,
-	isFileLevel bool,
 	mr *MapRange,
 	opts RebuildOptions,
 ) (RebuildSummary, error) {
@@ -533,7 +528,7 @@ func rebuildDiskImage(
 		return RebuildSummary{}, err
 	}
 
-	layout, err := planDisk(r, sectorSlices, isFileLevel, diskPlanOpts{
+	layout, err := planDisk(r, sectorSlices, diskPlanOpts{
 		slice:     opts.Slice,
 		partition: opts.Partition,
 		mapRange:  mr,
@@ -633,7 +628,7 @@ func RebuildRawDisk(ctx context.Context, path string, mr MapRange, opts RebuildO
 		return RebuildSummary{}, err
 	}
 	defer src.Close()
-	return rebuildDiskImage(ctx, src.reader, nil, src.isFileLevel, &mr, opts)
+	return rebuildDiskImage(ctx, src.reader, nil, &mr, opts)
 }
 
 // InspectRawMap decodes a single raw chunk map spanning mr in path.

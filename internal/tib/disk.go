@@ -25,10 +25,9 @@ type Disk struct {
 func openDisk(
 	r io.ReaderAt,
 	sectorSlices []sectorSlice,
-	isFileLevel bool,
 	opts DiskOptions,
 ) (*Disk, error) {
-	layout, err := planDisk(r, sectorSlices, isFileLevel, diskPlanOpts{
+	layout, err := planDisk(r, sectorSlices, diskPlanOpts{
 		slice:     opts.Slice,
 		partition: opts.Partition,
 	})
