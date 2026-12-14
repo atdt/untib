@@ -54,9 +54,7 @@ func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []b
 	}
 
 	var h gptHeader
-	if _, err := binary.Decode(raw[:92], binary.LittleEndian, &h); err != nil {
-		return 0, nil, err
-	}
+	_, _ = binary.Decode(raw[:92], binary.LittleEndian, &h)
 
 	tableSize := uint64(h.Count) * uint64(h.Stride)
 	sectors := (tableSize + uint64(sectorSize) - 1) / uint64(sectorSize)
@@ -101,9 +99,7 @@ func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []b
 	h.Current, h.Backup = h.Backup, h.Current
 	h.Table = backupTable
 	h.CRC = 0
-	if _, err := binary.Encode(raw[:92], binary.LittleEndian, h); err != nil {
-		return 0, nil, err
-	}
+	_, _ = binary.Encode(raw[:92], binary.LittleEndian, h)
 	binary.LittleEndian.PutUint32(raw[16:20], crc32.ChecksumIEEE(raw[:h.Length]))
 
 	patch := make([]byte, size-offset)

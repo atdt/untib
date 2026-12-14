@@ -236,10 +236,8 @@ func writeOptReply(bw *bufio.Writer, opt, typ uint32, payload []byte) error {
 	if _, err := bw.Write(hdr[:]); err != nil {
 		return err
 	}
-	if len(payload) > 0 {
-		if _, err := bw.Write(payload); err != nil {
-			return err
-		}
+	if _, err := bw.Write(payload); err != nil {
+		return err
 	}
 	return bw.Flush()
 }
@@ -262,8 +260,8 @@ func serveTransmission(
 			}
 			return
 		}
-		if binary.BigEndian.Uint32(req[0:4]) != magicRequest {
-			log("client %s: bad request magic 0x%x", addr, binary.BigEndian.Uint32(req[0:4]))
+		if magic := binary.BigEndian.Uint32(req[0:4]); magic != magicRequest {
+			log("client %s: bad request magic 0x%x", addr, magic)
 			return
 		}
 		cmdFlags := binary.BigEndian.Uint16(req[4:6])
@@ -316,10 +314,8 @@ func writeSimpleReply(bw *bufio.Writer, errCode uint32, cookie uint64, data []by
 	if _, err := bw.Write(hdr[:]); err != nil {
 		return err
 	}
-	if len(data) > 0 {
-		if _, err := bw.Write(data); err != nil {
-			return err
-		}
+	if _, err := bw.Write(data); err != nil {
+		return err
 	}
 	return bw.Flush()
 }
