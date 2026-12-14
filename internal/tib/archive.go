@@ -192,9 +192,8 @@ type RebuildOptions struct {
 	Output    string
 	Slice     int
 	Partition int
-	MapRange  *MapRange // non-nil to decode one explicit raw chunk map
-	Size      *int64    // non-nil to supply a missing image size (disables GPT reconstruction)
-	Jobs      int       // <= 1 runs sequentially
+	Size      *int64 // non-nil to supply a missing image size (disables GPT reconstruction)
+	Jobs      int    // <= 1 runs sequentially
 	Password  PasswordFunc
 	Warn      WarnFunc
 	Progress  ProgressFunc

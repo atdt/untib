@@ -151,12 +151,17 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 
 			// Rebuild the undamaged partition 1 first as a reference, and locate the
 			// slice directory + partition 1 chunk map range.
+			refArch, err := Open(vol)
+			if err != nil {
+				t.Fatalf("Open reference: %v", err)
+			}
 			refImg := filepath.Join(t.TempDir(), "ref.img")
-			refSum, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+			refSum, err := refArch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
 				Output:    refImg,
 				Partition: 1,
 				Password:  pwFn,
 			})
+			refArch.Close()
 			if err != nil {
 				t.Fatalf("reference rebuild: %v", err)
 			}
@@ -253,9 +258,8 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 			}
 			recImg := filepath.Join(t.TempDir(), "recovered.img")
 			sz := refSum.Size
-			recSum, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+			recSum, err := RebuildRawDisk(context.Background(), vol, mr, RebuildOptions{
 				Output:   recImg,
-				MapRange: &mr,
 				Size:     &sz,
 				Password: pwFn,
 			})
@@ -277,11 +281,16 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 	vol := copyFixture(t, "windows-gpt-disk.tib")
 
 	// Reference rebuild of partition 1 and its chunk map range.
+	refArch, err := Open(vol)
+	if err != nil {
+		t.Fatal(err)
+	}
 	refImg := filepath.Join(t.TempDir(), "ref-p1.img")
-	refSum, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
+	refSum, err := refArch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
 		Output:    refImg,
 		Partition: 1,
 	})
+	refArch.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,10 +338,9 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 	}
 	recImg := filepath.Join(t.TempDir(), "recovered-p1.img")
 	sz := refSum.Size
-	if _, err := RebuildRawDisk(context.Background(), vol, RebuildOptions{
-		Output:   recImg,
-		MapRange: &mr,
-		Size:     &sz,
+	if _, err := RebuildRawDisk(context.Background(), vol, mr, RebuildOptions{
+		Output: recImg,
+		Size:   &sz,
 	}); err != nil {
 		t.Fatalf("RebuildRawDisk on truncated archive: %v", err)
 	}

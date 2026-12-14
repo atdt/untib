@@ -524,6 +524,7 @@ func rebuildDiskImage(
 	r io.ReaderAt,
 	sectorSlices []sectorSlice,
 	isFileLevel bool,
+	mr *MapRange,
 	opts RebuildOptions,
 ) (RebuildSummary, error) {
 	if _, err := os.Lstat(opts.Output); err == nil {
@@ -535,7 +536,7 @@ func rebuildDiskImage(
 	layout, err := planDisk(r, sectorSlices, isFileLevel, diskPlanOpts{
 		slice:     opts.Slice,
 		partition: opts.Partition,
-		mapRange:  opts.MapRange,
+		mapRange:  mr,
 		size:      opts.Size,
 	})
 	if err != nil {
@@ -585,14 +586,13 @@ func rebuildDiskImage(
 
 type diskSource struct {
 	reader      io.ReaderAt
-	slices      []sectorSlice
 	isFileLevel bool
 	closer      io.Closer
 }
 
 func (d *diskSource) Close() error { return d.closer.Close() }
 
-func openDiskSource(path string, pw PasswordFunc, rawMap bool) (*diskSource, error) {
+func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
 	segs, bounds, isFileLevel, err := openTrailerSegments(path)
 	if err != nil {
 		return nil, err
@@ -613,38 +613,32 @@ func openDiskSource(path string, pw PasswordFunc, rawMap bool) (*diskSource, err
 			closer: f,
 		}, nil
 	}
-	var loaded loadedSectorArchive
-	if rawMap {
-		loaded, _, err = openSectorStream(segs, bounds[len(bounds)-1], pw, true)
-	} else {
-		loaded, err = loadSectorSlices(segs, bounds, pw, true)
-	}
+	loaded, _, err := openSectorStream(segs, bounds[len(bounds)-1], pw, true)
 	if err != nil {
 		segs.Close()
 		return nil, err
 	}
 	return &diskSource{
 		reader:      loaded.reader,
-		slices:      loaded.slices,
 		isFileLevel: isFileLevel,
 		closer:      segs,
 	}, nil
 }
 
-// RebuildRawDisk rebuilds a single raw chunk map from path (which may be a
-// truncated or damaged .tib file, or a valid trailer-based archive).
-func RebuildRawDisk(ctx context.Context, path string, opts RebuildOptions) (RebuildSummary, error) {
-	src, err := openDiskSource(path, opts.Password, opts.MapRange != nil)
+// RebuildRawDisk rebuilds a single raw chunk map spanning mr from path (which
+// may be a truncated or damaged .tib file, or a valid trailer-based archive).
+func RebuildRawDisk(ctx context.Context, path string, mr MapRange, opts RebuildOptions) (RebuildSummary, error) {
+	src, err := openDiskSource(path, opts.Password)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
 	defer src.Close()
-	return rebuildDiskImage(ctx, src.reader, src.slices, src.isFileLevel, opts)
+	return rebuildDiskImage(ctx, src.reader, nil, src.isFileLevel, &mr, opts)
 }
 
 // InspectRawMap decodes a single raw chunk map spanning mr in path.
 func InspectRawMap(path string, mr MapRange, pw PasswordFunc) (*ChunkMap, error) {
-	src, err := openDiskSource(path, pw, true)
+	src, err := openDiskSource(path, pw)
 	if err != nil {
 		return nil, err
 	}
