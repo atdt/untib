@@ -151,15 +151,8 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (siz
 		return nil, nil, err
 	}
 	method, cfg := sliceEncryption(s.records, configs)
-	parse := func(data []byte) ([]winEntry, error) {
-		if cfg != nil && cfg.version.cmp(4, 0) < 0 {
-			return parseWinTreeListing(data, cfg.version)
-		}
-		return parseWinListing(data)
-	}
-
 	var reader sizedReaderAt = a.segs
-	var rawEntries []winEntry
+	var listingData []byte
 	if method != "" {
 		if cfg == nil || len(cfg.keyBlob) == 0 {
 			return nil, nil, fmt.Errorf("the archive is encrypted (%s), but has no encryption key header", method)
@@ -179,41 +172,39 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (siz
 		if err != nil {
 			return nil, nil, err
 		}
-		data, err := readWinListingData(dr, cfg.listingOffset)
-		if err != nil {
-			return nil, nil, err
-		}
-		rawEntries, err = parse(data)
+		listingData, err = readWinListingData(dr, cfg.listingOffset)
 		if err != nil {
 			return nil, nil, err
 		}
 		reader = dr
 	} else {
-		var found [][]winEntry
+		var listings [][]byte
 		for _, rec := range s.records {
 			if rec.typ == recListing {
-				ents, err := parse(rec.data)
-				if err != nil {
-					return nil, nil, err
-				}
-				found = append(found, ents)
+				listings = append(listings, rec.data)
 			}
 		}
-		if len(found) == 0 && cfg != nil && cfg.listingOffset != 0 {
+		if len(listings) == 0 && cfg != nil && cfg.listingOffset != 0 {
 			data, err := readWinListingData(a.segs, cfg.listingOffset)
 			if err != nil {
 				return nil, nil, err
 			}
-			ents, err := parse(data)
-			if err != nil {
-				return nil, nil, err
-			}
-			found = append(found, ents)
+			listings = append(listings, data)
 		}
-		if len(found) != 1 {
-			return nil, nil, fmt.Errorf("slice has %d listing records", len(found))
+		if len(listings) != 1 {
+			return nil, nil, fmt.Errorf("slice has %d listing records", len(listings))
 		}
-		rawEntries = found[0]
+		listingData = listings[0]
+	}
+
+	var rawEntries []winEntry
+	if cfg != nil && cfg.version.cmp(4, 0) < 0 {
+		rawEntries, err = parseWinTreeListing(listingData, cfg.version)
+	} else {
+		rawEntries, err = parseWinListing(listingData)
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 
 	active := make([]winEntry, 0, len(rawEntries))
@@ -629,14 +620,6 @@ func orderedWinBlobs(blobs map[int64]winBlob) []orderedWinBlob {
 	return out
 }
 
-func recordNamedStreams(names [][]byte, path string, x *extractor) {
-	for _, raw := range names {
-		if len(raw) > 0 {
-			x.skipNamedStream(path, decodeUTF16LE(raw))
-		}
-	}
-}
-
 func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, item winItem, x *extractor) error {
 	if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
 		return err
@@ -653,7 +636,7 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 
 	if st, ok := item.streams[""]; ok {
 		defStream = &st
-		size = max(max(e.size, 0), st.size)
+		size = max(e.size, st.size, 0)
 	} else if raw, ok := item.attrs[attrFileDataRaw]; ok {
 		if len(raw) > 0 {
 			runs = []dataRun{{offset: 0, data: raw}}
@@ -664,7 +647,9 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 		if err != nil {
 			return err
 		}
-		recordNamedStreams(ns.named, path, x)
+		for _, name := range ns.named {
+			x.skipNamedStream(path, decodeUTF16LE(name))
+		}
 		if ns.hasDefault {
 			runs = ns.runs
 			size = ns.size

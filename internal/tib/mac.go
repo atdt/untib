@@ -693,28 +693,29 @@ func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractS
 			}
 			continue
 		}
-		if skipped, err := x.skipIfExists(item.components, path); err != nil {
-			return x.summary(), err
-		} else if skipped {
-			continue
-		}
-		af, err := x.createFile(item.components)
-		if err != nil {
-			return x.summary(), err
-		}
-		err = streamMacFileBlobs(cache, path, item.entry, func(b []byte) error {
-			_, werr := af.file.Write(b)
-			return werr
-		})
-		if err != nil {
-			af.close()
-			return x.summary(), err
-		}
-		err = x.commit(af, path, unixMilliUTC(item.entry.atimeMs), unixMilliUTC(item.entry.mtimeMs))
-		af.close()
-		if err != nil {
+		if err := extractMacFile(cache, item.components, path, item.entry, x); err != nil {
 			return x.summary(), err
 		}
 	}
 	return x.summary(), nil
+}
+
+func extractMacFile(cache *macChunkCache, comps []string, path string, entry macEntry, x *extractor) error {
+	if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
+		return err
+	}
+	af, err := x.createFile(comps)
+	if err != nil {
+		return err
+	}
+	defer af.close()
+
+	err = streamMacFileBlobs(cache, path, entry, func(b []byte) error {
+		_, werr := af.file.Write(b)
+		return werr
+	})
+	if err != nil {
+		return err
+	}
+	return x.commit(af, path, unixMilliUTC(entry.atimeMs), unixMilliUTC(entry.mtimeMs))
 }
