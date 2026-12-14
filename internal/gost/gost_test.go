@@ -10,7 +10,7 @@ import (
 )
 
 // RFC 5831 section 8.1 test S-box (k1 through k8).
-var rfc5831TestSBox = SBox{
+var rfc5831TestSBox = sbox{
 	{4, 10, 9, 2, 13, 8, 0, 14, 6, 11, 1, 12, 7, 15, 5, 3},
 	{14, 11, 4, 12, 6, 13, 15, 10, 2, 3, 8, 1, 0, 7, 5, 9},
 	{5, 8, 1, 13, 10, 3, 4, 2, 14, 15, 12, 7, 6, 0, 9, 11},
@@ -31,7 +31,7 @@ func TestHashRFC5831Vectors(t *testing.T) {
 		{"Suppose the original message has length = 50 bytes", "471aba57a60a770d3a76130635c1fbea4ef14de51f78b4ae57dd893b62f55208"},
 	}
 	for _, tc := range cases {
-		h := NewHashWithSBox(rfc5831TestSBox)
+		h := newHashWithSBox(rfc5831TestSBox)
 		h.Write([]byte(tc.msg))
 		got := hex.EncodeToString(h.Sum(nil))
 		if got != tc.want {

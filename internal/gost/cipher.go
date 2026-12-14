@@ -13,11 +13,11 @@ const (
 	KeySize   = 32
 )
 
-// SBox holds the eight 4-bit substitution boxes (k1 through k8).
-type SBox [8][16]byte
+// sbox holds the eight 4-bit substitution boxes (k1 through k8).
+type sbox [8][16]byte
 
 // cryptoProA is id-Gost28147-89-CryptoPro-A-ParamSet (RFC 4357 section 11.2).
-var cryptoProA = SBox{
+var cryptoProA = sbox{
 	{9, 6, 3, 2, 8, 11, 1, 7, 10, 4, 14, 15, 12, 0, 13, 5},
 	{3, 7, 14, 9, 8, 10, 15, 0, 5, 2, 6, 12, 11, 4, 13, 1},
 	{14, 4, 6, 2, 11, 3, 13, 8, 12, 15, 5, 10, 0, 7, 1, 9},
@@ -33,10 +33,10 @@ type tables [4][256]uint32
 
 var defaultTables = makeTables(cryptoProA)
 
-func makeTables(sbox SBox) tables {
+func makeTables(sb sbox) tables {
 	var t tables
 	for i := range 4 {
-		lo, hi := sbox[2*i], sbox[2*i+1]
+		lo, hi := sb[2*i], sb[2*i+1]
 		shift := uint(i * 8)
 		for b := range 256 {
 			v := uint32(lo[b&0xF]|(hi[b>>4]<<4)) << shift
@@ -46,17 +46,9 @@ func makeTables(sbox SBox) tables {
 	return t
 }
 
-func tablesFor(sbox SBox) *tables {
-	if sbox == cryptoProA {
-		return &defaultTables
-	}
-	return new(makeTables(sbox))
-}
-
 type blockCipher struct {
-	enc    [32]uint32
-	dec    [32]uint32
-	tables *tables
+	enc [32]uint32
+	dec [32]uint32
 }
 
 // NewCipher returns a GOST 28147-89 cipher.Block using the CryptoPro-A S-box.
@@ -65,7 +57,7 @@ func NewCipher(key []byte) (cipher.Block, error) {
 		return nil, fmt.Errorf("gost: invalid key size %d (want %d)", len(key), KeySize)
 	}
 	enc, dec := keySchedules((*[KeySize]byte)(key))
-	return &blockCipher{enc: enc, dec: dec, tables: &defaultTables}, nil
+	return &blockCipher{enc: enc, dec: dec}, nil
 }
 
 func (c *blockCipher) BlockSize() int { return BlockSize }
@@ -79,7 +71,7 @@ func (c *blockCipher) crypt(dst, src []byte, schedule *[32]uint32) {
 	}
 	n1 := binary.LittleEndian.Uint32(src[0:4])
 	n2 := binary.LittleEndian.Uint32(src[4:8])
-	o1, o2 := cryptBlock(n1, n2, schedule, c.tables)
+	o1, o2 := cryptBlock(n1, n2, schedule, &defaultTables)
 	binary.LittleEndian.PutUint32(dst[0:4], o1)
 	binary.LittleEndian.PutUint32(dst[4:8], o2)
 }
