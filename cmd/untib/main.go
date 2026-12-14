@@ -123,8 +123,9 @@ func defaultApp() *app {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	os.Exit(defaultApp().run(ctx, os.Args[1:]))
+	code := defaultApp().run(ctx, os.Args[1:])
+	stop()
+	os.Exit(code)
 }
 
 func (a *app) run(ctx context.Context, args []string) int {

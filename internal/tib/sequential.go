@@ -217,7 +217,6 @@ func (c *seqChain) peekTag() (byte, error) {
 type seqField struct {
 	tag      byte
 	offset   int64
-	size     int64
 	hasCsum  bool
 	checksum uint32
 	adler32  uint32
@@ -312,7 +311,6 @@ func readSeqField(chain *seqChain, limit int64, sink io.Writer, prefixLimit int)
 	field := seqField{
 		tag:    tag,
 		offset: start,
-		size:   n,
 		prefix: pw.buf,
 	}
 	if !wrapped {

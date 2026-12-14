@@ -287,31 +287,16 @@ func TestRealDiskImageFixtures(t *testing.T) {
 				}
 			}
 
-			// Verify chunks using chunkVerifier (parallel).
-			segs, bounds, _, err := openTrailerSegments(volPath)
+			rep, err := arch.Verify(context.Background(), VerifyOptions{
+				Slice:    tc.slice,
+				Jobs:     4,
+				Password: pwFn,
+			})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("Verify: %v", err)
 			}
-			defer segs.Close()
-			loaded, err := loadSectorSlices(segs, bounds, pwFn, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			v := newChunkVerifier()
-			chosen, err := selectSlices(loaded.slices, tc.slice)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var totalChunks int
-			for _, sl := range chosen {
-				counts, err := v.verifyMaps(context.Background(), loaded.reader, sl.maps, 4)
-				if err != nil {
-					t.Fatalf("verifyMaps: %v", err)
-				}
-				totalChunks += counts.chunks
-			}
-			if totalChunks == 0 {
-				t.Fatalf("verified 0 chunks")
+			if rep.Chunks == 0 {
+				t.Fatal("verified 0 chunks")
 			}
 		})
 	}
