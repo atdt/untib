@@ -16,8 +16,6 @@ import (
 	"iter"
 	"maps"
 	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -48,8 +46,6 @@ const (
 	seqReadBufSize            = 256 * 1024
 )
 
-var reNumberedTib = regexp.MustCompile(`(?i)^(.*?)([0-9]+)\.tib$`)
-
 type truncatedError struct {
 	msg       string
 	endVolume int
@@ -59,72 +55,8 @@ func (e *truncatedError) Error() string { return e.msg }
 
 type volume4468 struct {
 	path     string
-	key      uint32
 	sequence uint32
 	size     int64
-}
-
-func read4468Volume(path string) (volume4468, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return volume4468{}, err
-	}
-	defer f.Close()
-	key, seq, err := read4468Header(f)
-	if err != nil {
-		return volume4468{}, fmt.Errorf("%s: %w", path, err)
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return volume4468{}, err
-	}
-	return volume4468{path: path, key: key, sequence: seq, size: info.Size()}, nil
-}
-
-func discoverSeqStreamVolumes(path string) ([]volume4468, error) {
-	first, err := read4468Volume(path)
-	if err != nil {
-		return nil, err
-	}
-	m := reNumberedTib.FindStringSubmatch(filepath.Base(path))
-	if m == nil {
-		return []volume4468{first}, nil
-	}
-	dir := filepath.Dir(path)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var volumes []volume4468
-	for _, de := range entries {
-		n := reNumberedTib.FindStringSubmatch(de.Name())
-		if n == nil || n[1] != m[1] {
-			continue
-		}
-		full := filepath.Join(dir, de.Name())
-		info, err := os.Stat(full)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		vol, err := read4468Volume(full)
-		if err != nil {
-			return nil, err
-		}
-		volumes = append(volumes, vol)
-	}
-	slices.SortFunc(volumes, func(a, b volume4468) int {
-		return cmp.Compare(a.sequence, b.sequence)
-	})
-	for i, v := range volumes {
-		wantSeq := uint32(i + 1)
-		if v.key != first.key {
-			return nil, fmt.Errorf("%s: archive key 0x%08x differs from 0x%08x in %s", v.path, v.key, first.key, first.path)
-		}
-		if v.sequence != wantSeq {
-			return nil, fmt.Errorf("volume sequence gap: expected %d, found %d in %s", wantSeq, v.sequence, v.path)
-		}
-	}
-	return volumes, nil
 }
 
 // sequentialArchive reads sequential 0x44686EB4 file-level streams (without a volume trailer).
@@ -168,10 +100,12 @@ func isSequentialStream(volumes []volume4468) bool {
 	return err == nil
 }
 
-func openSequentialArchive(path string) (*sequentialArchive, error) {
-	vols, err := discoverSeqStreamVolumes(path)
-	if err != nil {
-		return nil, err
+func openSequentialArchive(vols []volume4468) (*sequentialArchive, error) {
+	for i, v := range vols {
+		wantSeq := uint32(i + 1)
+		if v.sequence != wantSeq {
+			return nil, fmt.Errorf("volume sequence gap: expected %d, found %d in %s", wantSeq, v.sequence, v.path)
+		}
 	}
 	return &sequentialArchive{volumes: vols}, nil
 }
