@@ -80,7 +80,8 @@ func TestRealFileLevelFixtures(t *testing.T) {
 		slow     bool
 	}{
 		{"files-base-s1", "files.tib", "", 1, "", sourceFilesSHA256, false},
-		{"files-base-latest", "files.tib", "", 0, "", changedSHA256, false},
+		{"files-base-default", "files.tib", "", 0, "", sourceFilesSHA256, false},
+		{"files-inc-default", "files-incremental.tib", "", 0, "", changedSHA256, false},
 		{"files-max-comp", "files-maximum-compression.tib", "", 0, "", sourceFilesSHA256, false},
 		{"files-split-4kb", "files-split-4kb-volume1.tib", "", 0, "", sourceFilesSHA256, false},
 		{"files-pw-only", "files-password-tibpass.tib", "", 0, "", sourceFilesSHA256, false},
