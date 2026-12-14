@@ -356,12 +356,7 @@ func (e winEntry) components() []string {
 
 func (e winEntry) displayPath() string { return displayPath(e.components()) }
 
-func (e winEntry) timestamp() time.Time {
-	if e.timeMs == 0 {
-		return time.Time{}
-	}
-	return time.UnixMilli(int64(e.timeMs)).UTC()
-}
+func (e winEntry) timestamp() time.Time { return unixMilliUTC(e.timeMs) }
 
 func parseWinListing(data []byte) ([]winEntry, error) {
 	c := newCursor(data)

@@ -901,11 +901,7 @@ func (a *sequentialArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 		}
 		sorted := sortSeqEntries(snap.entries)
 		for _, e := range sorted {
-			var tm time.Time
-			if e.timestampMs != 0 {
-				tm = time.UnixMilli(int64(e.timestampMs)).UTC()
-			}
-			if !yield(ListItem{Kind: e.kindName(), Size: -1, Time: tm, Path: e.displayPath()}, nil) {
+			if !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: e.displayPath()}, nil) {
 				return
 			}
 		}
@@ -989,11 +985,7 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 				if _, dup := extracted[currentOffset]; dup {
 					return nil, fmt.Errorf("file record 0x%x has multiple payload fields", currentOffset)
 				}
-				var mtime time.Time
-				if entry.timestampMs != 0 {
-					mtime = time.UnixMilli(int64(entry.timestampMs)).UTC()
-				}
-				if err := extractSeqPayload(chain, entry, x, mtime); err != nil {
+				if err := extractSeqPayload(chain, entry, x, unixMilliUTC(entry.timestampMs)); err != nil {
 					return nil, err
 				}
 				extracted[currentOffset] = struct{}{}
@@ -1099,7 +1091,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 			return cmp.Compare(len(b.components), len(a.components))
 		})
 		for _, e := range dirs {
-			t := time.UnixMilli(int64(e.timestampMs)).UTC()
+			t := unixMilliUTC(e.timestampMs)
 			if err := x.chtimes(e.components, t, t); err != nil {
 				return err
 			}
