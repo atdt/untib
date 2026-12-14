@@ -640,14 +640,12 @@ func (a *macArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 			li := ListItem{
 				Kind: "file",
 				Size: item.entry.size,
+				Time: unixMilliUTC(item.entry.mtimeMs),
 				Path: displayPath(item.components),
 			}
 			if item.entry.typ == macDirectory {
 				li.Kind = "dir"
 				li.Size = -1
-			}
-			if item.entry.mtimeMs != 0 {
-				li.Time = time.UnixMilli(int64(item.entry.mtimeMs)).UTC()
 			}
 			if !yield(li, nil) {
 				return
@@ -712,14 +710,7 @@ func (a *macArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractS
 			af.close()
 			return x.summary(), err
 		}
-		var mtime, atime time.Time
-		if item.entry.mtimeMs != 0 {
-			mtime = time.UnixMilli(int64(item.entry.mtimeMs)).UTC()
-		}
-		if item.entry.atimeMs != 0 {
-			atime = time.UnixMilli(int64(item.entry.atimeMs)).UTC()
-		}
-		err = x.commit(af, path, atime, mtime)
+		err = x.commit(af, path, unixMilliUTC(item.entry.atimeMs), unixMilliUTC(item.entry.mtimeMs))
 		af.close()
 		if err != nil {
 			return x.summary(), err

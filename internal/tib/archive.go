@@ -36,6 +36,13 @@ func warnf(fn WarnFunc, format string, args ...any) {
 	}
 }
 
+func unixMilliUTC(ms uint64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(ms)).UTC()
+}
+
 func requirePassword(fn PasswordFunc, method string) (string, error) {
 	if fn == nil {
 		return "", fmt.Errorf("the archive is encrypted (%s); pass -password or -password-file", method)
