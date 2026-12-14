@@ -1,6 +1,7 @@
 package tib
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -53,48 +54,81 @@ func safeRelPath(components []string, windows bool) (string, error) {
 	return strings.Join(parts, "/"), nil
 }
 
-// atomicFile writes to a temporary sibling file and renames it into place on
-// commit, refusing to overwrite an existing destination.
+// atomicFile writes to a temporary sibling file inside root and renames it into
+// place on commit, refusing to overwrite an existing destination.
 type atomicFile struct {
-	path      string
+	root      *os.Root
+	ownRoot   bool
+	sync      bool
+	rel       string
+	display   string
 	partial   string
 	file      *os.File
 	committed bool
 }
 
+func createAtomicFileIn(root *os.Root, rel string) (*atomicFile, error) {
+	if dir := path.Dir(rel); dir != "." {
+		if err := root.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	partial := rel + partialSuffix
+	if err := root.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	f, err := root.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &atomicFile{
+		root:    root,
+		rel:     rel,
+		partial: partial,
+		file:    f,
+	}, nil
+}
+
 func createAtomicFile(target string) (*atomicFile, error) {
-	if dir := filepath.Dir(target); dir != "" && dir != "." {
+	dir := filepath.Dir(target)
+	if dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
-	partial := target + partialSuffix
-	if err := os.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	f, err := os.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &atomicFile{path: target, partial: partial, file: f}, nil
+	af, err := createAtomicFileIn(root, filepath.Base(target))
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	af.ownRoot = true
+	af.sync = true
+	af.display = target
+	return af, nil
 }
 
 func (a *atomicFile) commit() error {
 	f := a.file
 	a.file = nil
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
+	if a.sync {
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(a.path); err == nil {
-		return fmt.Errorf("refusing to overwrite %s: %w", a.path, os.ErrExist)
+	if _, err := a.root.Lstat(a.rel); err == nil {
+		return fmt.Errorf("refusing to overwrite %s: %w", cmp.Or(a.display, a.rel), os.ErrExist)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(a.partial, a.path); err != nil {
+	if err := a.root.Rename(a.partial, a.rel); err != nil {
 		return err
 	}
 	a.committed = true
@@ -102,19 +136,27 @@ func (a *atomicFile) commit() error {
 }
 
 func (a *atomicFile) close() error {
-	if a.committed {
-		return nil
-	}
 	var errs []error
-	if a.file != nil {
-		f := a.file
-		a.file = nil
-		if err := f.Close(); err != nil {
-			errs = append(errs, err)
+	if !a.committed {
+		if a.file != nil {
+			f := a.file
+			a.file = nil
+			if err := f.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if a.root != nil {
+			if err := a.root.Remove(a.partial); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
 		}
 	}
-	if err := os.Remove(a.partial); err != nil && !errors.Is(err, os.ErrNotExist) {
-		errs = append(errs, err)
+	if a.ownRoot && a.root != nil {
+		r := a.root
+		a.root = nil
+		if err := r.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -218,14 +260,6 @@ func (x *extractor) chtimes(components []string, atime, mtime time.Time) error {
 	return x.root.Chtimes(rel, atime, mtime)
 }
 
-type rootAtomicFile struct {
-	root      *os.Root
-	rel       string
-	partial   string
-	file      *os.File
-	committed bool
-}
-
 func (x *extractor) skipIfExists(components []string, dispPath string) (bool, error) {
 	rel, err := safeRelPath(components, x.windows)
 	if err != nil {
@@ -240,66 +274,21 @@ func (x *extractor) skipIfExists(components []string, dispPath string) (bool, er
 	return false, nil
 }
 
-func (x *extractor) createFile(components []string) (*rootAtomicFile, error) {
+func (x *extractor) createFile(components []string) (*atomicFile, error) {
 	rel, err := safeRelPath(components, x.windows)
 	if err != nil {
 		return nil, err
 	}
-	if dir := path.Dir(rel); dir != "." && dir != "" {
-		if err := x.root.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-	}
-	partial := rel + partialSuffix
-	if err := x.root.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	f, err := x.root.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	return &rootAtomicFile{
-		root:    x.root,
-		rel:     rel,
-		partial: partial,
-		file:    f,
-	}, nil
+	return createAtomicFileIn(x.root, rel)
 }
 
-func (af *rootAtomicFile) close() error {
-	if af.committed {
-		return nil
-	}
-	var errs []error
-	if af.file != nil {
-		f := af.file
-		af.file = nil
-		if err := f.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if err := af.root.Remove(af.partial); err != nil && !errors.Is(err, os.ErrNotExist) {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
-}
-
-func (x *extractor) commit(af *rootAtomicFile, dispPath string, atime, mtime time.Time) error {
-	f := af.file
-	af.file = nil
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if _, err := af.root.Lstat(af.rel); err == nil {
+func (x *extractor) commit(af *atomicFile, dispPath string, atime, mtime time.Time) error {
+	if err := af.commit(); errors.Is(err, os.ErrExist) {
 		x.skip(dispPath, fmt.Sprintf("%s already exists", af.rel))
 		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil {
 		return err
 	}
-	if err := af.root.Rename(af.partial, af.rel); err != nil {
-		return err
-	}
-	af.committed = true
 	if !mtime.IsZero() {
 		if atime.IsZero() {
 			atime = mtime
