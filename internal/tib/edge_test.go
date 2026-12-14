@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/adler32"
 	"hash/crc32"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -103,10 +106,11 @@ func TestMacInflateChunkEnforcesLimit(t *testing.T) {
 	}
 }
 
-func TestStalePartialFileResume(t *testing.T) {
+func TestAtomicFileIsolationAndConcurrency(t *testing.T) {
 	dir := t.TempDir()
 
-	// 1. extractor.createFile removes a stale regular partial file and resumes.
+	// 1. Preexisting unrelated files (including older .untib-partial names and
+	// symlinks) are never deleted or modified by extractor or createAtomicFile.
 	dest := filepath.Join(dir, "ext")
 	x, err := newExtractor(ExtractOptions{Dest: dest}, true)
 	if err != nil {
@@ -114,75 +118,139 @@ func TestStalePartialFileResume(t *testing.T) {
 	}
 	defer x.close()
 
-	staleDir := filepath.Join(dest, "C", "sub")
-	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+	subDir := filepath.Join(dest, "C", "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stalePartial := filepath.Join(staleDir, "note.txt"+partialSuffix)
-	if err := os.WriteFile(stalePartial, []byte("crashed-run"), 0o600); err != nil {
+	unrelated := filepath.Join(subDir, "note.txt.untib-partial")
+	if err := os.WriteFile(unrelated, []byte("keep-unrelated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideTarget := filepath.Join(dir, "outside.txt")
+	if err := os.WriteFile(outsideTarget, []byte("keep-outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symNeighbor := filepath.Join(subDir, "sym.txt.untib-partial")
+	if err := os.Symlink(outsideTarget, symNeighbor); err != nil {
 		t.Fatal(err)
 	}
 
 	comps := []string{"C:", "sub", "note.txt"}
 	af, err := x.createFile(comps)
 	if err != nil {
-		t.Fatalf("createFile with stale partial failed: %v", err)
+		t.Fatalf("createFile: %v", err)
 	}
 	if _, err := af.file.Write([]byte("fresh")); err != nil {
 		t.Fatal(err)
 	}
 	if err := x.commit(af, displayPath(comps), time.Time{}, time.Time{}); err != nil {
-		t.Fatalf("commit after stale partial: %v", err)
+		t.Fatalf("commit: %v", err)
 	}
 	af.close()
 
-	got, err := os.ReadFile(filepath.Join(staleDir, "note.txt"))
+	got, err := os.ReadFile(filepath.Join(subDir, "note.txt"))
 	if err != nil || string(got) != "fresh" {
 		t.Fatalf("extracted content = %q, err = %v", got, err)
 	}
-
-	// 2. extractor.createFile removes a stale symlink partial without touching symlink target.
-	outsideTarget := filepath.Join(dir, "outside.txt")
-	if err := os.WriteFile(outsideTarget, []byte("keep-me"), 0o600); err != nil {
-		t.Fatal(err)
+	if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep-unrelated" {
+		t.Fatalf("unrelated file was modified or deleted: %q, err = %v", data, err)
 	}
-	symPartial := filepath.Join(staleDir, "sym.txt"+partialSuffix)
-	if err := os.Symlink(outsideTarget, symPartial); err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(symNeighbor); err != nil {
+		t.Fatalf("neighbor symlink was removed: %v", err)
 	}
-	comps2 := []string{"C:", "sub", "sym.txt"}
-	af2, err := x.createFile(comps2)
-	if err != nil {
-		t.Fatalf("createFile with stale symlink partial failed: %v", err)
-	}
-	af2.file.Write([]byte("safe"))
-	if err := x.commit(af2, displayPath(comps2), time.Time{}, time.Time{}); err != nil {
-		t.Fatalf("commit after stale symlink partial: %v", err)
-	}
-	af2.close()
-	outsideData, _ := os.ReadFile(outsideTarget)
-	if string(outsideData) != "keep-me" {
-		t.Fatalf("outside symlink target was modified: %q", outsideData)
+	if data, err := os.ReadFile(outsideTarget); err != nil || string(data) != "keep-outside" {
+		t.Fatalf("outside symlink target was modified: %q, err = %v", data, err)
 	}
 
-	// 3. createAtomicFile removes a stale partial file and resumes.
 	outImg := filepath.Join(dir, "disk.img")
-	if err := os.WriteFile(outImg+partialSuffix, []byte("old-partial"), 0o600); err != nil {
+	unrelatedImg := outImg + ".untib-partial"
+	if err := os.WriteFile(unrelatedImg, []byte("keep-img-sibling"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	afile, err := createAtomicFile(outImg)
+	// 2. Interruption (close without commit) removes only our temp file and allows retry.
+	aborted, err := createAtomicFile(outImg)
 	if err != nil {
-		t.Fatalf("createAtomicFile with stale partial failed: %v", err)
+		t.Fatalf("createAtomicFile (aborted): %v", err)
 	}
-	afile.file.Write([]byte("rebuilt"))
-	if err := afile.commit(); err != nil {
-		t.Fatalf("atomic commit failed: %v", err)
+	aborted.file.Write([]byte("incomplete"))
+	if err := aborted.close(); err != nil {
+		t.Fatalf("close aborted: %v", err)
 	}
-	afile.close()
-	imgData, _ := os.ReadFile(outImg)
-	if string(imgData) != "rebuilt" {
-		t.Fatalf("rebuilt content = %q", imgData)
+	assertNotExist(t, outImg)
+	assertNoTempFiles(t, dir)
+
+	retry, err := createAtomicFile(outImg)
+	if err != nil {
+		t.Fatalf("createAtomicFile (retry): %v", err)
 	}
+	retry.file.Write([]byte("rebuilt"))
+	if err := retry.commit(); err != nil {
+		t.Fatalf("commit retry: %v", err)
+	}
+	retry.close()
+	if data, err := os.ReadFile(outImg); err != nil || string(data) != "rebuilt" {
+		t.Fatalf("rebuilt content = %q, err = %v", data, err)
+	}
+	if data, err := os.ReadFile(unrelatedImg); err != nil || string(data) != "keep-img-sibling" {
+		t.Fatalf("unrelated rebuild sibling was modified or deleted: %q, err = %v", data, err)
+	}
+	assertNoTempFiles(t, dir)
+
+	// 3. Concurrent writers targeting the same path: exactly one wins, all
+	// others get os.ErrExist, content is intact, and no temp files remain.
+	raceDir := filepath.Join(dir, "race")
+	raceTarget := filepath.Join(raceDir, "contested.bin")
+	if err := os.MkdirAll(raceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	start := make(chan struct{})
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for id := range workers {
+		wg.Go(func() {
+			<-start
+			w, err := createAtomicFile(raceTarget)
+			if err != nil {
+				t.Errorf("worker %d createAtomicFile: %v", id, err)
+				return
+			}
+			defer w.close()
+			payload := bytes.Repeat([]byte(fmt.Sprintf("worker-%02d\n", id)), 256)
+			if _, err := w.file.Write(payload); err != nil {
+				t.Errorf("worker %d write: %v", id, err)
+				return
+			}
+			err = w.commit()
+			if err == nil {
+				wins.Add(1)
+			} else if !errors.Is(err, os.ErrExist) {
+				t.Errorf("worker %d unexpected commit err: %v", id, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if wins.Load() != 1 {
+		t.Fatalf("concurrent commit winners = %d, want 1", wins.Load())
+	}
+	gotRace, err := os.ReadFile(raceTarget)
+	if err != nil {
+		t.Fatalf("read contested file: %v", err)
+	}
+	matched := false
+	for id := range workers {
+		want := bytes.Repeat([]byte(fmt.Sprintf("worker-%02d\n", id)), 256)
+		if bytes.Equal(gotRace, want) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("contested file content was corrupted (%d bytes)", len(gotRace))
+	}
+	assertNoTempFiles(t, raceDir)
 }
 
 func TestRawMapStreamOffsets(t *testing.T) {

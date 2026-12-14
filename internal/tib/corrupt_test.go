@@ -64,6 +64,22 @@ func assertNotExist(t *testing.T, path string) {
 	}
 }
 
+func assertNoTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range entries {
+		if strings.HasPrefix(de.Name(), tempPrefix) {
+			t.Fatalf("leftover temp file in %s: %s", dir, de.Name())
+		}
+	}
+}
+
 func TestCorruptDiskImageChunk(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -126,7 +142,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 				t.Fatalf("Rebuild err = %v, want substring %q", err, tc.wantInErr)
 			}
 			assertNotExist(t, outImg)
-			assertNotExist(t, outImg+partialSuffix)
+			assertNoTempFiles(t, filepath.Dir(outImg))
 		})
 	}
 }
@@ -247,7 +263,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatal("expected normal Rebuild to fail on corrupt slice directory")
 			}
 			assertNotExist(t, badOut)
-			assertNotExist(t, badOut+partialSuffix)
+			assertNoTempFiles(t, filepath.Dir(badOut))
 
 			// Recovery escape hatch: InspectRawMap and RebuildRawDisk with MapRange
 			// bypass the corrupt slice directory and recover the exact image.
@@ -411,14 +427,14 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		}
 
 		// Full Extract fails naming HELLO.TXT and leaves neither the corrupt file
-		// nor its .untib-partial file on disk.
+		// nor a temporary file on disk.
 		destAll := t.TempDir()
 		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: destAll})
 		if err == nil || !strings.Contains(err.Error(), "HELLO.TXT") {
 			t.Fatalf("Extract err = %v, want error naming HELLO.TXT", err)
 		}
 		assertNotExist(t, filepath.Join(destAll, "C", "HELLO.TXT"))
-		assertNotExist(t, filepath.Join(destAll, "C", "HELLO.TXT"+partialSuffix))
+		assertNoTempFiles(t, filepath.Join(destAll, "C"))
 
 		// Healthy files in the same archive — including EMPTY.TXT immediately
 		// preceding the corrupted HELLO.TXT — remain recoverable via -match.
@@ -496,7 +512,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 			t.Fatalf("Extract err = %v, want error naming bad.txt", err)
 		}
 		assertNotExist(t, filepath.Join(destAll, "C", "bad.txt"))
-		assertNotExist(t, filepath.Join(destAll, "C", "bad.txt"+partialSuffix))
+		assertNoTempFiles(t, filepath.Join(destAll, "C"))
 
 		// Healthy blob-backed file in the same archive remains recoverable via -match.
 		destHealthy := t.TempDir()
@@ -825,7 +841,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatal("expected Extract to fail on corrupt payload")
 		}
 		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"))
-		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"+partialSuffix))
+		assertNoTempFiles(t, filepath.Join(dest, "C"))
 	})
 
 	t.Run("corrupt-payload-length-names-file", func(t *testing.T) {
@@ -864,7 +880,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatalf("Extract err = %v, want error naming hello.txt", err)
 		}
 		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"))
-		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"+partialSuffix))
+		assertNoTempFiles(t, filepath.Join(dest, "C"))
 	})
 }
 

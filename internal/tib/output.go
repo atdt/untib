@@ -2,6 +2,7 @@ package tib
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-const partialSuffix = ".untib-partial"
+const tempPrefix = ".untib-"
 
 func isDrive(component string) bool {
 	if len(component) != 2 && len(component) != 3 {
@@ -52,38 +53,78 @@ func safeRelPath(components []string, windows bool) (string, error) {
 	return strings.Join(parts, "/"), nil
 }
 
-// atomicFile writes to a temporary sibling file inside root and renames it into
-// place on commit, refusing to overwrite an existing destination.
+// atomicFile writes to a uniquely named temporary sibling file inside root and
+// publishes it to rel on commit, refusing to overwrite an existing destination.
 type atomicFile struct {
 	root      *os.Root
 	ownRoot   bool
 	sync      bool
 	rel       string
 	display   string
-	partial   string
+	tmp       string
 	file      *os.File
 	committed bool
 }
 
+func createTempIn(root *os.Root, dir string) (string, *os.File, error) {
+	var buf [8]byte
+	for range 100 {
+		_, _ = rand.Read(buf[:])
+		name := fmt.Sprintf("%s%x.tmp", tempPrefix, buf)
+		if dir != "." {
+			name = path.Join(dir, name)
+		}
+		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return name, f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, errors.New("could not create unique temporary file")
+}
+
+// publish atomically publishes tmp at dst inside root without replacing an
+// existing file, falling back to an Lstat-guarded Rename on filesystems
+// without hard-link support (such as FAT32 and exFAT).
+func publish(root *os.Root, tmp, dst string) error {
+	err := root.Link(tmp, dst)
+	if err == nil {
+		// dst is already published. Ignore cleanup errors on the extra link.
+		_ = root.Remove(tmp)
+		return nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if _, statErr := root.Lstat(dst); statErr == nil {
+		return os.ErrExist
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if !isLinkUnsupported(err) {
+		return err
+	}
+	return root.Rename(tmp, dst)
+}
+
 func createAtomicFileIn(root *os.Root, rel string) (*atomicFile, error) {
-	if dir := path.Dir(rel); dir != "." {
+	dir := path.Dir(rel)
+	if dir != "." {
 		if err := root.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
-	partial := rel + partialSuffix
-	if err := root.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	f, err := root.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, f, err := createTempIn(root, dir)
 	if err != nil {
 		return nil, err
 	}
 	return &atomicFile{
-		root:    root,
-		rel:     rel,
-		partial: partial,
-		file:    f,
+		root: root,
+		rel:  rel,
+		tmp:  tmp,
+		file: f,
 	}, nil
 }
 
@@ -121,12 +162,10 @@ func (a *atomicFile) commit() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if _, err := a.root.Lstat(a.rel); err == nil {
-		return fmt.Errorf("refusing to overwrite %s: %w", cmp.Or(a.display, a.rel), os.ErrExist)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := a.root.Rename(a.partial, a.rel); err != nil {
+	if err := publish(a.root, a.tmp, a.rel); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("refusing to overwrite %s: %w", cmp.Or(a.display, a.rel), os.ErrExist)
+		}
 		return err
 	}
 	a.committed = true
@@ -135,18 +174,16 @@ func (a *atomicFile) commit() error {
 
 func (a *atomicFile) close() error {
 	var errs []error
-	if !a.committed {
-		if a.file != nil {
-			f := a.file
-			a.file = nil
-			if err := f.Close(); err != nil {
-				errs = append(errs, err)
-			}
+	if a.file != nil {
+		f := a.file
+		a.file = nil
+		if err := f.Close(); err != nil {
+			errs = append(errs, err)
 		}
-		if a.root != nil {
-			if err := a.root.Remove(a.partial); err != nil && !errors.Is(err, os.ErrNotExist) {
-				errs = append(errs, err)
-			}
+	}
+	if !a.committed && a.root != nil {
+		if err := a.root.Remove(a.tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
 		}
 	}
 	if a.ownRoot && a.root != nil {
