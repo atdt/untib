@@ -225,26 +225,18 @@ func forEachSibling(path string, fn func(full string, f *os.File, size int64) er
 type discoveredVolume struct {
 	vol        volume
 	hasTrailer bool
-	fileSize  int64
-	need      int64
 }
 
-func groupSlices(items []discoveredVolume) ([][]volume, error) {
+func groupSlices(items []discoveredVolume) [][]volume {
 	out := [][]volume{{}}
 	for i, it := range items {
-		if it.fileSize < it.need {
-			return nil, fmt.Errorf(
-				"%s: volume is truncated (%d bytes, volume trailer needs %d)",
-				it.vol.path, it.fileSize, it.need,
-			)
-		}
 		last := len(out) - 1
 		out[last] = append(out[last], it.vol)
 		if it.hasTrailer && i+1 < len(items) {
 			out = append(out, nil)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func missingTrailerError(path string, seqs []uint32) error {
@@ -326,14 +318,16 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		if vol.trailer != nil {
 			trailerSize = int64(vol.header.sequence)*12 + hdrLen
 		}
+		avail := vol.fileSize - hdrLen - trailerSize
+		if avail < 0 || entry.size > uint64(avail) {
+			return nil, fmt.Errorf("%s: volume is truncated (%d bytes, volume trailer records %d)", vol.path, vol.fileSize, entry.size)
+		}
 		items = append(items, discoveredVolume{
 			vol:       volume{path: vol.path, headerLength: hdrLen, size: int64(entry.size)},
 			hasTrailer: vol.trailer != nil,
-			fileSize:  vol.fileSize,
-			need:      hdrLen + int64(entry.size) + trailerSize,
 		})
 	}
-	return groupSlices(items)
+	return groupSlices(items), nil
 }
 
 func discover4468(path string) ([][]volume, []volume4468, error) {
@@ -408,15 +402,16 @@ func discover4468(path string) ([][]volume, []volume4468, error) {
 		if vol.trailer != nil {
 			trailerSize = int64(seq)*8 + 4
 		}
+		avail := vol.fileSize - header4468Size - trailerSize
+		if avail < 0 || size > uint64(avail) {
+			return nil, nil, fmt.Errorf("%s: volume is truncated (%d bytes, volume trailer records %d)", vol.path, vol.fileSize, size)
+		}
 		items = append(items, discoveredVolume{
 			vol:       volume{path: vol.path, headerLength: header4468Size, size: int64(size)},
 			hasTrailer: vol.trailer != nil,
-			fileSize:  vol.fileSize,
-			need:      header4468Size + int64(size) + trailerSize,
 		})
 	}
-	groups, err := groupSlices(items)
-	return groups, nil, err
+	return groupSlices(items), nil, nil
 }
 
 type segment struct {

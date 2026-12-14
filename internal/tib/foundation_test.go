@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -366,4 +367,55 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// A volume trailer size of 2^63 or more must not wrap to a negative int64 and
+// slip past the truncation check.
+func TestDiscoverRejectsOversizedTrailerSize(t *testing.T) {
+	sizes := []uint64{1 << 63, 1<<64 - 1, 1<<63 - 1}
+	for _, size := range sizes {
+		t.Run(fmt.Sprintf("windows-%#x", size), func(t *testing.T) {
+			dir := t.TempDir()
+			ak := [4]byte{1, 2, 3, 4}
+			vk1 := [4]byte{0x11, 0, 0, 0}
+			vk2 := [4]byte{0x22, 0, 0, 0}
+			d1 := []byte("volume-one")
+			d2 := []byte("volume-two")
+			h1 := buildWinHeader(ak, vk1, 1)
+			h2 := buildWinHeader(ak, vk2, 2)
+			f2 := buildWinTrailer(h2, []trailerEntry{{vk1, size}, {vk2, uint64(len(d2))}})
+			p1 := filepath.Join(dir, "a.tib")
+			p2 := filepath.Join(dir, "b.tib")
+			if err := os.WriteFile(p1, append(bytes.Clone(h1), d1...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p2, append(append(bytes.Clone(h2), d2...), f2...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := discoverWindows(p1, true)
+			if err == nil || !strings.Contains(err.Error(), "truncated") {
+				t.Fatalf("discoverWindows err = %v, want truncated error", err)
+			}
+		})
+		t.Run(fmt.Sprintf("4468-%#x", size), func(t *testing.T) {
+			dir := t.TempDir()
+			d1 := []byte("volume-one")
+			d2 := []byte("volume-two")
+			v1 := append(build4468Header(0x55667788, 1), d1...)
+			v2 := append(append(build4468Header(0x55667788, 2), d2...),
+				build4468Trailer([]uint64{size, uint64(len(d2))})...)
+			p1 := filepath.Join(dir, "a.tib")
+			p2 := filepath.Join(dir, "b.tib")
+			if err := os.WriteFile(p1, v1, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p2, v2, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := discover4468(p1)
+			if err == nil || !strings.Contains(err.Error(), "truncated") {
+				t.Fatalf("discover4468 err = %v, want truncated error", err)
+			}
+		})
+	}
 }
