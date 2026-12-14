@@ -481,7 +481,6 @@ func newMacChunkCache(f *os.File, blockSize uint32, warn WarnFunc) *macChunkCach
 		blockSize: int64(blockSize),
 		warn:      warn,
 		entries:   make(map[macChunkKey][]byte, macChunkCacheLimit),
-		seen:      make(map[macChunkKey]struct{}),
 	}
 }
 
@@ -509,7 +508,9 @@ func (c *macChunkCache) get(recordStart, recordSize int64) ([]byte, error) {
 	}
 	c.entries[key] = data
 	c.order = append(c.order, key)
-	c.seen[key] = struct{}{}
+	if c.seen != nil {
+		c.seen[key] = struct{}{}
+	}
 	return data, nil
 }
 
@@ -604,6 +605,7 @@ func (a *macArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRepo
 	defer f.Close()
 
 	cache := newMacChunkCache(f, a.header.blockSize, opts.Warn)
+	cache.seen = make(map[macChunkKey]struct{})
 	rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen), HasFiles: true}
 	for _, s := range chosen {
 		for item := range walkMacEntries(s.entries) {
