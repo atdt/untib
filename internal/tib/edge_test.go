@@ -488,9 +488,12 @@ func TestGPTGuardrails(t *testing.T) {
 	if len(warns) != 0 {
 		t.Fatalf("unexpected warnings when last sector is non-zero: %v", warns)
 	}
-	tail, _ := readAtSlice(f, (totalSectors-1)*sectorSize, 4)
-	if string(tail) != "KEEP" {
-		t.Fatalf("last sector was clobbered: %q", tail)
+	var tail [4]byte
+	if err := readFullAt(f, tail[:], (totalSectors-1)*sectorSize); err != nil {
+		t.Fatal(err)
+	}
+	if string(tail[:]) != "KEEP" {
+		t.Fatalf("last sector was clobbered: %q", tail[:])
 	}
 }
 

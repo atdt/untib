@@ -110,24 +110,18 @@ func (a *macArchive) loadSlices(warn WarnFunc) ([]macSliceMeta, error) {
 }
 
 func readMacRecord(r io.ReaderAt, offset int64) (macRecord, error) {
-	head, err := readAtSlice(r, offset, 4)
-	if err != nil {
-		return macRecord{}, err
-	}
-	if len(head) < 4 {
-		return macRecord{}, fmt.Errorf("no record at 0x%x: %w", offset, io.EOF)
+	var head [4]byte
+	if err := readFullAt(r, head[:], offset); err != nil {
+		return macRecord{}, fmt.Errorf("record at 0x%x: %w", offset, err)
 	}
 	flags := head[0]
 	size := int(uint32(head[1]) | uint32(head[2])<<8 | uint32(head[3])<<16)
 	if size < 4 {
 		return macRecord{}, fmt.Errorf("record at 0x%x: size %d too small", offset, size)
 	}
-	body, err := readAtSlice(r, offset+4, size)
-	if err != nil {
-		return macRecord{}, err
-	}
-	if len(body) < size {
-		return macRecord{}, fmt.Errorf("record at 0x%x: header and trailer sizes differ", offset)
+	body := make([]byte, size)
+	if err := readFullAt(r, body, offset+4); err != nil {
+		return macRecord{}, fmt.Errorf("record at 0x%x: %w", offset, err)
 	}
 	tailSize := int(uint32(body[size-3]) | uint32(body[size-2])<<8 | uint32(body[size-1])<<16)
 	if tailSize != size {
@@ -386,11 +380,11 @@ func readMacMetafile(path string, warn WarnFunc) ([]macSliceMeta, error) {
 	size := info.Size()
 	var metaSlices []macSliceMeta
 	for p := int64(0); p < size; {
-		prefix, err := readAtSlice(f, p, 2)
-		if err != nil {
-			return nil, err
+		var prefix [2]byte
+		if err := readFullAt(f, prefix[:], p); err != nil {
+			return nil, fmt.Errorf("metadata record at 0x%x: %w", p, err)
 		}
-		if !bytes.Equal(prefix, macMetaRecordMagic) {
+		if !bytes.Equal(prefix[:], macMetaRecordMagic) {
 			warnf(warn, "unusual metadata record prefix at 0x%x", p)
 		}
 		rec, err := readMacRecord(f, p+macMetaRecordPrefix)

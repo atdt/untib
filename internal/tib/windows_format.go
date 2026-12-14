@@ -140,12 +140,9 @@ func inflateWinStream(r sizedReaderAt, offset int64, wrapped bool, maxBytes int6
 }
 
 func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
-	head, err := readAtSlice(r, offset, 1)
-	if err != nil {
-		return winRecord{}, err
-	}
-	if len(head) == 0 {
-		return winRecord{}, fmt.Errorf("no record at 0x%x: %w", offset, io.EOF)
+	var head [1]byte
+	if err := readFullAt(r, head[:], offset); err != nil {
+		return winRecord{}, fmt.Errorf("record at 0x%x: %w", offset, err)
 	}
 	typ := head[0]
 	if typ == recEnd {
@@ -163,11 +160,11 @@ func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
 		if err != nil {
 			return winRecord{}, err
 		}
-		stored, err := readAtSlice(r, end, 4)
-		if err != nil {
-			return winRecord{}, err
+		var stored [4]byte
+		if err := readFullAt(r, stored[:], end); err != nil {
+			return winRecord{}, fmt.Errorf("record CRC-32 at 0x%x: %w", offset, err)
 		}
-		if len(stored) != 4 || binary.LittleEndian.Uint32(stored) != crc32.ChecksumIEEE(data) {
+		if binary.LittleEndian.Uint32(stored[:]) != crc32.ChecksumIEEE(data) {
 			return winRecord{}, fmt.Errorf("CRC-32 mismatch in the record at 0x%x", offset)
 		}
 		return winRecord{typ: typ, start: offset, end: end + 4, data: data}, nil

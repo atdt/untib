@@ -161,11 +161,11 @@ func TestRestoreBackupGPT(t *testing.T) {
 	}
 
 	// Check reconstructed secondary header at last LBA.
-	secHdr, err := readAtSlice(f, (totalSectors-1)*sectorSize, 92)
-	if err != nil {
+	var secHdr [92]byte
+	if err := readFullAt(f, secHdr[:], (totalSectors-1)*sectorSize); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(secHdr, []byte("EFI PART")) {
+	if !bytes.HasPrefix(secHdr[:], []byte("EFI PART")) {
 		t.Fatalf("secondary GPT signature missing")
 	}
 	if got := binary.LittleEndian.Uint64(secHdr[24:32]); got != totalSectors-1 {
@@ -179,12 +179,15 @@ func TestRestoreBackupGPT(t *testing.T) {
 		t.Fatalf("secondary table LBA = %d, want %d", got, wantBackupTable)
 	}
 	storedCRC := binary.LittleEndian.Uint32(secHdr[16:20])
-	chk := bytes.Clone(secHdr)
+	chk := secHdr
 	clear(chk[16:20])
-	if crc32.ChecksumIEEE(chk) != storedCRC {
+	if crc32.ChecksumIEEE(chk[:]) != storedCRC {
 		t.Fatalf("secondary GPT header CRC invalid")
 	}
-	secEntries, _ := readAtSlice(f, int64(wantBackupTable)*sectorSize, len(entries))
+	secEntries := make([]byte, len(entries))
+	if err := readFullAt(f, secEntries, int64(wantBackupTable)*sectorSize); err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(secEntries, entries) {
 		t.Fatalf("secondary GPT entries mismatch")
 	}

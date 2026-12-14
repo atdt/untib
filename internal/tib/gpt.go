@@ -38,15 +38,15 @@ func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []b
 	if sectorSize < 512 || sectorSize > 65536 || size < 3*sectorSize {
 		return 0, nil, nil
 	}
-	raw, err := readAtSlice(r, sectorSize, int(sectorSize))
-	if err != nil {
+	raw := make([]byte, sectorSize)
+	if err := readFullAt(r, raw, sectorSize); err != nil {
 		return 0, nil, err
 	}
-	if len(raw) < 92 || !bytes.HasPrefix(raw, []byte("EFI PART")) {
+	if !bytes.HasPrefix(raw, []byte("EFI PART")) {
 		return 0, nil, nil
 	}
-	lastSector, err := readAtSlice(r, size-sectorSize, int(sectorSize))
-	if err != nil {
+	lastSector := make([]byte, sectorSize)
+	if err := readFullAt(r, lastSector, size-sectorSize); err != nil {
 		return 0, nil, err
 	}
 	if !isAllZero(lastSector) {
@@ -82,18 +82,18 @@ func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []b
 
 	// Never replace data present in the archive.
 	offset := int64(backupTable) * sectorSize
-	backupArea, err := readAtSlice(r, offset, int(size-offset))
-	if err != nil {
+	backupArea := make([]byte, size-offset)
+	if err := readFullAt(r, backupArea, offset); err != nil {
 		return 0, nil, err
 	}
 	if !isAllZero(backupArea) {
 		return 0, nil, nil
 	}
-	entries, err := readAtSlice(r, int64(h.Table)*sectorSize, int(tableSize))
-	if err != nil {
+	entries := make([]byte, tableSize)
+	if err := readFullAt(r, entries, int64(h.Table)*sectorSize); err != nil {
 		return 0, nil, err
 	}
-	if uint64(len(entries)) != tableSize || crc32.ChecksumIEEE(entries) != h.TableCRC {
+	if crc32.ChecksumIEEE(entries) != h.TableCRC {
 		warnf(warn, "cannot reconstruct secondary GPT: invalid partition array")
 		return 0, nil, nil
 	}
