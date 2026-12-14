@@ -40,9 +40,10 @@ type volumeHeader struct {
 }
 
 type volume struct {
-	path         string
-	headerLength int64
-	size         int64
+	path          string
+	headerLength  int64
+	size          int64
+	headerInvalid bool
 }
 
 type trailerEntry struct {
@@ -324,7 +325,12 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 			return nil, fmt.Errorf("%s: volume is truncated (%d bytes, volume trailer records %d)", vol.path, vol.fileSize, entry.size)
 		}
 		items = append(items, discoveredVolume{
-			vol:       volume{path: vol.path, headerLength: hdrLen, size: int64(entry.size)},
+			vol: volume{
+				path:          vol.path,
+				headerLength:  hdrLen,
+				size:          int64(entry.size),
+				headerInvalid: !vol.header.checksumValid,
+			},
 			hasTrailer: vol.trailer != nil,
 		})
 	}

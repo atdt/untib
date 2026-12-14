@@ -8,7 +8,6 @@ import (
 	"io"
 	"iter"
 	"maps"
-	"os"
 	"slices"
 	"time"
 )
@@ -37,9 +36,10 @@ type trailerSlice struct {
 // trailerArchive reads trailer-based .tib archives (0xA2B924CE variant 0 and
 // 0x44686EB4 with a 0x179631B4 volume trailer): file-level, disk-image, and mixed.
 type trailerArchive struct {
-	segs     *segments
-	slices   []trailerSlice
-	magic    uint32
+	segs          *segments
+	slices        []trailerSlice
+	magic         uint32
+	invalidHeader string // first volume path with an invalid header checksum, if any
 }
 
 func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive, error) {
@@ -50,6 +50,7 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 			segs.Close()
 		}
 	}()
+	var invalidHeader string
 	found := make([]trailerSlice, 0, len(groups))
 	for _, vols := range groups {
 		start := segs.Size()
@@ -57,6 +58,9 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 		for i, v := range vols {
 			segs.append(v.path, v.headerLength, v.size)
 			paths[i] = v.path
+			if v.headerInvalid && invalidHeader == "" {
+				invalidHeader = v.path
+			}
 		}
 		if segs.Size()-start < 4 {
 			return nil, fmt.Errorf("slice ending in %s is truncated", paths[len(paths)-1])
@@ -101,9 +105,10 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 	}
 	ok = true
 	return &trailerArchive{
-		segs:     segs,
-		slices:   found,
-		magic:    headerMagic,
+		segs:          segs,
+		slices:        found,
+		magic:         headerMagic,
+		invalidHeader: invalidHeader,
 	}, nil
 }
 
@@ -218,36 +223,6 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (siz
 		}
 	}
 	return reader, active, nil
-}
-
-func (a *trailerArchive) verifyVolumeHeaders() error {
-	seen := make(map[string]struct{})
-	for _, s := range a.slices {
-		for _, p := range s.volumes {
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			f, err := os.Open(p)
-			if err != nil {
-				return err
-			}
-			if a.magic == magic4468 {
-				_, _, err = read4468Header(f)
-			} else {
-				var h volumeHeader
-				h, err = readVolumeHeader(f)
-				if err == nil && !h.checksumValid {
-					err = fmt.Errorf("%s: invalid volume header checksum", p)
-				}
-			}
-			f.Close()
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func buildMapInfos(r io.ReaderAt, sliceMaps []SliceMap, verbose bool) ([]MapInfo, error) {
@@ -440,8 +415,8 @@ func (a *trailerArchive) diskOnlyInfo(magic uint32, opts InfoOptions) (*InfoRepo
 }
 
 func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
-	if err := a.verifyVolumeHeaders(); err != nil {
-		return VerifyReport{}, err
+	if a.invalidHeader != "" {
+		return VerifyReport{}, fmt.Errorf("%s: invalid volume header checksum", a.invalidHeader)
 	}
 	if a.isDiskOnly() {
 		loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
