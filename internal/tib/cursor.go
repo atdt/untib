@@ -119,20 +119,11 @@ func (c *cursor) utf16(units int) string {
 		c.err = fmt.Errorf("read of %d UTF-16 units past end of data at %d", units, c.pos)
 		return ""
 	}
-	raw := c.take(units * 2)
-	return decodeUTF16LE(raw)
+	return decodeUTF16LE(c.take(units * 2))
 }
 
 func (c *cursor) utf16U32() string {
-	n := c.u32()
-	if c.err != nil {
-		return ""
-	}
-	if uint64(n) > uint64((len(c.data)-c.pos)/2) {
-		c.err = fmt.Errorf("read of %d UTF-16 units past end of data at %d", n, c.pos)
-		return ""
-	}
-	return c.utf16(int(n))
+	return c.utf16(int(c.u32()))
 }
 
 func decodeUTF16LE(raw []byte) string {
