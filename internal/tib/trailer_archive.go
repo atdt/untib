@@ -737,19 +737,23 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 }
 
 func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	isFileLevel := !a.isDiskOnly() && a.slices[len(a.slices)-1].form == formFile
+	if len(a.slices) > 0 && a.slices[len(a.slices)-1].form == formFile {
+		return RebuildSummary{}, errors.New("not a disk image")
+	}
 	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
-	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, isFileLevel, nil, opts)
+	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, nil, opts)
 }
 
 func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
-	isFileLevel := !a.isDiskOnly() && a.slices[len(a.slices)-1].form == formFile
+	if len(a.slices) > 0 && a.slices[len(a.slices)-1].form == formFile {
+		return nil, errors.New("not a disk image")
+	}
 	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
 	if err != nil {
 		return nil, err
 	}
-	return openDisk(loaded.reader, loaded.slices, isFileLevel, opts)
+	return openDisk(loaded.reader, loaded.slices, opts)
 }
