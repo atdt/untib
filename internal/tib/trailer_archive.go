@@ -1,7 +1,6 @@
 package tib
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -59,35 +58,31 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 			segs.append(v.path, v.headerLength, v.size)
 			paths[i] = v.path
 		}
-		var trailer []byte
-		if segs.Size()-start >= 4 {
-			var err error
-			trailer, err = readAtSlice(segs, segs.Size()-4, 4)
-			if err != nil {
-				return nil, err
-			}
+		if segs.Size()-start < 4 {
+			return nil, fmt.Errorf("slice ending in %s is truncated", paths[len(paths)-1])
 		}
-		switch {
-		case bytes.Equal(trailer, trailerSector[:]):
+		var trailer [4]byte
+		if err := readFullAt(segs, trailer[:], segs.Size()-4); err != nil {
+			return nil, err
+		}
+		switch trailer {
+		case trailerSector:
 			found = append(found, trailerSlice{
 				volumes: paths,
 				form:    formSector,
 				start:   start,
 				end:     segs.Size(),
 			})
-		case bytes.Equal(trailer, trailerFile[:]):
+		case trailerFile:
 			if segs.Size()-start < fileTrailerSize {
 				return nil, fmt.Errorf("slice ending in %s is truncated", paths[len(paths)-1])
 			}
-			rawMeta, err := readAtSlice(segs, segs.Size()-fileTrailerSize, 8)
-			if err != nil {
-				return nil, err
+			var rawMeta [8]byte
+			if err := readFullAt(segs, rawMeta[:], segs.Size()-fileTrailerSize); err != nil {
+				return nil, fmt.Errorf("slice ending in %s: %w", paths[len(paths)-1], err)
 			}
-			c := newCursor(rawMeta)
+			c := newCursor(rawMeta[:])
 			meta := int64(c.u64Low48())
-			if c.err != nil {
-				return nil, fmt.Errorf("slice ending in %s is truncated", paths[len(paths)-1])
-			}
 			recs, err := readWinMetadata(segs, meta)
 			if err != nil {
 				return nil, err

@@ -65,16 +65,19 @@ func readSectorTrailer(r io.ReaderAt, end, sliceSize int64) (map[uint16][]byte, 
 	if sliceSize < 8 {
 		return nil, nil
 	}
-	tail, err := readAtSlice(r, end-8, 8)
-	if err != nil || len(tail) != 8 || !bytes.Equal(tail[4:], trailerSector[:]) {
+	var tail [8]byte
+	if err := readFullAt(r, tail[:], end-8); err != nil {
 		return nil, err
+	}
+	if !bytes.Equal(tail[4:], trailerSector[:]) {
+		return nil, nil
 	}
 	length := int64(binary.LittleEndian.Uint32(tail[:4]))
 	if length == 0 || length > sliceSize-8 {
 		return nil, nil
 	}
-	buf, err := readAtSlice(r, end-8-length, int(length))
-	if err != nil || int64(len(buf)) != length {
+	buf := make([]byte, length)
+	if err := readFullAt(r, buf, end-8-length); err != nil {
 		return nil, err
 	}
 	return readTags(buf)
@@ -92,12 +95,9 @@ func sliceDirsFromTags(r io.ReaderAt, tags map[uint16][]byte) ([]sectorSlice, er
 	if length > uint64(defaultMaxRecordSize) {
 		return nil, fmt.Errorf("slice directory at 0x%x exceeds %d-byte limit", off, defaultMaxRecordSize)
 	}
-	buf, err := readAtSlice(r, int64(off), int(length))
-	if err != nil {
-		return nil, err
-	}
-	if uint64(len(buf)) != length {
-		return nil, fmt.Errorf("truncated slice directory at 0x%x: %w", off, io.ErrUnexpectedEOF)
+	buf := make([]byte, length)
+	if err := readFullAt(r, buf, int64(off)); err != nil {
+		return nil, fmt.Errorf("slice directory at 0x%x: %w", off, err)
 	}
 	return parseSliceDirectory(buf)
 }
@@ -678,12 +678,12 @@ func openTrailerSegments(path string) (*segments, []sliceBounds, bool, error) {
 	}
 	var isFileLevel bool
 	if segs.Size() >= 4 {
-		tail, err := readAtSlice(segs, segs.Size()-4, 4)
-		if err != nil {
+		var tail [4]byte
+		if err := readFullAt(segs, tail[:], segs.Size()-4); err != nil {
 			segs.Close()
 			return nil, nil, false, err
 		}
-		isFileLevel = bytes.Equal(tail, trailerFile[:])
+		isFileLevel = bytes.Equal(tail[:], trailerFile[:])
 	}
 	return segs, bounds, isFileLevel, nil
 }

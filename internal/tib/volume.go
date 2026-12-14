@@ -576,13 +576,17 @@ func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func readAtSlice(r io.ReaderAt, off int64, n int) ([]byte, error) {
-	buf := make([]byte, n)
-	got, err := r.ReadAt(buf, off)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+// readFullAt reads exactly len(dst) bytes from r at off, returning
+// io.ErrUnexpectedEOF if fewer bytes are available.
+func readFullAt(r io.ReaderAt, dst []byte, off int64) error {
+	n, err := r.ReadAt(dst, off)
+	if n == len(dst) && (err == nil || errors.Is(err, io.EOF)) {
+		return nil
 	}
-	return buf[:got], nil
+	if err == nil || errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func pickSlice[T any](items []T, number int) (T, error) {

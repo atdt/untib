@@ -380,12 +380,9 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 	if end-start > defaultMaxRecordSize {
 		return nil, fmt.Errorf("chunk map at 0x%x exceeds %d-byte limit", start, defaultMaxRecordSize)
 	}
-	raw, err := readAtSlice(r, start, int(end-start))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(raw)) != end-start {
-		return nil, fmt.Errorf("truncated chunk map at 0x%x: %w", start, io.ErrUnexpectedEOF)
+	raw := make([]byte, end-start)
+	if err := readFullAt(r, raw, start); err != nil {
+		return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
 	}
 	hdrLen := int(raw[0])
 	if 1+hdrLen > len(raw) {
@@ -576,12 +573,9 @@ func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, emit func(absBlock uint64,
 	if c.Size < 0 || int64(c.Size) > defaultMaxRecordSize {
 		return 0, fmt.Errorf("chunk at 0x%x has invalid stored size %d", c.Offset, c.Size)
 	}
-	raw, err := readAtSlice(r, c.Offset, c.Size)
-	if err != nil {
-		return 0, err
-	}
-	if len(raw) != c.Size {
-		return 0, fmt.Errorf("truncated chunk at 0x%x: %w", c.Offset, io.ErrUnexpectedEOF)
+	raw := make([]byte, c.Size)
+	if err := readFullAt(r, raw, c.Offset); err != nil {
+		return 0, fmt.Errorf("chunk at 0x%x: %w", c.Offset, err)
 	}
 	bs := m.BlockSize
 	if m.Indexed {
