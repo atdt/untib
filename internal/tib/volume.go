@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"hash/adler32"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -565,14 +564,7 @@ const defaultMaxRecordSize int64 = 256 << 20 // 256 MiB
 var errDecompressedLimit = errors.New("decompressed data exceeds limit")
 
 func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
-	if limit < 0 {
-		return nil, fmt.Errorf("%w: %d", errDecompressedLimit, limit)
-	}
-	readLimit := limit + 1
-	if limit == math.MaxInt64 {
-		readLimit = math.MaxInt64
-	}
-	data, err := io.ReadAll(io.LimitReader(r, readLimit))
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
@@ -614,7 +606,7 @@ func selectSlices[T any](items []T, number int) ([]T, error) {
 		return nil, errors.New("the archive holds no slices")
 	}
 	if number == 0 {
-		return slices.Clone(items), nil
+		return items, nil
 	}
 	s, err := pickSlice(items, number)
 	if err != nil {
