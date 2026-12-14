@@ -492,35 +492,29 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			if err != nil {
 				return VerifyReport{}, err
 			}
-			isDir, err := isWinDirectory(item.attrs)
+			resolved, err := resolveWinItem(e, path, item)
 			if err != nil {
 				return VerifyReport{}, err
 			}
-			if isDir {
+			if resolved.isDir {
 				rep.Dirs++
 				continue
 			}
 			rep.Files++
-			if len(item.streams) > 0 {
-				for _, name := range slices.Sorted(maps.Keys(item.streams)) {
-					st := item.streams[name]
-					for _, ob := range orderedWinBlobs(st.blobs) {
-						if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
-							if err := checkWinBlob(path, ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
-								return VerifyReport{}, err
-							}
-							continue
-						}
-						data, sum, err := readWinBlob(dr, path, ob.off, ob.blob, st.size)
-						if err != nil {
+			for _, name := range slices.Sorted(maps.Keys(item.streams)) {
+				st := item.streams[name]
+				for _, ob := range orderedWinBlobs(st.blobs) {
+					if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
+						if err := checkWinBlob(path, ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
 							return VerifyReport{}, err
 						}
-						verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
+						continue
 					}
-				}
-			} else if raw, ok := item.attrs[attrFileDataNTFS]; ok {
-				if _, err := parseNTFSStreams(raw); err != nil {
-					return VerifyReport{}, err
+					data, sum, err := readWinBlob(dr, path, ob.off, ob.blob, st.size)
+					if err != nil {
+						return VerifyReport{}, err
+					}
+					verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
 				}
 			}
 		}
@@ -591,21 +585,102 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		if err != nil {
 			return x.summary(), err
 		}
-		isDir, err := isWinDirectory(item.attrs)
+		resolved, err := resolveWinItem(e, path, item)
 		if err != nil {
 			return x.summary(), err
 		}
-		if isDir {
+		if resolved.isDir {
 			if err := x.mkdirAll(comps); err != nil {
 				return x.summary(), err
 			}
 			continue
 		}
-		if err := extractWinFile(dr, e, comps, path, item, x); err != nil {
+		if err := extractWinFile(dr, e, comps, path, resolved, x); err != nil {
 			return x.summary(), err
 		}
 	}
 	return x.summary(), nil
+}
+
+type resolvedWinItem struct {
+	isDir        bool
+	defStream    *winStream
+	runs         []dataRun
+	size         int64
+	namedStreams []string
+}
+
+func resolveWinItem(e winEntry, path string, item winItem) (resolvedWinItem, error) {
+	isDir, err := isWinDirectory(item.attrs)
+	if err != nil {
+		return resolvedWinItem{}, fmt.Errorf("%s: %w", path, err)
+	}
+	listingDir := e.flags&listingDirectoryFlag != 0
+	if isDir != listingDir {
+		if listingDir {
+			return resolvedWinItem{}, fmt.Errorf("%s: listing marks directory, attributes mark file", path)
+		}
+		return resolvedWinItem{}, fmt.Errorf("%s: listing marks file, attributes mark directory", path)
+	}
+	if isDir {
+		return resolvedWinItem{isDir: true}, nil
+	}
+
+	var named []string
+	for _, name := range slices.Sorted(maps.Keys(item.streams)) {
+		if name != "" {
+			named = append(named, decodeUTF16LE([]byte(name)))
+		}
+	}
+
+	if st, ok := item.streams[""]; ok {
+		return resolvedWinItem{
+			defStream:    &st,
+			size:         max(e.size, st.size, 0),
+			namedStreams: named,
+		}, nil
+	}
+	if raw, ok := item.attrs[attrFileDataRaw]; ok {
+		var runs []dataRun
+		if len(raw) > 0 {
+			runs = []dataRun{{offset: 0, data: raw}}
+		}
+		return resolvedWinItem{
+			runs:         runs,
+			size:         int64(len(raw)),
+			namedStreams: named,
+		}, nil
+	}
+	if raw, ok := item.attrs[attrFileDataNTFS]; ok {
+		ns, err := parseNTFSStreams(raw)
+		if err != nil {
+			return resolvedWinItem{}, fmt.Errorf("%s: %w", path, err)
+		}
+		for _, name := range ns.named {
+			named = append(named, decodeUTF16LE(name))
+		}
+		if ns.hasDefault {
+			return resolvedWinItem{
+				runs:         ns.runs,
+				size:         ns.size,
+				namedStreams: named,
+			}, nil
+		}
+		if e.size <= 0 {
+			return resolvedWinItem{
+				size:         0,
+				namedStreams: named,
+			}, nil
+		}
+		return resolvedWinItem{}, fmt.Errorf("%s: no file data found", path)
+	}
+	if e.size == 0 {
+		return resolvedWinItem{
+			size:         0,
+			namedStreams: named,
+		}, nil
+	}
+	return resolvedWinItem{}, fmt.Errorf("%s: no file data found", path)
 }
 
 type orderedWinBlob struct {
@@ -627,50 +702,12 @@ func orderedWinBlobs(blobs map[int64]winBlob) []orderedWinBlob {
 	return out
 }
 
-func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, item winItem, x *extractor) error {
+func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, resolved resolvedWinItem, x *extractor) error {
 	if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(item.streams)) {
-		if name != "" {
-			x.skipNamedStream(path, decodeUTF16LE([]byte(name)))
-		}
-	}
-
-	var defStream *winStream
-	var runs []dataRun
-	var size int64
-
-	if st, ok := item.streams[""]; ok {
-		defStream = &st
-		size = max(e.size, st.size, 0)
-	} else if raw, ok := item.attrs[attrFileDataRaw]; ok {
-		if len(raw) > 0 {
-			runs = []dataRun{{offset: 0, data: raw}}
-		}
-		size = int64(len(raw))
-	} else if raw, ok := item.attrs[attrFileDataNTFS]; ok {
-		ns, err := parseNTFSStreams(raw)
-		if err != nil {
-			return err
-		}
-		for _, name := range ns.named {
-			x.skipNamedStream(path, decodeUTF16LE(name))
-		}
-		if ns.hasDefault {
-			runs = ns.runs
-			size = ns.size
-		} else if e.size <= 0 {
-			size = 0
-		} else {
-			x.skip(path, "no file data found")
-			return nil
-		}
-	} else if e.size == 0 {
-		size = 0
-	} else {
-		x.skip(path, "no file data found")
-		return nil
+	for _, name := range resolved.namedStreams {
+		x.skipNamedStream(path, name)
 	}
 
 	af, err := x.createFile(comps)
@@ -680,9 +717,9 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 	defer af.close()
 
 	f := af.file
-	if defStream != nil {
-		for _, ob := range orderedWinBlobs(defStream.blobs) {
-			data, _, err := readWinBlob(r, path, ob.off, ob.blob, defStream.size)
+	if resolved.defStream != nil {
+		for _, ob := range orderedWinBlobs(resolved.defStream.blobs) {
+			data, _, err := readWinBlob(r, path, ob.off, ob.blob, resolved.defStream.size)
 			if err != nil {
 				return err
 			}
@@ -691,13 +728,13 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, it
 			}
 		}
 	} else {
-		for _, run := range runs {
+		for _, run := range resolved.runs {
 			if _, err := f.WriteAt(run.data, run.offset); err != nil {
 				return err
 			}
 		}
 	}
-	if err := f.Truncate(size); err != nil {
+	if err := f.Truncate(resolved.size); err != nil {
 		return err
 	}
 	return x.commit(af, path, time.Time{}, e.timestamp())

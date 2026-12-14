@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"io"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -382,7 +383,7 @@ func parseWinListing(data []byte) ([]winEntry, error) {
 		flags := sub.u32()
 		sub.skip(8) // duplicate meta offset
 		state := sub.u32()
-		if sub.err != nil {
+		if sub.err != nil || size > math.MaxInt64 || meta > math.MaxInt64 {
 			return nil, errors.New("malformed listing record")
 		}
 		entries = append(entries, winEntry{
@@ -453,7 +454,7 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 		flags := c.u32()
 		state := c.u32() & 0xF
 		c.skip(tailSize)
-		if c.err != nil {
+		if c.err != nil || meta > math.MaxInt64 {
 			return nil, errors.New("malformed listing record")
 		}
 		parent := &stack[len(stack)-1]
@@ -533,25 +534,32 @@ func parseBlockMap(data []byte) (map[string]winStream, error) {
 	streamCount := c.u16()
 	for range streamCount {
 		name := string(c.take(int(c.u16())))
-		size := int64(c.u64())
+		rawSize := c.u64()
 		blobCount := c.u32()
 		if c.err != nil {
 			return nil, c.err
 		}
+		if rawSize > math.MaxInt64 {
+			return nil, errors.New("block map stream size overflows int64")
+		}
+		size := int64(rawSize)
 		blobs := streams[name].blobs
 		if blobs == nil {
 			blobs = make(map[int64]winBlob, min(int(blobCount), 64))
 		}
 		for range blobCount {
-			off := int64(c.u64())
-			recOff := int64(c.u64())
+			rawOff := c.u64()
+			rawRecOff := c.u64()
 			digest := c.take(int(hashLen))
 			if c.err != nil {
 				return nil, c.err
 			}
+			if rawOff > math.MaxInt64 || rawRecOff > math.MaxInt64 {
+				return nil, errors.New("block map offset overflows int64")
+			}
 			var sum [16]byte
 			copy(sum[:], digest)
-			blobs[off] = winBlob{recordOffset: recOff, md5: sum}
+			blobs[int64(rawOff)] = winBlob{recordOffset: int64(rawRecOff), md5: sum}
 		}
 		streams[name] = winStream{size: size, blobs: blobs}
 	}
@@ -627,7 +635,7 @@ func checkWinBlob(path string, off int64, blob winBlob, gotMD5 [16]byte, length 
 	if gotMD5 != blob.md5 {
 		return fmt.Errorf("%s: MD5 mismatch in blob at 0x%x", path, blob.recordOffset)
 	}
-	if off+int64(length) > streamSize {
+	if off < 0 || off > streamSize || int64(length) > streamSize-off {
 		return fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
 	}
 	return nil
@@ -676,6 +684,9 @@ func parseNTFSStreams(data []byte) (ntfsStreams, error) {
 		streamAttrs := c.u32()
 		stSize := c.u64()
 		nameLen := c.u32()
+		if c.err != nil || uint64(nameLen) > uint64(c.remaining()) {
+			return ntfsStreams{}, io.ErrUnexpectedEOF
+		}
 		name := c.take(int(nameLen))
 		if c.err != nil {
 			return ntfsStreams{}, c.err
@@ -693,7 +704,14 @@ func parseNTFSStreams(data []byte) (ntfsStreams, error) {
 				}
 				c.skip(8) // stream_id + stream_attrs
 				bsize := c.u64()
-				c.skip(int(c.u32())) // stream name
+				sNameLen := c.u32()
+				if c.err != nil || uint64(sNameLen) > uint64(c.remaining()) {
+					return ntfsStreams{}, io.ErrUnexpectedEOF
+				}
+				c.skip(int(sNameLen)) // stream name
+				if bsize > uint64(c.remaining()) {
+					return ntfsStreams{}, io.ErrUnexpectedEOF
+				}
 				body := c.take(int(bsize))
 				if c.err != nil {
 					return ntfsStreams{}, c.err
@@ -701,13 +719,18 @@ func parseNTFSStreams(data []byte) (ntfsStreams, error) {
 				if bsize < 8 {
 					break
 				}
-				off := int64(binary.LittleEndian.Uint64(body[:8]))
+				rawOff := binary.LittleEndian.Uint64(body[:8])
 				chunk := body[8:]
+				end, ok := checkedAddInt64(rawOff, uint64(len(chunk)))
+				if !ok {
+					return ntfsStreams{}, errors.New("NTFS sparse run offset overflows int64")
+				}
+				off := int64(rawOff)
 				if len(chunk) > 0 {
 					sparseRuns = append(sparseRuns, dataRun{offset: off, data: chunk})
-					endSize = max(endSize, off+int64(len(chunk)))
-				} else {
-					endSize = max(endSize, off)
+				}
+				endSize = max(endSize, end)
+				if len(chunk) == 0 {
 					break
 				}
 			}
@@ -717,6 +740,9 @@ func parseNTFSStreams(data []byte) (ntfsStreams, error) {
 				out.hasDefault = true
 			}
 			continue
+		}
+		if stSize > uint64(c.remaining()) {
+			return ntfsStreams{}, io.ErrUnexpectedEOF
 		}
 		payload := c.take(int(stSize))
 		if c.err != nil {
