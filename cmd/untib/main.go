@@ -209,12 +209,9 @@ func (pf *passwordFlags) validate(fs *flag.FlagSet) error {
 	return nil
 }
 
-func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, bool, error) {
-	if err := pf.validate(fs); err != nil {
-		return nil, false, err
-	}
+func (a *app) explicitPassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, error) {
 	if anyFlagSet(fs, "password") {
-		return tib.StaticPassword(pf.password), true, nil
+		return tib.StaticPassword(pf.password), nil
 	}
 	if anyFlagSet(fs, "password-file") {
 		var raw string
@@ -222,26 +219,34 @@ func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.Password
 			br := bufio.NewReader(a.stdin)
 			line, err := br.ReadString('\n')
 			if err != nil && !errors.Is(err, io.EOF) {
-				return nil, false, err
+				return nil, err
 			}
 			raw = line
 		} else {
 			b, err := os.ReadFile(pf.passwordFile)
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			raw = string(b)
 		}
 		pw := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-		return tib.StaticPassword(pw), true, nil
+		return tib.StaticPassword(pw), nil
 	}
 	if env := a.getenv("UNTIB_PASSWORD"); env != "" {
-		return tib.StaticPassword(env), true, nil
+		return tib.StaticPassword(env), nil
+	}
+	return nil, nil
+}
+
+func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, error) {
+	pw, err := a.explicitPassword(fs, pf)
+	if err != nil || pw != nil {
+		return pw, err
 	}
 	if a.isTTY != nil && a.isTTY() {
-		return func(string) (string, error) { return a.readPass("Password: ") }, false, nil
+		return func(string) (string, error) { return a.readPass("Password: ") }, nil
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 func anyFlagSet(fs *flag.FlagSet, names ...string) bool {
@@ -365,7 +370,7 @@ func (a *app) cmdInfo(args []string) error {
 		if !mapOff.set || !mapEnd.set {
 			return errors.New("pass both -map-offset and -map-end")
 		}
-		pwFunc, _, err := a.resolvePassword(fs, &pf)
+		pwFunc, err := a.resolvePassword(fs, &pf)
 		if err != nil {
 			return err
 		}
@@ -383,12 +388,12 @@ func (a *app) cmdInfo(args []string) error {
 	}
 	defer arch.Close()
 
-	pwFunc, hasExplicitPw, err := a.resolvePassword(fs, &pf)
+	pwFunc, err := a.explicitPassword(fs, &pf)
 	if err != nil {
 		return err
 	}
 
-	if hasExplicitPw {
+	if pwFunc != nil {
 		rep, err := arch.Info(tib.InfoOptions{
 			Verbose:  verbose,
 			Password: pwFunc,
@@ -464,7 +469,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	}
 	defer arch.Close()
 
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	pwFunc, err := a.resolvePassword(fs, &pf)
 	if err != nil {
 		return err
 	}
@@ -517,7 +522,7 @@ func (a *app) cmdList(args []string) error {
 	}
 	defer fa.Close()
 
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	pwFunc, err := a.resolvePassword(fs, &pf)
 	if err != nil {
 		return err
 	}
@@ -595,7 +600,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	}
 	defer fa.Close()
 
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	pwFunc, err := a.resolvePassword(fs, &pf)
 	if err != nil {
 		return err
 	}
@@ -693,7 +698,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 
 	var sum tib.RebuildSummary
 	if mapOff.set {
-		pwFunc, _, err := a.resolvePassword(fs, &pf)
+		pwFunc, err := a.resolvePassword(fs, &pf)
 		if err != nil {
 			return err
 		}
@@ -713,7 +718,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		if !ok {
 			return errors.New("rebuild does not apply to this archive")
 		}
-		pwFunc, _, err := a.resolvePassword(fs, &pf)
+		pwFunc, err := a.resolvePassword(fs, &pf)
 		if err != nil {
 			return err
 		}
@@ -764,7 +769,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	if !ok {
 		return errors.New("serve does not apply to this archive")
 	}
-	pwFunc, _, err := a.resolvePassword(fs, &pf)
+	pwFunc, err := a.resolvePassword(fs, &pf)
 	if err != nil {
 		return err
 	}
