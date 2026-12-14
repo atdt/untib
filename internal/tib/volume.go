@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -330,6 +331,16 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 	return groupSlices(items), nil
 }
 
+var reNumberedTib = regexp.MustCompile(`(?i)^(.*?)([0-9]+)\.tib$`)
+
+func numberedPrefix(path string) (string, bool) {
+	m := reNumberedTib.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
 func discover4468(path string) ([][]volume, []volume4468, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -341,6 +352,8 @@ func discover4468(path string) ([][]volume, []volume4468, error) {
 		return nil, nil, err
 	}
 
+	prefix, hasPrefix := numberedPrefix(path)
+
 	type discovered struct {
 		path     string
 		fileSize int64
@@ -349,10 +362,20 @@ func discover4468(path string) ([][]volume, []volume4468, error) {
 	found := make(map[uint32]discovered)
 	var lastSeq uint32
 	var table []uint64
+	var keyMismatch error
 
 	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
 		vkey, vseq, err := read4468Header(vf)
-		if err != nil || vkey != key {
+		if err != nil {
+			return nil
+		}
+		if vkey != key {
+			if hasPrefix && keyMismatch == nil {
+				p, ok := numberedPrefix(full)
+				if ok && p == prefix {
+					keyMismatch = fmt.Errorf("%s: archive key 0x%08x differs from 0x%08x in %s", full, vkey, key, path)
+				}
+			}
 			return nil
 		}
 		if vseq < 1 {
@@ -376,11 +399,13 @@ func discover4468(path string) ([][]volume, []volume4468, error) {
 		return nil, nil, err
 	}
 	if table == nil {
+		if keyMismatch != nil {
+			return nil, nil, keyMismatch
+		}
 		vols := make([]volume4468, 0, len(found))
 		for seq, d := range found {
 			vols = append(vols, volume4468{
 				path:     d.path,
-				key:      key,
 				sequence: seq,
 				size:     d.fileSize,
 			})

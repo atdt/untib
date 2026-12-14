@@ -130,7 +130,7 @@ func Open(path string) (Archive, error) {
 				}
 				return nil, missingTrailerError(path, seqs)
 			}
-			return openSequentialArchive(path)
+			return openSequentialArchive(found)
 		}
 	}
 	return nil, fmt.Errorf("%s: not a .tib volume this tool reads (first bytes %x)", path, head)
