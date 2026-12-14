@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -539,8 +540,12 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 		fa := arch.(*trailerArchive)
 		hdrLen := volumeHeaderLen(t, vol)
+		recs, err := readWinMetadata(fa.segs, fa.slices[0].metaOffset)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var listingStart int64 = -1
-		for _, rec := range fa.slices[0].records {
+		for _, rec := range recs {
 			if rec.typ == recListing {
 				listingStart = rec.start
 				break
@@ -551,8 +556,79 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 			t.Fatal("listing record not found")
 		}
 		flipFileByte(t, vol, hdrLen+listingStart+5)
-		if _, err := Open(vol); err == nil {
-			t.Fatal("expected Open to fail on corrupt listing metadata")
+		arch2, err := Open(vol)
+		if err != nil {
+			t.Fatalf("Open should defer metadata reading: %v", err)
+		}
+		defer arch2.Close()
+		if _, err := arch2.Info(InfoOptions{}); err == nil {
+			t.Fatal("expected Info to fail on corrupt listing metadata")
+		}
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{}); err == nil {
+			t.Fatal("expected Verify to fail on corrupt listing metadata")
+		}
+	})
+
+	t.Run("corrupt-slice2-metadata-slice1-recoverable", func(t *testing.T) {
+		dir := t.TempDir()
+		copyFixtureTo(t, dir, "files.tib")
+		inc := copyFixtureTo(t, dir, "files-incremental.tib")
+
+		arch, err := Open(inc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fa := arch.(*trailerArchive)
+		s2 := fa.slices[1]
+		recs, err := readWinMetadata(fa.segs, s2.metaOffset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listingCRCStreamOff int64 = -1
+		for _, rec := range recs {
+			if rec.typ == recListing {
+				listingCRCStreamOff = rec.end - 1
+				break
+			}
+		}
+		arch.Close()
+		if listingCRCStreamOff < 0 {
+			t.Fatal("slice 2 listing record not found")
+		}
+		hdrLen := volumeHeaderLen(t, inc)
+		flipFileByte(t, inc, hdrLen+(listingCRCStreamOff-s2.start))
+
+		arch2, err := Open(inc)
+		if err != nil {
+			t.Fatalf("Open(%s): %v", inc, err)
+		}
+		defer arch2.Close()
+
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{}); err == nil {
+			t.Fatal("expected full Verify to fail on corrupt slice 2 listing")
+		}
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{Slice: 1}); err != nil {
+			t.Fatalf("Verify slice 1: %v", err)
+		}
+
+		listed := 0
+		for _, err := range arch2.(FileArchive).List(ListOptions{Slice: 1}) {
+			if err != nil {
+				t.Fatalf("List slice 1: %v", err)
+			}
+			listed++
+		}
+		if listed == 0 {
+			t.Fatal("List slice 1 returned 0 entries")
+		}
+
+		dest := t.TempDir()
+		sum, err := arch2.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Slice: 1})
+		if err != nil || sum.Extracted != len(sourceFilesSHA256) {
+			t.Fatalf("Extract slice 1 = (%+v, %v)", sum, err)
+		}
+		if got := hashTree(t, dest); !maps.Equal(got, sourceFilesSHA256) {
+			t.Fatalf("slice 1 extracted hashes mismatch")
 		}
 	})
 

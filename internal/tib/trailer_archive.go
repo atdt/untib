@@ -30,7 +30,6 @@ type trailerSlice struct {
 	start      int64
 	end        int64
 	metaOffset int64
-	records    []winRecord
 }
 
 // trailerArchive reads trailer-based .tib archives (0xA2B924CE variant 0 and
@@ -87,17 +86,12 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 			}
 			c := newCursor(rawMeta[:])
 			meta := int64(c.u64Low48())
-			recs, err := readWinMetadata(segs, meta)
-			if err != nil {
-				return nil, err
-			}
 			found = append(found, trailerSlice{
 				volumes:    paths,
 				form:       formFile,
 				start:      start,
 				end:        segs.Size(),
 				metaOffset: meta,
-				records:    recs,
 			})
 		default:
 			return nil, fmt.Errorf("slice ending in %s: unknown trailer %x", paths[len(paths)-1], trailer)
@@ -146,13 +140,22 @@ func (a *trailerArchive) sliceBounds() []sliceBounds {
 }
 
 func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
-	configs, err := sliceConfigs(s.records)
+	records, err := readWinMetadata(a.segs, s.metaOffset)
 	if err != nil {
 		return nil, nil, err
 	}
-	method, cfg := sliceEncryption(s.records, configs)
+	configs, err := sliceConfigs(records)
+	if err != nil {
+		return nil, nil, err
+	}
+	method, cfg := sliceEncryption(records, configs)
+	return a.loadFileEntries(records, method, cfg, pwFunc)
+}
+
+func (a *trailerArchive) loadFileEntries(records []winRecord, method string, cfg *winConfig, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
 	var reader sizedReaderAt = a.segs
 	var listingData []byte
+	var err error
 	if method != "" {
 		if cfg == nil || len(cfg.keyBlob) == 0 {
 			return nil, nil, fmt.Errorf("the archive is encrypted (%s), but has no encryption key header", method)
@@ -179,7 +182,7 @@ func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (siz
 		reader = dr
 	} else {
 		var listings [][]byte
-		for _, rec := range s.records {
+		for _, rec := range records {
 			if rec.typ == recListing {
 				listings = append(listings, rec.data)
 			}
@@ -282,14 +285,18 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if hasSector {
 			si.Kind = "file-level"
 		}
-		configs, err := sliceConfigs(s.records)
+		records, err := readWinMetadata(a.segs, s.metaOffset)
+		if err != nil {
+			return nil, err
+		}
+		configs, err := sliceConfigs(records)
 		if err != nil {
 			return nil, err
 		}
 		if len(configs) > 0 && configs[0].timestampMs > 0 && configs[0].timestampMs < 1e14 {
 			si.Timestamp = time.UnixMilli(int64(configs[0].timestampMs)).UTC()
 		}
-		method, cfg := sliceEncryption(s.records, configs)
+		method, cfg := sliceEncryption(records, configs)
 		si.Encryption = method
 		if cfg != nil && cfg.passwordProtected {
 			si.PasswordOnly = true
@@ -311,7 +318,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			if pwForSlice != "" {
 				slicePw = StaticPassword(pwForSlice)
 			}
-			_, entries, err := a.openFileSlice(s, slicePw)
+			_, entries, err := a.loadFileEntries(records, method, cfg, slicePw)
 			if err != nil {
 				return nil, err
 			}
@@ -337,7 +344,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		}
 		if opts.Verbose {
 			si.MetaOffset = s.metaOffset
-			si.RecordCount = len(s.records)
+			si.RecordCount = len(records)
 			for _, c := range configs {
 				si.Configs = append(si.Configs, ConfigInfo{
 					Major:      c.version.major,
