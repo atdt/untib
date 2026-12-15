@@ -95,8 +95,12 @@ type DiskArchive interface {
 
 // SupportsEncryption reports whether a is a format that supports Acronis encryption.
 func SupportsEncryption(a Archive) bool {
-	_, ok := a.(*trailerArchive)
-	return ok
+	switch a.(type) {
+	case *trailerArchive, *containerArchive:
+		return true
+	default:
+		return false
+	}
 }
 
 // Open inspects path, discovers sibling volumes once, and returns the matching Archive.
@@ -111,7 +115,7 @@ func Open(path string) (Archive, error) {
 		switch magic {
 		case magicA2B9:
 			if isContainerVariant(variant) {
-				return openMacArchive(path)
+				return openContainerArchive(path)
 			}
 			if variant == variantWindows {
 				groups, err := discoverWindows(path, true)
@@ -175,6 +179,7 @@ type ExtractOptions struct {
 	OnExtract     func(path string)
 	OnSkip        func(path, reason string)
 	OnNamedStream func(path, name string)
+	OnXattr       func(path, name string)
 	Warn          WarnFunc
 }
 
@@ -183,6 +188,7 @@ type ExtractSummary struct {
 	Extracted           int
 	Skipped             int
 	SkippedNamedStreams int
+	SkippedXattrs       int
 }
 
 // DiskOptions controls random-access reads over a disk or partition image.
@@ -267,7 +273,7 @@ type InfoLayout uint8
 
 const (
 	LayoutTrailer InfoLayout = iota
-	LayoutMac
+	LayoutContainer
 	LayoutSequential
 )
 
@@ -280,10 +286,11 @@ type MapInfo struct {
 // SliceInfo summarizes one slice in an InfoReport.
 type SliceInfo struct {
 	Number            int
-	Kind              string // "", "file-level", "disk image", "base", "incremental"
+	Kind              string // "", "file-level", "disk image"
+	BackupType        string // "", "full", "base", "incremental"
 	Timestamp         time.Time
 	Volumes           []string
-	ID                []byte // Mac slice ID
+	ID                []byte // Container slice UUID
 	CatalogVolume     int    // Sequential archive catalog volume (1-based)
 	Encryption        string
 	EncryptionSkipped bool
@@ -298,9 +305,10 @@ type SliceInfo struct {
 	MetaOffset  int64
 	RecordCount int
 	Configs     []ConfigInfo
-	XML         string // Mac XML
+	XML         string // Container slice metadata XML
 
-	Maps []MapInfo
+	Disks []DiskDescriptor
+	Maps  []MapInfo
 }
 
 // InfoReport is the structured result of Archive.Info.
@@ -322,7 +330,11 @@ type InfoReport struct {
 // least one slice.
 func (r *InfoReport) SkippedEncryption() string {
 	if r.Encryption != "" {
-		if !slices.ContainsFunc(r.Slices, func(s SliceInfo) bool { return len(s.Maps) > 0 }) {
+		if r.Layout == LayoutContainer {
+			if len(r.Slices) == 0 {
+				return r.Encryption
+			}
+		} else if !slices.ContainsFunc(r.Slices, func(s SliceInfo) bool { return len(s.Maps) > 0 }) {
 			return r.Encryption
 		}
 	}

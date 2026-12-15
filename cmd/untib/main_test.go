@@ -628,3 +628,64 @@ func TestFormatRebuildSummary(t *testing.T) {
 		t.Errorf("full: got %q, want %q", got, want)
 	}
 }
+
+func TestCLIContainerInfoAndExtract(t *testing.T) {
+	fix := fixturesDir(t)
+
+	// 1. Encrypted container info without password reports "container" and
+	// suggests passing -password to list entries (not partitions).
+	encPath := filepath.Join(fix, "mac-files-aes256-password-tibpass.tib")
+	code, out, errOut := runCLI("", nil, "info", encPath)
+	if code != 0 {
+		t.Fatalf("info(enc) failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(out, "format: container") || !strings.Contains(out, "encryption: aes256 (pass -password to list entries)") {
+		t.Fatalf("unexpected encrypted container info:\n%s", out)
+	}
+	if strings.Contains(out, "partitions") {
+		t.Fatalf("encrypted file container info should not mention partitions:\n%s", out)
+	}
+
+	// Archive-wide encryption on an unlocked multi-slice container must appear
+	// above slice 1 rather than indented under the last slice.
+	encIncPath := filepath.Join(fix, "mac-files-aes256-incremental-password-tibpass.tib")
+	code, out, errOut = runCLI("", nil, "info", "-password", "tibpass", encIncPath)
+	if code != 0 {
+		t.Fatalf("info(enc-inc) failed (%d): %s", code, errOut)
+	}
+	encPos := strings.Index(out, "\nencryption: aes256\n")
+	slice1Pos := strings.Index(out, "\nslice 1:")
+	if encPos < 0 || slice1Pos < 0 || encPos > slice1Pos {
+		t.Fatalf("archive encryption must appear before slice 1:\n%s", out)
+	}
+
+	// 2. Disk-backed container info renders disk/partition descriptors without
+	// claiming reconstructible -map-offset chunk maps.
+	diskPath := filepath.Join(fix, "mac-disk.tib")
+	code, out, errOut = runCLI("", nil, "info", "-v", diskPath)
+	if code != 0 {
+		t.Fatalf("info(disk) failed (%d): %s", code, errOut)
+	}
+	for _, want := range []string{"format: container", "slice 1: full", "entries:", "disk: 1.0 GiB", "QEMU HARDDISK", "partition 1:", "Source"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("disk container info missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "-map-offset") {
+		t.Fatalf("disk container info should not print -map-offset:\n%s", out)
+	}
+
+	// 3. Extract reports skipped extended attributes on stderr.
+	filesPath := filepath.Join(fix, "mac-files.tib")
+	dest := filepath.Join(t.TempDir(), "out")
+	code, out, errOut = runCLI("", nil, "extract", "-v", filesPath, dest)
+	if code != 0 {
+		t.Fatalf("extract failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(errOut, "extended attribute") {
+		t.Fatalf("expected skipped extended attribute warning on stderr, got:\n%s", errOut)
+	}
+	if !strings.Contains(out, "extracted files: 12") {
+		t.Fatalf("unexpected extract stdout:\n%s", out)
+	}
+}

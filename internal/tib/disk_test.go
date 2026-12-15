@@ -24,6 +24,7 @@ func TestDiskParityWithRebuild(t *testing.T) {
 		partition int
 	}{
 		{"win-gpt-disk", "windows-gpt-disk.tib", "", 0, 0},
+		{"win-gpt-diff-s2", "windows-gpt-disk-differential.tib", "", 2, 0},
 		{"win-gpt-p1", "windows-gpt-disk.tib", "", 0, 1},
 		{"win-gpt-p2", "windows-gpt-disk.tib", "", 0, 2},
 		{"4468-whole-disk", "whole-disk.tib", "", 0, 0},
@@ -32,9 +33,14 @@ func TestDiskParityWithRebuild(t *testing.T) {
 		{"4468-inc-s2", "whole-disk-incremental.tib", "", 2, 0},
 		{"4468-aes256", "whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0},
 		{"win-gpt-aes256-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 2, 0},
+		{"win-whole-disk", "windows-whole-disk.tib", "", 0, 0},
+		{"win-whole-disk-inc-s2", "windows-whole-disk-incremental.tib", "", 2, 0},
+		{"win-whole-disk-aes256", "windows-whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0},
 		{"win-wide-map", "windows-whole-disk-wide-map.tib", "", 0, 0},
 		{"win-sector-by-sector", "windows-whole-disk-sector-by-sector.tib", "", 0, 0},
+		{"win-nonstop-disk-image", filepath.Join("windows-nonstop-disk", "image.data"), "", 0, 0},
 		{"fat16-uncompressed", "fat16-partition-no-compression.tib", "", 0, 0},
+		{"fat16-pw-only", "fat16-partition-password-tibpass.tib", "", 0, 0},
 		{"ntfs-partition", "ntfs-partition.tib", "", 0, 0},
 		{"win-ntfs-disk", "windows-ntfs-partition.tib", "", 0, 0},
 		{"win-ntfs-p1", "windows-ntfs-partition.tib", "", 0, 1},

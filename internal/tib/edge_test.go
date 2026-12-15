@@ -83,30 +83,6 @@ func TestWinStreamLimits(t *testing.T) {
 	}
 }
 
-func TestMacInflateChunkEnforcesLimit(t *testing.T) {
-	payload := make([]byte, 4096)
-	binary.LittleEndian.PutUint32(payload[0:4], uint32(len(payload)-4))
-	z := zlibCompress(t, payload)
-
-	if _, err := inflateMacChunk(z, 512, nil); !errors.Is(err, errDecompressedLimit) {
-		t.Fatalf("inflateMacChunk limit: got %v, want errDecompressedLimit", err)
-	}
-	got, err := inflateMacChunk(z, 8192, nil)
-	if err != nil || len(got) != len(payload) {
-		t.Fatalf("inflateMacChunk within limit: len=%d err=%v", len(got), err)
-	}
-
-	// Non-zero padding after zlib stream emits a warning.
-	padded := append(bytes.Clone(z), 0x00, 0x01)
-	var warns []string
-	if _, err := inflateMacChunk(padded, 8192, func(m string) { warns = append(warns, m) }); err != nil {
-		t.Fatalf("inflateMacChunk padded: %v", err)
-	}
-	if len(warns) != 1 || !strings.Contains(warns[0], "padding") {
-		t.Fatalf("expected padding warning, got %v", warns)
-	}
-}
-
 func TestAtomicFileIsolationAndConcurrency(t *testing.T) {
 	dir := t.TempDir()
 
@@ -492,25 +468,25 @@ func TestChunkMapValidationErrors(t *testing.T) {
 
 func TestSectorLayoutAndSelectionErrors(t *testing.T) {
 	// Multiple disks rejected
-	_, _, err := selectRebuildMaps([]SliceMap{{Kind: "disk"}, {Kind: "disk"}}, 0)
+	_, _, err := selectRebuildMaps([]SliceMap{{DiskDescriptor: DiskDescriptor{Kind: "disk"}}, {DiskDescriptor: DiskDescriptor{Kind: "disk"}}}, 0)
 	if err == nil || !strings.Contains(err.Error(), "multiple disks") {
 		t.Fatalf("multiple disks: got %v", err)
 	}
 	// Multiple partitions without disk requires -partition
-	_, _, err = selectRebuildMaps([]SliceMap{{Kind: "partition", Partition: 1}, {Kind: "partition", Partition: 2}}, 0)
+	_, _, err = selectRebuildMaps([]SliceMap{{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1}}, {DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 2}}}, 0)
 	if err == nil || !strings.Contains(err.Error(), "-partition") {
 		t.Fatalf("multiple partitions: got %v", err)
 	}
 	// Out-of-range partition
-	_, _, err = selectRebuildMaps([]SliceMap{{Kind: "partition", Partition: 1}}, 2)
+	_, _, err = selectRebuildMaps([]SliceMap{{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1}}}, 2)
 	if err == nil || !strings.Contains(err.Error(), "no partition 2") {
 		t.Fatalf("out-of-range partition: got %v", err)
 	}
 
 	// Overlapping partitions rejected
 	_, err = computePartitionLayout([]SliceMap{
-		{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 1, HasSize: true, Size: 2048},
-		{Kind: "partition", Partition: 2, HasFirstSector: true, FirstSector: 2, HasSize: true, Size: 1024},
+		{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 1, HasSize: true, Size: 2048}},
+		{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 2, HasFirstSector: true, FirstSector: 2, HasSize: true, Size: 1024}},
 	}, 512, 16384)
 	if err == nil || !strings.Contains(err.Error(), "overlapping") {
 		t.Fatalf("overlapping partitions: got %v", err)
@@ -518,7 +494,7 @@ func TestSectorLayoutAndSelectionErrors(t *testing.T) {
 
 	// Partition extending beyond disk rejected
 	_, err = computePartitionLayout([]SliceMap{
-		{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 10, HasSize: true, Size: 4096},
+		{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 10, HasSize: true, Size: 4096}},
 	}, 512, 4096)
 	if err == nil || !strings.Contains(err.Error(), "beyond the disk") {
 		t.Fatalf("partition beyond disk: got %v", err)
@@ -617,37 +593,6 @@ func TestWinParsersAndCorruptionErrors(t *testing.T) {
 	defer arch.Close()
 	if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("expected header checksum error, got %v", err)
-	}
-}
-
-func TestMacValidationErrors(t *testing.T) {
-	// Record header/trailer size mismatch rejected.
-	badRec := []byte{macFlagBoxes, 8, 0, 0, 1, 2, 3, 4, 0x78, 9, 0, 0}
-	if _, err := readMacRecord(bytes.NewReader(badRec), 0); err == nil || !strings.Contains(err.Error(), "differ") {
-		t.Fatalf("expected header/trailer mismatch, got %v", err)
-	}
-
-	// Backwards extent in Mac entry rejected.
-	nameBytes := encodeUTF16LEBytes("a.txt")
-	var body []byte
-	body = binary.LittleEndian.AppendUint32(body, 0)
-	body = binary.LittleEndian.AppendUint32(body, 4) // extent = 4 (way before end of entry)
-	body = append(body, make([]byte, 8)...)
-	body = binary.LittleEndian.AppendUint16(body, uint16(44+len(nameBytes)))
-	body = binary.LittleEndian.AppendUint16(body, uint16(len(nameBytes)/2))
-	body = append(body, 0, 0, macRegular, 0, 0, 0)
-	body = binary.LittleEndian.AppendUint64(body, 0)
-	body = append(body, make([]byte, 8)...)
-	body = binary.LittleEndian.AppendUint64(body, 0)
-	body = binary.LittleEndian.AppendUint64(body, 0)
-	body = append(body, make([]byte, 4)...)
-	body = append(body, nameBytes...)
-	body = append(body, make([]byte, 35)...)
-	body = binary.LittleEndian.AppendUint32(body, 0) // handlesSize
-	body = append(body, make([]byte, 4)...)
-	c := newCursor(body)
-	if _, err := readMacEntry(&c); err == nil || !strings.Contains(err.Error(), "invalid extent") {
-		t.Fatalf("expected invalid extent error, got %v", err)
 	}
 }
 
@@ -991,12 +936,12 @@ func TestDiskGeometryOverflow(t *testing.T) {
 
 	// 4. computePartitionLayout rejects FirstSector*sectorSize and start+Size overflow.
 	if _, err := computePartitionLayout([]SliceMap{
-		{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 1 << 55, HasSize: true, Size: 512},
+		{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: 1 << 55, HasSize: true, Size: 512}},
 	}, 512, 1<<20); err == nil || !strings.Contains(err.Error(), "beyond the disk") {
 		t.Fatalf("FirstSector*sectorSize wrap: got %v", err)
 	}
 	if _, err := computePartitionLayout([]SliceMap{
-		{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: (math.MaxInt64 / 512), HasSize: true, Size: 1024},
+		{DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, HasFirstSector: true, FirstSector: (math.MaxInt64 / 512), HasSize: true, Size: 1024}},
 	}, 512, math.MaxInt64); err == nil || !strings.Contains(err.Error(), "beyond the disk") {
 		t.Fatalf("start+Size int64 overflow: got %v", err)
 	}
@@ -1048,5 +993,108 @@ func TestDiskGeometryOverflow(t *testing.T) {
 	}
 	if len(patch) != 0 || len(warns) != 1 {
 		t.Fatalf("backupGPT wrap: patch=%d warns=%v, want empty patch and 1 warning", len(patch), warns)
+	}
+}
+
+func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
+	// Build a two-slice trailer-based archive where slice 1 is a disk image and slice 2
+	// is a file-level backup. OpenDisk and Rebuild must inspect the selected
+	// slice rather than rejecting because the last slice is file-level.
+	const sectorSize = 512
+	blk0 := bytes.Repeat([]byte{0x5A}, sectorSize)
+	chunk := buildPartitionChunk(t, 4, map[int][]byte{0: blk0}, false)
+
+	var slice1 []byte
+	chunkOff := int64(len(slice1))
+	slice1 = append(slice1, chunk...)
+
+	var mapHdr []byte
+	mapHdr = append(mapHdr, encodeUintTag(tagSectorSize, sectorSize)...)
+	mapHdr = append(mapHdr, encodeUintTag(tagClusterSectors, 1)...)
+	mapHdr = append(mapHdr, encodeUintTag(tagPerChunk, 4)...)
+	mapHdr = append(mapHdr, encodeUintTag(tagEntries, 1)...)
+	mapOff := uint64(len(slice1))
+	slice1 = append(slice1, buildChunkMapRecord(t, mapHdr, []synthMapEntry{{offset: chunkOff, size: uint32(len(chunk))}}, 12, false, false)...)
+	mapLen := uint64(len(slice1)) - mapOff
+
+	var partTags []byte
+	partTags = append(partTags, encodeUintTag(tagOffset, mapOff)...)
+	partTags = append(partTags, encodeUintTag(tagLength, mapLen)...)
+	partTags = append(partTags, encodeUintTag(tagSectorSize, sectorSize)...)
+	partTags = append(partTags, encodeUintTag(tagSectors, 4)...)
+	dir := buildSliceDirRecord(encodeUintTag(tagSliceTime, 1700000000))
+	dir = append(dir, buildSliceDirRecord(partTags)...)
+	dirOff := uint64(len(slice1))
+	slice1 = append(slice1, dir...)
+
+	var trailerTags []byte
+	trailerTags = append(trailerTags, encodeUintTag(tagOffset, dirOff)...)
+	trailerTags = append(trailerTags, encodeUintTag(tagLength, uint64(len(dir)))...)
+	slice1 = append(slice1, buildSectorTrailer(trailerTags)...)
+
+	// Slice 2: minimal file-level slice.
+	slice2Start := uint64(len(slice1))
+	var slice2 []byte
+	metaOff := slice2Start + uint64(len(slice2))
+	slice2 = append(slice2, packWinRecord(t, recConfig, buildWinConfigV52([]ConfigAttr{{Key: "k", Value: "v"}}))...)
+	slice2 = append(slice2, packWinRecord(t, recListing, buildWinListingV4(nil))...)
+	slice2 = append(slice2, packWinRecord(t, recEnd, nil)...)
+	slice2 = binary.LittleEndian.AppendUint64(slice2, metaOff)
+	slice2 = append(slice2, 0x2C, 0x8A, 0xE1, 0x94)
+
+	ak := [8]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+	vk1 := [4]byte{1, 0, 0, 1}
+	vk2 := [4]byte{2, 0, 0, 2}
+	h1 := buildWinHeader(ak, vk1, 1)
+	f1 := buildWinTrailer(h1, []trailerEntry{{vk1, uint64(len(slice1))}})
+	h2 := buildWinHeader(ak, vk2, 2)
+	f2 := buildWinTrailer(h2, []trailerEntry{{vk1, uint64(len(slice1))}, {vk2, uint64(len(slice2))}})
+
+	dirPath := t.TempDir()
+	v1Path := filepath.Join(dirPath, "mixed_full_b1_s1_v1.tib")
+	v2Path := filepath.Join(dirPath, "mixed_inc_b1_s2_v1.tib")
+	if err := os.WriteFile(v1Path, append(append(bytes.Clone(h1), slice1...), f1...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2Path, append(append(bytes.Clone(h2), slice2...), f2...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	arch, err := Open(v2Path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+	da := arch.(DiskArchive)
+
+	// Default (last) slice and explicit slice 2 are file-level -> rejected.
+	if _, err := da.OpenDisk(DiskOptions{}); err == nil {
+		t.Fatal("expected OpenDisk on default file-level slice to fail")
+	}
+	if _, err := da.OpenDisk(DiskOptions{Slice: 2}); err == nil {
+		t.Fatal("expected OpenDisk on slice 2 (file-level) to fail")
+	}
+
+	// Explicit slice 1 is a disk image -> OpenDisk and Rebuild must succeed!
+	d, err := da.OpenDisk(DiskOptions{Slice: 1})
+	if err != nil {
+		t.Fatalf("OpenDisk(Slice: 1): %v", err)
+	}
+	gotBlk := make([]byte, sectorSize)
+	if _, err := d.ReadAt(gotBlk, 0); err != nil || !bytes.Equal(gotBlk, blk0) {
+		t.Fatalf("OpenDisk(Slice: 1) ReadAt = err:%v match:%v", err, bytes.Equal(gotBlk, blk0))
+	}
+
+	outImg := filepath.Join(t.TempDir(), "slice1.img")
+	sum, err := da.Rebuild(context.Background(), RebuildOptions{Slice: 1, Output: outImg})
+	if err != nil {
+		t.Fatalf("Rebuild(Slice: 1): %v", err)
+	}
+	if sum.Size != 4*sectorSize {
+		t.Fatalf("Rebuild size = %d, want %d", sum.Size, 4*sectorSize)
+	}
+	img, err := os.ReadFile(outImg)
+	if err != nil || !bytes.Equal(img[:sectorSize], blk0) {
+		t.Fatalf("rebuilt slice 1 block 0 mismatch (err=%v)", err)
 	}
 }

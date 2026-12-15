@@ -18,17 +18,6 @@ func newCursor(data []byte) cursor {
 	return cursor{data: data}
 }
 
-func newCursorAt(data []byte, pos int) cursor {
-	if pos < 0 || pos > len(data) {
-		return cursor{
-			data: data,
-			pos:  pos,
-			err:  fmt.Errorf("cursor position %d out of range [0, %d]", pos, len(data)),
-		}
-	}
-	return cursor{data: data, pos: pos}
-}
-
 func (c *cursor) remaining() int {
 	if c.err != nil || c.pos >= len(c.data) {
 		return 0

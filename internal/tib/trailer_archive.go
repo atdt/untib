@@ -740,24 +740,36 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, re
 	return x.commit(af, path, time.Time{}, e.timestamp())
 }
 
-func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	if len(a.slices) > 0 && a.slices[len(a.slices)-1].form == formFile {
-		return RebuildSummary{}, errors.New("not a disk image")
+func (a *trailerArchive) loadDiskSlicesFor(sliceNum int, pw PasswordFunc) (loadedSectorArchive, int, error) {
+	if a.isDiskOnly() {
+		loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), pw, true)
+		return loaded, sliceNum, err
 	}
-	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
+	s, err := pickSlice(a.slices, sliceNum)
+	if err != nil {
+		return loadedSectorArchive{}, 0, err
+	}
+	if s.form != formSector {
+		return loadedSectorArchive{}, 0, errors.New("not a disk image")
+	}
+	loaded, err := loadSectorSlices(a.segs, []sliceBounds{{start: s.start, end: s.end}}, pw, true)
+	return loaded, 0, err
+}
+
+func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
+	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Password)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
+	opts.Slice = targetSlice
 	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, nil, opts)
 }
 
 func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
-	if len(a.slices) > 0 && a.slices[len(a.slices)-1].form == formFile {
-		return nil, errors.New("not a disk image")
-	}
-	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
+	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Password)
 	if err != nil {
 		return nil, err
 	}
+	opts.Slice = targetSlice
 	return openDisk(loaded.reader, loaded.slices, opts)
 }
