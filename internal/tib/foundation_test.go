@@ -242,9 +242,91 @@ func TestUnwrapKeyRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPasswordOnlySchemes(t *testing.T) {
+	md5Blob := make([]byte, 21)
+	md5Blob[0] = byte(cipherNone)
+	crcBlob := make([]byte, 5)
+	crcBlob[0] = byte(cipherPasswordCRC)
+
+	cases := []struct {
+		name string
+		blob []byte
+		want bool
+	}{
+		{"empty", nil, false},
+		{"scheme0-valid", md5Blob, true},
+		{"scheme0-short", md5Blob[:20], false},
+		{"scheme0-long", append(bytes.Clone(md5Blob), 0), false},
+		{"scheme2-valid", crcBlob, true},
+		{"scheme2-short", crcBlob[:4], false},
+		{"scheme2-long", append(bytes.Clone(crcBlob), 0), false},
+		{"aes-21-bytes", append([]byte{byte(cipherAES)}, make([]byte, 20)...), false},
+		{"gost-5-bytes", append([]byte{byte(cipherGOST)}, make([]byte, 4)...), false},
+	}
+	for _, tc := range cases {
+		if got := isPasswordOnly(tc.blob); got != tc.want {
+			t.Errorf("%s: isPasswordOnly = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestEncBlobTrimmedChecksum(t *testing.T) {
+	key := pseudoBytes(11, 32)
+	pw := "tibpass"
+	base := wrapKeyForTest(t, cipherAES, key, pw, pseudoBytes(12, 32), pseudoBytes(13, 16), "iterated", 0, 0, 0)
+	// Insert a dummy 4-byte TLV entry (tag 0x70, words=0) right before 0xff with
+	// precomputed payloads yielding ^CRC-32 values that end in 1..4 zero bytes.
+	bodyPrefix := base[:len(base)-5]
+	for _, tc := range []struct {
+		name    string
+		nonce   [4]byte
+		wantCRC uint32
+		crcLen  int
+	}{
+		{"3-byte-crc", [4]byte{0x33, 0x41, 0x91, 0x45}, 0x00123456, 3},
+		{"2-byte-crc", [4]byte{0x35, 0x37, 0x50, 0xf8}, 0x00001234, 2},
+		{"1-byte-crc", [4]byte{0x2a, 0x8c, 0x93, 0xcc}, 0x00000012, 1},
+		{"0-byte-crc", [4]byte{0x54, 0xee, 0x9f, 0x98}, 0x00000000, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := append(bytes.Clone(bodyPrefix), 0x70, 0x00, tc.nonce[0], tc.nonce[1], tc.nonce[2], tc.nonce[3], tagEnd)
+			if got := ^crc32.ChecksumIEEE(body); got != tc.wantCRC {
+				t.Fatalf("vector CRC mismatch: got 0x%08x, want 0x%08x", got, tc.wantCRC)
+			}
+			var crcBuf [4]byte
+			binary.LittleEndian.PutUint32(crcBuf[:], tc.wantCRC)
+
+			trimmed := append(bytes.Clone(body), crcBuf[:tc.crcLen]...)
+			dk, err := unwrapKey(trimmed, pw)
+			if err != nil {
+				t.Fatalf("unwrapKey(trimmed len=%d): %v", tc.crcLen, err)
+			}
+			if !bytes.Equal(dk.key, key) {
+				t.Fatal("key mismatch")
+			}
+			// Full 4-byte untrimmed form must also be accepted.
+			full := append(bytes.Clone(body), crcBuf[:]...)
+			if _, err := unwrapKey(full, pw); err != nil {
+				t.Fatalf("unwrapKey(untrimmed): %v", err)
+			}
+			// Extra trailing byte past 4-byte checksum must be rejected.
+			extra := append(bytes.Clone(full), 0)
+			if _, err := unwrapKey(extra, pw); err == nil || !strings.Contains(err.Error(), "trailing") {
+				t.Fatalf("expected trailing bytes error, got %v", err)
+			}
+		})
+	}
+}
+
 func TestUnwrapKeyErrors(t *testing.T) {
-	if _, err := unwrapKey([]byte{1, 0xff}, "pw"); err == nil || !strings.Contains(err.Error(), "truncated") {
+	if _, err := unwrapKey([]byte{1}, "pw"); err == nil || !strings.Contains(err.Error(), "truncated") {
 		t.Fatalf("expected truncated error, got %v", err)
+	}
+	if _, err := unwrapKey([]byte{1, 0x04, 0x04}, "pw"); err == nil {
+		t.Fatal("expected error for truncated TLV entry")
+	}
+	if _, err := unwrapKey([]byte{1, 0xff}, "pw"); err == nil || !strings.Contains(err.Error(), "CRC-32") {
+		t.Fatalf("expected CRC error for missing checksum, got %v", err)
 	}
 	blob := wrapKeyForTest(t, cipherAES, pseudoBytes(1, 32), "pw", pseudoBytes(2, 32), pseudoBytes(3, 16), "iterated", 0, 0, 0)
 	badCRC := bytes.Clone(blob)
@@ -256,6 +338,42 @@ func TestUnwrapKeyErrors(t *testing.T) {
 	unknown = binary.LittleEndian.AppendUint32(unknown, ^crc32.ChecksumIEEE(unknown))
 	if _, err := unwrapKey(unknown, "pw"); err == nil || !strings.Contains(err.Error(), "unsupported encryption type 9") {
 		t.Fatalf("expected unsupported cipher error, got %v", err)
+	}
+}
+
+func TestReadWinRecordEnd104(t *testing.T) {
+	valid := []byte{recEnd, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00}
+	rec, err := readWinRecord(bytes.NewReader(valid), 0, defaultMaxRecordSize)
+	if err != nil {
+		t.Fatalf("valid record 104: %v", err)
+	}
+	if rec.typ != recEnd || rec.start != 0 || rec.end != 7 || len(rec.data) != 0 {
+		t.Fatalf("unexpected record 104: %+v", rec)
+	}
+
+	// Bare 1-byte record 104 without DEFLATE stream and CRC must be rejected.
+	if _, err := readWinRecord(bytes.NewReader([]byte{recEnd}), 0, defaultMaxRecordSize); err == nil {
+		t.Fatal("expected error for truncated 1-byte record 104")
+	}
+
+	// Corrupted CRC-32 on record 104 must be rejected.
+	badCRC := []byte{recEnd, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00}
+	if _, err := readWinRecord(bytes.NewReader(badCRC), 0, defaultMaxRecordSize); err == nil || !strings.Contains(err.Error(), "CRC-32") {
+		t.Fatalf("expected CRC-32 error, got %v", err)
+	}
+
+	// Non-empty record 104 must hit the zero-byte decompression limit immediately.
+	nonEmpty := packWinRecord(t, recEnd, []byte("x"))
+	if _, err := readWinRecord(bytes.NewReader(nonEmpty), 0, defaultMaxRecordSize); !errors.Is(err, errDecompressedLimit) {
+		t.Fatalf("non-empty record 104 err = %v, want errDecompressedLimit", err)
+	}
+
+	// Missing record 104 before slice trailer must be rejected.
+	cfg := packWinRecord(t, recConfig, buildWinConfigV52(nil))
+	noEnd := append(bytes.Clone(cfg), make([]byte, fileTrailerSize)...)
+	s := trailerSlice{start: 0, end: int64(len(noEnd)), metaOffset: 0}
+	if _, err := readWinMetadata(bytes.NewReader(noEnd), s); err == nil || !strings.Contains(err.Error(), "missing end record") {
+		t.Fatalf("missing end record err = %v", err)
 	}
 }
 
