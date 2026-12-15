@@ -79,7 +79,7 @@ func winRecordTypeName(typ byte) string {
 func isAttrType(typ byte) bool { return typ >= 1 && typ <= 99 }
 
 func isRawDeflateType(typ byte) bool {
-	return isAttrType(typ) || typ == recConfig || typ == recFirstMeta || typ == recListing || typ == recDataEnd
+	return isAttrType(typ) || typ == recConfig || typ == recFirstMeta || typ == recListing || typ == recEnd || typ == recDataEnd
 }
 
 func isZlibType(typ byte) bool {
@@ -146,9 +146,6 @@ func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
 		return winRecord{}, fmt.Errorf("record at 0x%x: %w", offset, err)
 	}
 	typ := head[0]
-	if typ == recEnd {
-		return winRecord{typ: typ, start: offset, end: offset + 1}, nil
-	}
 	if isZlibType(typ) {
 		data, end, err := inflateWinStream(r, offset+1, true, maxBytes)
 		if err != nil {
@@ -157,7 +154,11 @@ func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
 		return winRecord{typ: typ, start: offset, end: end, data: data}, nil
 	}
 	if isRawDeflateType(typ) {
-		data, end, err := inflateWinStream(r, offset+1, false, maxBytes)
+		limit := maxBytes
+		if typ == recEnd {
+			limit = 0
+		}
+		data, end, err := inflateWinStream(r, offset+1, false, limit)
 		if err != nil {
 			return winRecord{}, err
 		}
@@ -173,18 +174,31 @@ func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
 	return winRecord{}, fmt.Errorf("unknown record type %d at 0x%x", typ, offset)
 }
 
-func readWinMetadata(r sizedReaderAt, offset int64) ([]winRecord, error) {
+func readWinMetadata(r sizedReaderAt, s trailerSlice) ([]winRecord, error) {
+	metaEnd := s.end - fileTrailerSize
+	if s.metaOffset < s.start || s.metaOffset >= metaEnd {
+		return nil, fmt.Errorf("metadata offset 0x%x is outside slice [0x%x, 0x%x)", s.metaOffset, s.start, metaEnd)
+	}
+	bounded := io.NewSectionReader(r, 0, metaEnd)
 	var records []winRecord
-	for p := offset; p < r.Size(); {
-		rec, err := readWinRecord(r, p, defaultMaxRecordSize)
+	var sawEnd bool
+	for p := s.metaOffset; p < metaEnd; {
+		rec, err := readWinRecord(bounded, p, defaultMaxRecordSize)
 		if err != nil {
 			return nil, err
 		}
 		records = append(records, rec)
 		if rec.typ == recEnd {
+			if rec.end != metaEnd {
+				return nil, fmt.Errorf("trailing bytes after end record at 0x%x (%d bytes before trailer)", rec.start, metaEnd-rec.end)
+			}
+			sawEnd = true
 			break
 		}
 		p = rec.end
+	}
+	if !sawEnd {
+		return nil, fmt.Errorf("missing end record (104) before slice trailer at 0x%x", metaEnd)
 	}
 	return records, nil
 }

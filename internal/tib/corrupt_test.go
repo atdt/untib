@@ -563,7 +563,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 		fa := arch.(*trailerArchive)
 		hdrLen := volumeHeaderLen(t, vol)
-		recs, err := readWinMetadata(fa.segs, fa.slices[0].metaOffset)
+		recs, err := readWinMetadata(fa.segs, fa.slices[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -603,7 +603,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 		fa := arch.(*trailerArchive)
 		s2 := fa.slices[1]
-		recs, err := readWinMetadata(fa.segs, s2.metaOffset)
+		recs, err := readWinMetadata(fa.segs, s2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -652,6 +652,105 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 		if got := hashTree(t, dest); !maps.Equal(got, sourceFilesSHA256) {
 			t.Fatalf("slice 1 extracted hashes mismatch")
+		}
+	})
+
+	t.Run("slice2-meta-offset-in-slice1-rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		copyFixtureTo(t, dir, "files.tib")
+		inc := copyFixtureTo(t, dir, "files-incremental.tib")
+
+		arch, err := Open(inc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fa := arch.(*trailerArchive)
+		s1Meta := fa.slices[0].metaOffset
+		s2 := fa.slices[1]
+		arch.Close()
+
+		// Overwrite slice 2's metadata offset in its 12-byte trailer to point
+		// at slice 1's metadata.
+		raw, err := os.ReadFile(inc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hdrLen := volumeHeaderLen(t, inc)
+		trailerOff := hdrLen + (s2.end - s2.start) - fileTrailerSize
+		binary.LittleEndian.PutUint64(raw[trailerOff:trailerOff+8], uint64(s1Meta))
+		if err := os.WriteFile(inc, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		arch2, err := Open(inc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch2.Close()
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{Slice: 2}); err == nil || !strings.Contains(err.Error(), "outside slice") {
+			t.Fatalf("Verify slice 2 err = %v, want outside-slice error", err)
+		}
+	})
+
+	t.Run("record-104-boundary-against-trailer", func(t *testing.T) {
+		// Rebuilds a single-volume trailer-based file archive with modified
+		// bytes between record 104 and the 12-byte slice trailer.
+		rewriteEnd := func(t *testing.T, mutate func(metaAndData []byte) []byte) string {
+			t.Helper()
+			src := copyFixture(t, "files-v5-aes256-password-tibpass.tib")
+			raw, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := readVolumeHeader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ft, err := readTrailer(bytes.NewReader(raw), int64(len(raw)), h)
+			if err != nil || len(ft) != 1 {
+				t.Fatalf("readTrailer: %v (len=%d)", err, len(ft))
+			}
+			data := raw[h.payloadOffset : h.payloadOffset+int64(ft[0].size)]
+			body := data[:len(data)-fileTrailerSize]
+			trailer := data[len(data)-fileTrailerSize:]
+			newBody := mutate(bytes.Clone(body))
+			newData := append(newBody, trailer...)
+			out := append(bytes.Clone(h.raw), newData...)
+			out = append(out, buildWinTrailer(h.raw, []trailerEntry{{volumeKey: h.volumeKey, size: uint64(len(newData))}})...)
+			dst := filepath.Join(t.TempDir(), "mut.tib")
+			if err := os.WriteFile(dst, out, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return dst
+		}
+
+		pw := func(string) (string, error) { return "tibpass", nil }
+
+		// Case 1: drop the final CRC byte of record 104 so it would bleed into
+		// the leading zero byte of the 12-byte trailer.
+		shortCRC := rewriteEnd(t, func(body []byte) []byte {
+			return body[:len(body)-1]
+		})
+		arch1, err := Open(shortCRC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch1.Close()
+		if _, err := arch1.Verify(context.Background(), VerifyOptions{Password: pw}); err == nil {
+			t.Fatal("expected Verify to reject record 104 missing its final CRC byte")
+		}
+
+		// Case 2: insert garbage between record 104 and the 12-byte trailer.
+		withGarbage := rewriteEnd(t, func(body []byte) []byte {
+			return append(body, 0xDE, 0xAD, 0xBE, 0xEF)
+		})
+		arch2, err := Open(withGarbage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer arch2.Close()
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{Password: pw}); err == nil || !strings.Contains(err.Error(), "trailing bytes") {
+			t.Fatalf("Verify with trailing garbage err = %v, want trailing bytes error", err)
 		}
 	})
 

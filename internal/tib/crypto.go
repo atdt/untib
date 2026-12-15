@@ -21,11 +21,13 @@ import (
 type cipherType uint8
 
 const (
-	cipherNone cipherType = 0
-	cipherAES  cipherType = 1
-	cipherGOST cipherType = 3
+	cipherNone        cipherType = 0
+	cipherAES         cipherType = 1
+	cipherPasswordCRC cipherType = 2
+	cipherGOST        cipherType = 3
 
 	passwordOnlyBlobSize = 21
+	passwordCRCBlobSize  = 5
 
 	tagIteratedKey = 0x02
 	tagVerify      = 0x04
@@ -80,19 +82,24 @@ type keySlot struct {
 }
 
 func isPasswordOnly(blob []byte) bool {
-	return len(blob) == passwordOnlyBlobSize && blob[0] == byte(cipherNone)
+	if len(blob) == 0 {
+		return false
+	}
+	switch cipherType(blob[0]) {
+	case cipherNone:
+		return len(blob) == passwordOnlyBlobSize
+	case cipherPasswordCRC:
+		return len(blob) == passwordCRCBlobSize
+	default:
+		return false
+	}
 }
 
 func parseEncBlob(blob []byte) (cipherType, []encEntry, error) {
-	if len(blob) < 6 {
+	if len(blob) < 2 {
 		return 0, nil, errors.New("encryption header is truncated")
 	}
-	body := blob[:len(blob)-4]
-	stored := binary.LittleEndian.Uint32(blob[len(blob)-4:])
-	if ^crc32.ChecksumIEEE(body) != stored {
-		return 0, nil, errors.New("encryption header CRC-32 mismatch")
-	}
-	c := newCursor(body)
+	c := newCursor(blob)
 	ct := cipherType(c.u8())
 	if _, ok := cipherSpecs[ct]; !ok {
 		return 0, nil, fmt.Errorf("unsupported encryption type %d", ct)
@@ -104,7 +111,7 @@ func parseEncBlob(blob []byte) (cipherType, []encEntry, error) {
 			return 0, nil, fmt.Errorf("encryption header: %w", c.err)
 		}
 		if tag == tagEnd {
-			return ct, entries, nil
+			break
 		}
 		words := c.u8()
 		payload := c.take((int(words) + 1) * 4)
@@ -113,6 +120,17 @@ func parseEncBlob(blob []byte) (cipherType, []encEntry, error) {
 		}
 		entries = append(entries, encEntry{tag: tag, payload: payload})
 	}
+	body := blob[:c.pos]
+	rem := blob[c.pos:]
+	if len(rem) > 4 {
+		return 0, nil, errors.New("encryption header has trailing bytes after checksum")
+	}
+	var rawCRC [4]byte
+	copy(rawCRC[:], rem)
+	if ^crc32.ChecksumIEEE(body) != binary.LittleEndian.Uint32(rawCRC[:]) {
+		return 0, nil, errors.New("encryption header CRC-32 mismatch")
+	}
+	return ct, entries, nil
 }
 
 func parseKeySlot(spec cipherSpec, tag byte, payload []byte) (keySlot, bool) {

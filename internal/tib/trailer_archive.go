@@ -140,7 +140,7 @@ func (a *trailerArchive) sliceBounds() []sliceBounds {
 }
 
 func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
-	records, err := readWinMetadata(a.segs, s.metaOffset)
+	records, err := readWinMetadata(a.segs, s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -285,7 +285,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if hasSector {
 			si.Kind = "file-level"
 		}
-		records, err := readWinMetadata(a.segs, s.metaOffset)
+		records, err := readWinMetadata(a.segs, s)
 		if err != nil {
 			return nil, err
 		}

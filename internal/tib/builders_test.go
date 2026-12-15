@@ -260,9 +260,6 @@ func wrapSingle4468Volume(stream []byte, raw bool) []byte {
 
 func packWinRecord(t *testing.T, typ byte, payload []byte) []byte {
 	t.Helper()
-	if typ == recEnd {
-		return []byte{recEnd}
-	}
 	if isZlibType(typ) {
 		return append([]byte{typ}, zlibCompress(t, payload)...)
 	}
