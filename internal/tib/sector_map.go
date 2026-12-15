@@ -8,52 +8,25 @@ import (
 	"fmt"
 	"hash/adler32"
 	"io"
-	"math"
 	"math/bits"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
-	tagOffset         uint16 = 0x00
-	tagLength         uint16 = 0x01
-	tagSectorSize     uint16 = 0x02
-	tagClusterSectors uint16 = 0x03
-	tagPerChunk       uint16 = 0x04
-	tagSectorOffset   uint16 = 0x05
-	tagEntries        uint16 = 0x06
-	tagFirstSector    uint16 = 0x11
-	tagSectors        uint16 = 0x12
-	tagClusters       uint16 = 0x14
-	tagFreeClusters   uint16 = 0x15
-	tagLabel          uint16 = 0x22
-	tagDisk           uint16 = 0x48
-	tagDiskName       uint16 = 0x58
-	tagSliceTime      uint16 = 0x60
-	tagPasswordHash   uint16 = 0x62
-	tagUncompressed   uint16 = 0x63
-	tagExtra1         uint16 = 0x69
-	tagDriveLetter    uint16 = 0x6B
-	tagDevice         uint16 = 0x81
-	tagIndexed64      uint16 = 0xC7
-	tagEncryption     uint16 = 0xC9
-	tagLabelUTF16     uint16 = 0xCB
-	tagExtra2         uint16 = 0xE9
-	tagWidePerChunkA  uint16 = 0xFA
-	tagWidePerChunkB  uint16 = 0xF4
+	tagOffset        uint16 = 0x00
+	tagLength        uint16 = 0x01
+	tagPerChunk      uint16 = 0x04
+	tagSectorOffset  uint16 = 0x05
+	tagEntries       uint16 = 0x06
+	tagSliceTime     uint16 = 0x60
+	tagPasswordHash  uint16 = 0x62
+	tagUncompressed  uint16 = 0x63
+	tagIndexed64     uint16 = 0xC7
+	tagEncryption    uint16 = 0xC9
+	tagWidePerChunkA uint16 = 0xFA
+	tagWidePerChunkB uint16 = 0xF4
 )
-
-var fsTypes = []struct {
-	tag  uint16
-	name string
-}{
-	{0x0D, "NTFS"},
-	{0x65, "FAT12"},
-	{0x0E, "FAT16"},
-	{0x0F, "FAT32"},
-}
 
 // Chunk describes one stored chunk inside a ChunkMap.
 type Chunk struct {
@@ -71,22 +44,6 @@ type ChunkMap struct {
 	Indexed      bool
 	Uncompressed bool
 	ByteOffset   int64
-}
-
-func checkedAddInt64(a, b uint64) (int64, bool) {
-	sum, carry := bits.Add64(a, b, 0)
-	if carry != 0 || sum > math.MaxInt64 {
-		return 0, false
-	}
-	return int64(sum), true
-}
-
-func checkedMulInt64(a, b uint64) (int64, bool) {
-	hi, lo := bits.Mul64(a, b)
-	if hi != 0 || lo > math.MaxInt64 {
-		return 0, false
-	}
-	return int64(lo), true
 }
 
 // MinImageSize returns the minimum image size implied by the last stored chunk,
@@ -136,141 +93,18 @@ type sliceBounds struct {
 	end   int64
 }
 
-func readTags(buf []byte) (map[uint16][]byte, error) {
-	c := newCursor(buf)
-	out := make(map[uint16][]byte)
-	for c.remaining() > 0 {
-		tag := c.u16()
-		length := int(c.u8())
-		if length&0x80 != 0 {
-			length = (length&0x7F)<<8 | int(c.u8())
-		}
-		val := c.take(length)
-		if c.err != nil {
-			return nil, c.err
-		}
-		out[tag] = val
-	}
-	return out, nil
-}
-
-func decodeUintLE(b []byte) uint64 {
-	var buf [8]byte
-	copy(buf[:], b)
-	return binary.LittleEndian.Uint64(buf[:])
-}
-
-func tagUint(tags map[uint16][]byte, tag uint16) (uint64, bool) {
-	raw, ok := tags[tag]
-	if !ok {
-		return 0, false
-	}
-	return decodeUintLE(raw), true
-}
-
-func decode8BitLabel(raw []byte) string {
-	if utf8.Valid(raw) {
-		return string(raw)
-	}
-	runes := make([]rune, len(raw))
-	for i, b := range raw {
-		runes[i] = rune(b)
-	}
-	return string(runes)
-}
-
-func decodeASCIIReplace(raw []byte) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, c := range raw {
-		if c < 0x80 {
-			b.WriteByte(c)
-		} else {
-			b.WriteRune(utf8.RuneError)
-		}
-	}
-	return b.String()
-}
-
-func decodeDrive(tags map[uint16][]byte) string {
-	letter := bytes.TrimRight(tags[tagDriveLetter], "\x00")
-	if len(letter) == 1 && ((letter[0] >= 'a' && letter[0] <= 'z') || (letter[0] >= 'A' && letter[0] <= 'Z')) {
-		return string(letter) + ":"
-	}
-	return ""
-}
-
-func volumeLabel(tags map[uint16][]byte, fsType string) string {
-	if label := decodeUTF16LELabel(tags[tagLabelUTF16]); label != "" {
-		return label
-	}
-	raw := tags[tagLabel]
-	if fsType == "NTFS" {
-		return decodeUTF16LELabel(raw)
-	}
-	if strings.HasPrefix(fsType, "FAT") {
-		if len(raw) > 11 {
-			raw = raw[:11]
-		}
-		replaced := bytes.ReplaceAll(raw, []byte{0}, []byte{' '})
-		return strings.TrimRight(decode8BitLabel(replaced), " ")
-	}
-	return strings.TrimRight(decode8BitLabel(raw), "\x00 ")
-}
-
-func decodeLabel(tags map[uint16][]byte, fsType, drive string) string {
-	var parts []string
-	if lbl := volumeLabel(tags, fsType); lbl != "" {
-		parts = append(parts, lbl)
-	}
-	if raw := tags[tagDiskName]; len(raw) > 0 {
-		if s := strings.TrimRight(decodeASCIIReplace(raw), "\x00"); s != "" {
-			parts = append(parts, s)
-		}
-	}
-	if raw := tags[tagDevice]; len(raw) > 1 {
-		n := int(raw[0])
-		body := raw
-		if n < len(raw) {
-			body = raw[1 : 1+n]
-		}
-		device := strings.TrimRight(decodeASCIIReplace(body), "\x00")
-		if device != "" && device != strings.TrimSuffix(drive, ":") {
-			parts = append(parts, device)
-		}
-	}
-	return strings.Join(parts, ", ")
-}
-
-func usedSize(tags map[uint16][]byte, sectorSize uint64, hasSectorSize bool) (int64, bool) {
-	total, okT := tagUint(tags, tagClusters)
-	free, okF := tagUint(tags, tagFreeClusters)
-	if !okT || !okF || free > total || !hasSectorSize || sectorSize == 0 {
-		return 0, false
-	}
-	spc, ok := tagUint(tags, tagClusterSectors)
-	if !ok {
-		spc = 1
-	}
-	if spc == 0 {
-		return 0, false
-	}
-	clusterBytes, ok := checkedMulInt64(sectorSize, spc)
-	if !ok {
-		return 0, false
-	}
-	return checkedMulInt64(total-free, uint64(clusterBytes))
-}
-
 func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool, error) {
-	if _, ok := tags[tagExtra1]; ok {
+	if isNonDiskRecord(tags) {
 		return SliceMap{}, false, nil
 	}
-	if _, ok := tags[tagExtra2]; ok {
-		return SliceMap{}, false, nil
+	offset, okOff, err := tagUint(tags, tagOffset)
+	if err != nil {
+		return SliceMap{}, false, err
 	}
-	offset, okOff := tagUint(tags, tagOffset)
-	length, okLen := tagUint(tags, tagLength)
+	length, okLen, err := tagUint(tags, tagLength)
+	if err != nil {
+		return SliceMap{}, false, err
+	}
 	if !okOff || !okLen || length == 0 {
 		return SliceMap{}, false, nil
 	}
@@ -278,83 +112,39 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool, error) {
 	if !ok {
 		return SliceMap{}, false, fmt.Errorf("map range 0x%x+0x%x overflows", offset, length)
 	}
-
-	sectorSize, hasSectorSize := tagUint(tags, tagSectorSize)
-	sectors, hasSectors := tagUint(tags, tagSectors)
-	var size int64
-	hasSize := hasSectorSize && hasSectors
-	if hasSize {
-		size, ok = checkedMulInt64(sectorSize, sectors)
-		if !ok {
-			return SliceMap{}, false, fmt.Errorf("image size (%d * %d) overflows", sectorSize, sectors)
-		}
+	desc, err := decodeDiskDescriptor(tags)
+	if err != nil {
+		return SliceMap{}, false, err
 	}
-
-	kind := "partition"
-	if _, ok := tags[tagDisk]; ok {
-		kind = "disk"
-	}
-	var drive string
-	var used int64
-	var hasUsed bool
-	if kind == "partition" {
-		drive = decodeDrive(tags)
-		used, hasUsed = usedSize(tags, sectorSize, hasSectorSize)
-	}
-	var fsType string
-	for _, ft := range fsTypes {
-		if _, ok := tags[ft.tag]; ok {
-			fsType = ft.name
-			break
-		}
-	}
-	firstSector, hasFirst := tagUint(tags, tagFirstSector)
 	var diskSectorSize int64
-	if kind == "disk" && hasSectorSize {
-		if sectorSize > math.MaxInt64 {
-			return SliceMap{}, false, fmt.Errorf("sector size %d overflows", sectorSize)
-		}
-		diskSectorSize = int64(sectorSize)
+	if desc.Kind == "disk" && desc.HasSectorSize {
+		diskSectorSize = desc.SectorSize
 	}
 
 	return SliceMap{
-		Kind:           kind,
+		Kind:           desc.Kind,
 		MapOffset:      int64(offset),
 		MapEnd:         mapEnd,
-		Size:           size,
-		HasSize:        hasSize,
-		Label:          decodeLabel(tags, fsType, drive),
-		UsedSize:       used,
-		HasUsedSize:    hasUsed,
-		FSType:         fsType,
-		Drive:          drive,
-		FirstSector:    firstSector,
-		HasFirstSector: hasFirst,
+		Size:           desc.Size,
+		HasSize:        desc.HasSize,
+		Label:          desc.displayLabel(),
+		UsedSize:       desc.UsedSize,
+		HasUsedSize:    desc.HasUsedSize,
+		FSType:         desc.FSType,
+		Drive:          desc.Drive,
+		FirstSector:    desc.FirstSector,
+		HasFirstSector: desc.HasFirstSector,
 		DiskSectorSize: diskSectorSize,
 	}, true, nil
 }
 
 func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
-	c := newCursor(data)
 	var out []sectorSlice
 	partNum := 0
-	for c.remaining() > 0 {
-		size := int(c.u16())
-		if c.err != nil {
-			return nil, fmt.Errorf("malformed slice directory: %w", c.err)
-		}
-		if size < 2 {
-			return nil, fmt.Errorf("malformed slice directory: record size %d", size)
-		}
-		raw := c.take(size - 2)
-		if c.err != nil {
-			return nil, fmt.Errorf("malformed slice directory: %w", c.err)
-		}
-		tags, err := readTags(raw)
-		if err != nil {
-			return nil, fmt.Errorf("malformed slice directory: %w", err)
-		}
-		if ts, ok := tagUint(tags, tagSliceTime); ok {
+	err := forEachTaggedRecord(data, func(tags map[uint16][]byte) error {
+		if ts, ok, err := tagUint(tags, tagSliceTime); err != nil {
+			return err
+		} else if ok {
 			var t time.Time
 			if ts > 0 {
 				t = time.Unix(int64(ts), 0).UTC()
@@ -362,7 +152,7 @@ func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
 			out = append(out, sectorSlice{timestamp: t})
 			partNum = 0
 		} else if sm, ok, err := parseSliceMap(tags); err != nil {
-			return nil, fmt.Errorf("malformed slice directory: %w", err)
+			return err
 		} else if ok {
 			if len(out) == 0 {
 				out = append(out, sectorSlice{})
@@ -374,6 +164,10 @@ func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
 			last := len(out) - 1
 			out[last].maps = append(out[last].maps, sm)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("malformed slice directory: %w", err)
 	}
 	if slices.ContainsFunc(out, func(s sectorSlice) bool { return len(s.maps) > 0 }) {
 		return out, nil
@@ -433,33 +227,47 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 	}
 	tags := make(map[uint16]uint64, len(rawTags))
 	for k, v := range rawTags {
-		tags[k] = decodeUintLE(v)
+		if val, err := decodeUintLE(v); err == nil {
+			tags[k] = val
+		}
 	}
 
-	sectorSize, okSS := tags[tagSectorSize]
-	nEntries, okN := tags[tagEntries]
+	sectorSize, okSS, err := tagUint(rawTags, tagSectorSize)
+	if err != nil {
+		return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+	}
+	nEntries, okN, err := tagUint(rawTags, tagEntries)
+	if err != nil {
+		return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+	}
 	if !okSS || !okN {
 		return nil, fmt.Errorf("chunk map at 0x%x is missing required tags", start)
 	}
-	clusterSectors, hasCluster := tags[tagClusterSectors]
+	clusterSectors, hasCluster, err := tagUint(rawTags, tagClusterSectors)
+	if err != nil {
+		return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+	}
 	if !hasCluster {
 		clusterSectors = 1
 	}
 
-	_, hasWideA := tags[tagWidePerChunkA]
-	_, hasWideB := tags[tagWidePerChunkB]
+	_, hasWideA := rawTags[tagWidePerChunkA]
+	_, hasWideB := rawTags[tagWidePerChunkB]
 	hasWide := hasWideA || hasWideB
 	indexed := !hasCluster && !hasWide
 
 	var width int
 	var perChunk uint64
 	if indexed {
-		if _, ok := tags[tagIndexed64]; ok {
+		if _, ok := rawTags[tagIndexed64]; ok {
 			width = 20
 		} else {
 			width = 16
 		}
-		perChunk = tags[tagPerChunk]
+		perChunk, _, err = tagUint(rawTags, tagPerChunk)
+		if err != nil {
+			return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+		}
 	} else {
 		if hasWide {
 			width = 20
@@ -467,7 +275,11 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 			width = 12
 		}
 		for _, t := range []uint16{tagWidePerChunkA, tagWidePerChunkB, tagPerChunk} {
-			if v, ok := tags[t]; ok {
+			v, ok, err := tagUint(rawTags, t)
+			if err != nil {
+				return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+			}
+			if ok {
 				perChunk = v
 				break
 			}
@@ -485,7 +297,11 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 	if perChunk > uint64(defaultMaxRecordSize)/stride {
 		return nil, fmt.Errorf("chunk map at 0x%x has invalid geometry", start)
 	}
-	byteOffset, ok := checkedMulInt64(tags[tagSectorOffset], sectorSize)
+	sectorOffset, _, err := tagUint(rawTags, tagSectorOffset)
+	if err != nil {
+		return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+	}
+	byteOffset, ok := checkedMulInt64(sectorOffset, sectorSize)
 	if !ok {
 		return nil, fmt.Errorf("chunk map at 0x%x has invalid sector offset", start)
 	}
@@ -494,7 +310,7 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 	}
 	tableSize := int64(nEntries) * int64(width)
 
-	_, uncompressed := tags[tagUncompressed]
+	_, uncompressed := rawTags[tagUncompressed]
 	body := raw[1+hdrLen:]
 	var table []byte
 	if uncompressed {

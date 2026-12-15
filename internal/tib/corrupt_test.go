@@ -202,8 +202,14 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				var okOff, okLen bool
-				dirOff, okOff = tagUint(tags, tagOffset)
-				dirLen, okLen = tagUint(tags, tagLength)
+				dirOff, okOff, err = tagUint(tags, tagOffset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dirLen, okLen, err = tagUint(tags, tagLength)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if !okOff || !okLen || dirLen < 2 {
 					t.Fatalf("missing slice directory tags in %s", tc.fixture)
 				}
