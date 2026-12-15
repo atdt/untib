@@ -86,11 +86,6 @@ func isZlibType(typ byte) bool {
 	return typ == recBlockMap || typ == recBlob || typ == recBlobSuffix
 }
 
-type sizedReaderAt interface {
-	io.ReaderAt
-	Size() int64
-}
-
 type winRecord struct {
 	typ   byte
 	start int64

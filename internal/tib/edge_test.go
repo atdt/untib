@@ -964,19 +964,19 @@ func TestDiskGeometryOverflow(t *testing.T) {
 		binary.LittleEndian.PutUint64(b[:], v)
 		return b[:]
 	}
-	if _, ok := usedSize(map[uint16][]byte{
+	if _, ok, err := usedSize(map[uint16][]byte{
 		tagClusters:       u16Bytes(10),
 		tagFreeClusters:   u16Bytes(0),
 		tagClusterSectors: u16Bytes(1 << 55),
-	}, 512, true); ok {
-		t.Fatal("usedSize should return false when sectorSize*spc overflows")
+	}, 512, true); ok || err != nil {
+		t.Fatalf("usedSize should return false when sectorSize*spc overflows (ok=%v err=%v)", ok, err)
 	}
-	if _, ok := usedSize(map[uint16][]byte{
+	if _, ok, err := usedSize(map[uint16][]byte{
 		tagClusters:       u16Bytes(1 << 54),
 		tagFreeClusters:   u16Bytes(0),
 		tagClusterSectors: u16Bytes(1),
-	}, 512, true); ok {
-		t.Fatal("usedSize should return false when (total-free)*clusterBytes overflows")
+	}, 512, true); ok || err != nil {
+		t.Fatalf("usedSize should return false when (total-free)*clusterBytes overflows (ok=%v err=%v)", ok, err)
 	}
 
 	// 3. ChunkMap.MinImageSize returns false on block or byte overflow.

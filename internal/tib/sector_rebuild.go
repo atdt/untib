@@ -88,8 +88,14 @@ func sliceDirsFromTags(r io.ReaderAt, tags map[uint16][]byte) ([]sectorSlice, er
 	if len(tags) == 0 {
 		return nil, nil
 	}
-	off, okOff := tagUint(tags, tagOffset)
-	length, okLen := tagUint(tags, tagLength)
+	off, okOff, err := tagUint(tags, tagOffset)
+	if err != nil {
+		return nil, fmt.Errorf("slice directory trailer: %w", err)
+	}
+	length, okLen, err := tagUint(tags, tagLength)
+	if err != nil {
+		return nil, fmt.Errorf("slice directory trailer: %w", err)
+	}
 	if !okOff || !okLen || length == 0 {
 		return nil, nil
 	}

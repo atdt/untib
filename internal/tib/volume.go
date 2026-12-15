@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"hash/adler32"
 	"io"
+	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -539,6 +541,27 @@ type segment struct {
 	path   string
 	start  int64
 	length int64
+}
+
+type sizedReaderAt interface {
+	io.ReaderAt
+	Size() int64
+}
+
+func checkedAddInt64(a, b uint64) (int64, bool) {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 || sum > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(sum), true
+}
+
+func checkedMulInt64(a, b uint64) (int64, bool) {
+	hi, lo := bits.Mul64(a, b)
+	if hi != 0 || lo > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(lo), true
 }
 
 // segments concatenates file ranges into a single random-access io.ReaderAt.

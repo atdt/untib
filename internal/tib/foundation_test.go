@@ -14,6 +14,7 @@ import (
 	"hash/adler32"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -782,5 +783,246 @@ func TestDiscoverWindowsFullArchiveIDAndPayloadOffset(t *testing.T) {
 	}
 	if _, err := discoverWindows(pBad, true); err == nil {
 		t.Fatal("expected error for payloadOffset < headerLength")
+	}
+}
+
+func TestForEachTaggedRecord(t *testing.T) {
+	// Empty input produces zero records.
+	count := 0
+	if err := forEachTaggedRecord(nil, func(map[uint16][]byte) error {
+		count++
+		return nil
+	}); err != nil || count != 0 {
+		t.Fatalf("empty input: count=%d err=%v", count, err)
+	}
+
+	// Valid sequence with short and two-byte-length (>=0x80) values.
+	longVal := bytes.Repeat([]byte("A"), 200)
+	var data []byte
+	data = append(data, buildSliceDirRecord(encodeUintTag(0x0002, 512))...)
+	data = append(data, buildSliceDirRecord(encodeTag(0x0022, longVal))...)
+
+	var got []map[uint16][]byte
+	if err := forEachTaggedRecord(data, func(tags map[uint16][]byte) error {
+		got = append(got, tags)
+		return nil
+	}); err != nil {
+		t.Fatalf("valid records: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2", len(got))
+	}
+	if v, ok, err := tagUint(got[0], 0x0002); err != nil || !ok || v != 512 {
+		t.Fatalf("record 0 tag 0x02 = (%d, %v, %v), want (512, true, nil)", v, ok, err)
+	}
+	if !bytes.Equal(got[1][0x0022], longVal) {
+		t.Fatalf("record 1 tag 0x22 mismatch (len=%d)", len(got[1][0x0022]))
+	}
+
+	// Trailing zero bytes beyond 8 fit in uint64; nonzero bytes beyond 8 fail.
+	padded := []byte{0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	if v, err := decodeUintLE(padded); err != nil || v != 24576 {
+		t.Fatalf("decodeUintLE(zero-padded 9 bytes) = (%d, %v), want (24576, nil)", v, err)
+	}
+	overflow9 := []byte{0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01} // 2^64 + 24576
+	if _, err := decodeUintLE(overflow9); err == nil {
+		t.Fatal("expected error for 9-byte integer with nonzero high byte")
+	}
+	badDir := buildSliceDirRecord(
+		append(
+			append(encodeUintTag(tagOffset, 0x100), encodeUintTag(tagLength, 0x40)...),
+			append(encodeUintTag(tagSectorSize, 512), encodeTag(tagSectors, overflow9)...)...,
+		),
+	)
+	if _, err := parseSliceDirectory(badDir); err == nil {
+		t.Fatal("expected parseSliceDirectory to reject >64-bit sector count")
+	}
+
+	// Callback error stops iteration and is returned.
+	sentinel := errors.New("stop")
+	calls := 0
+	err := forEachTaggedRecord(data, func(map[uint16][]byte) error {
+		calls++
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) || calls != 1 {
+		t.Fatalf("callback error: calls=%d err=%v", calls, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"truncated length prefix", []byte{0x04}},
+		{"zero record size", []byte{0x00, 0x00}},
+		{"record size 1", []byte{0x01, 0x00}},
+		{"truncated record body", []byte{0x10, 0x00, 0x02, 0x00, 0x02}},
+		{"malformed inner tag", []byte{0x06, 0x00, 0x02, 0x00, 0x05, 0x00}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := forEachTaggedRecord(tc.raw, func(map[uint16][]byte) error { return nil }); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestParseDiskParameters(t *testing.T) {
+	// Odd-length UTF-16LE label "WIN" (final zero high byte omitted).
+	oddUTF16 := []byte{'W', 0, 'I', 0, 'N'}
+	partUUID := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	// GUID 00112233-4455-6677-8899-aabbccddeeff in mixed-endian wire order.
+	sliceGUID := []byte{
+		0x33, 0x22, 0x11, 0x00,
+		0x55, 0x44,
+		0x77, 0x66,
+		0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+	}
+	wantSliceUUID := []byte{
+		0x00, 0x11, 0x22, 0x33,
+		0x44, 0x55,
+		0x66, 0x77,
+		0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+	}
+
+	var raw []byte
+	// Disk record.
+	var disk []byte
+	disk = append(disk, encodeTag(tagDisk, nil)...)
+	disk = append(disk, encodeUintTag(tagSectorSize, 512)...)
+	disk = append(disk, encodeUintTag(tagSectors, 204800)...)
+	disk = append(disk, encodeTag(tagDiskName, []byte("APPLE SSD\x00"))...)
+	disk = append(disk, encodeTag(tagDevice, []byte{5, 'd', 'i', 's', 'k', '4'})...)
+	raw = append(raw, buildSliceDirRecord(disk)...)
+
+	// Disk group and auxiliary records must be skipped.
+	raw = append(raw, buildSliceDirRecord(encodeTag(tagDiskGroup, nil))...)
+	raw = append(raw, buildSliceDirRecord(encodeTag(tagAuxRecord, nil))...)
+
+	// Partition 1: FAT32 with 11-byte OEM label and device name.
+	var p1 []byte
+	p1 = append(p1, encodeTag(0x0F, nil)...)
+	p1 = append(p1, encodeUintTag(tagSectorSize, 512)...)
+	p1 = append(p1, encodeUintTag(tagFirstSector, 40)...)
+	p1 = append(p1, encodeUintTag(tagSectors, 4096)...)
+	p1 = append(p1, encodeTag(tagLabel, []byte("EFI\x00       EXTRA"))...)
+	p1 = append(p1, encodeTag(tagDevice, []byte{7, 'd', 'i', 's', 'k', '4', 's', '1'})...)
+	raw = append(raw, buildSliceDirRecord(p1)...)
+
+	// Partition 2: NTFS with odd-length UTF-16LE label overriding tag 0x22,
+	// drive letter matching device, and cluster usage.
+	var p2 []byte
+	p2 = append(p2, encodeTag(0x0D, nil)...)
+	p2 = append(p2, encodeUintTag(tagSectorSize, 512)...)
+	p2 = append(p2, encodeUintTag(tagClusterSectors, 8)...)
+	p2 = append(p2, encodeUintTag(tagFirstSector, 4136)...)
+	p2 = append(p2, encodeUintTag(tagSectors, 100000)...)
+	p2 = append(p2, encodeUintTag(tagClusters, 1000)...)
+	p2 = append(p2, encodeUintTag(tagFreeClusters, 250)...)
+	p2 = append(p2, encodeTag(tagLabel, []byte{'O', 0, 'L', 0, 'D', 0})...)
+	p2 = append(p2, encodeTag(tagLabelUTF16, oddUTF16)...)
+	p2 = append(p2, encodeTag(tagDriveLetter, []byte{'C', 0})...)
+	p2 = append(p2, encodeTag(tagDevice, []byte{1, 'C'})...)
+	raw = append(raw, buildSliceDirRecord(p2)...)
+
+	// Partition 3: non-Windows FS with UTF-8 label and per-record UUID.
+	var p3 []byte
+	p3 = append(p3, encodeUintTag(tagSectorSize, 512)...)
+	p3 = append(p3, encodeUintTag(tagFirstSector, 104136)...)
+	p3 = append(p3, encodeUintTag(tagSectors, 80000)...)
+	p3 = append(p3, encodeTag(tagLabel, []byte("Macintosh HD\x00"))...)
+	p3 = append(p3, encodeTag(tagDevice, []byte{7, 'd', 'i', 's', 'k', '4', 's', '2'})...)
+	p3 = append(p3, encodeTag(tagUUID, partUUID)...)
+	raw = append(raw, buildSliceDirRecord(p3)...)
+
+	// Trailing slice UUID record.
+	raw = append(raw, buildSliceDirRecord(encodeTag(tagUUID, sliceGUID))...)
+
+	got, err := parseDiskParameters(raw)
+	if err != nil {
+		t.Fatalf("parseDiskParameters: %v", err)
+	}
+	if !bytes.Equal(got.SliceUUID, wantSliceUUID) {
+		t.Fatalf("SliceUUID = %x, want %x", got.SliceUUID, wantSliceUUID)
+	}
+	if len(got.Entries) != 4 {
+		t.Fatalf("len(Entries) = %d, want 4", len(got.Entries))
+	}
+
+	d := got.Entries[0]
+	if d.Kind != "disk" || d.Partition != 0 || !d.HasSectorSize || d.SectorSize != 512 || !d.HasSize || d.Size != 204800*512 || d.Label != "" || d.Model != "APPLE SSD" || d.Device != "disk4" || d.displayLabel() != "APPLE SSD, disk4" {
+		t.Fatalf("disk entry = %+v", d)
+	}
+	e1 := got.Entries[1]
+	if e1.Kind != "partition" || e1.Partition != 1 || e1.FSType != "FAT32" || !e1.HasFirstSector || e1.FirstSector != 40 || e1.Size != 4096*512 || e1.Label != "EFI" || e1.Model != "" || e1.Device != "disk4s1" || e1.displayLabel() != "EFI, disk4s1" {
+		t.Fatalf("partition 1 = %+v", e1)
+	}
+	e2 := got.Entries[2]
+	if e2.Kind != "partition" || e2.Partition != 2 || e2.FSType != "NTFS" || e2.Drive != "C:" || e2.Device != "C" || e2.Label != "WIN" || e2.displayLabel() != "WIN" || !e2.HasUsedSize || e2.UsedSize != 750*8*512 {
+		t.Fatalf("partition 2 = %+v", e2)
+	}
+	e3 := got.Entries[3]
+	if e3.Kind != "partition" || e3.Partition != 3 || e3.FSType != "" || e3.Label != "Macintosh HD" || e3.Device != "disk4s2" || e3.displayLabel() != "Macintosh HD, disk4s2" || !bytes.Equal(e3.UUID, partUUID) {
+		t.Fatalf("partition 3 = %+v", e3)
+	}
+
+	// Real 300-byte resident attribute 0xa0 vector from mac-disk.tib.
+	realMacAttrA0, err := hex.DecodeString(
+		"51000200020002070003000004120003000020480000490001054a00013f4b00" +
+			"01fe58000d51454d5520484152444449534b810006056469736b349800000680" +
+			"1046b1c4dba6cc624f95d9d242190fb281c60002000200020300010808000011" +
+			"000128120003b0ff1f130003b0ff1f140003f6ff03150003cfdb03230008e192" +
+			"32a61d310f23270001112800010b2f000200083800003c0001af450001016a00" +
+			"101b37a46b2c28d6489c2177b870a4f00d6b0000810008076469736b347331a5" +
+			"0000b60010005346480000aa11aa1100306543ecacc10000c200022304c80003" +
+			"388201cb000b53006f0075007200630065d8000600100000ff07d90006001000" +
+			"00ff07da000600200000ff03dc000400200080dd0001091500a0001017acf460" +
+			"3e210442a40356d6213d8a52",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realGot, err := parseDiskParameters(realMacAttrA0)
+	if err != nil {
+		t.Fatalf("parseDiskParameters(mac-disk 0xa0): %v", err)
+	}
+	if len(realGot.Entries) != 2 {
+		t.Fatalf("mac-disk len(Entries) = %d, want 2", len(realGot.Entries))
+	}
+	rd := realGot.Entries[0]
+	if rd.Kind != "disk" || rd.SectorSize != 512 || rd.Sectors != 2097152 || rd.Size != 2097152*512 || rd.Label != "" || rd.Model != "QEMU HARDDISK" || rd.Device != "disk4" {
+		t.Fatalf("mac-disk disk entry = %+v", rd)
+	}
+	rp := realGot.Entries[1]
+	if rp.Kind != "partition" || rp.Partition != 1 || rp.SectorSize != 512 || rp.FirstSector != 40 || rp.Sectors != 2097072 || rp.Size != 2097072*512 || !rp.HasUsedSize || rp.UsedSize != (262134-252879)*8*512 || rp.Label != "Source" || rp.Model != "" || rp.Device != "disk4s1" {
+		t.Fatalf("mac-disk partition entry = %+v", rp)
+	}
+	wantRealUUID, _ := hex.DecodeString("60f4ac17213e4204a40356d6213d8a52")
+	if !bytes.Equal(realGot.SliceUUID, wantRealUUID) {
+		t.Fatalf("mac-disk SliceUUID = %x, want %x", realGot.SliceUUID, wantRealUUID)
+	}
+
+	// Malformed variations of disk parameters must be rejected.
+	uuidRec := buildSliceDirRecord(encodeTag(tagUUID, sliceGUID))
+	diskRec := buildSliceDirRecord(disk)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"missing trailing slice UUID", diskRec},
+		{"slice UUID before disk record", append(bytes.Clone(uuidRec), diskRec...)},
+		{"15-byte slice UUID", append(bytes.Clone(diskRec), buildSliceDirRecord(encodeTag(tagUUID, sliceGUID[:15]))...)},
+		{"UUID record alone", uuidRec},
+		{"unrecognized record", append(buildSliceDirRecord(encodeUintTag(0x9999, 1)), uuidRec...)},
+		{"truncated device length", append(buildSliceDirRecord(append(encodeTag(tagDisk, nil), encodeTag(tagDevice, []byte{5, 'd'})...)), uuidRec...)},
+		{"sector*sectors overflow", append(buildSliceDirRecord(append(encodeUintTag(tagSectorSize, 512), encodeUintTag(tagSectors, 1<<54)...)), uuidRec...)},
+		{"sector size overflow", append(buildSliceDirRecord(encodeUintTag(tagSectorSize, uint64(math.MaxInt64)+1)), uuidRec...)},
+		{"malformed record framing", []byte{0x01, 0x00}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseDiskParameters(tc.data); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
 	}
 }
