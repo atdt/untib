@@ -252,6 +252,266 @@ func TestRealMacFixtures(t *testing.T) {
 	}
 }
 
+func TestRealMacMultiFlushAndResumed(t *testing.T) {
+	tibPath := filepath.Join(fixturesDir(t), "mac-files-20000-killed-resumed.tib")
+	metaRaw, err := os.ReadFile(tibPath + ".metadata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify the metadata stream exercises multi-flush non-root 0x40 subtrees,
+	// tag 0x0c incomplete session termination, tag 0x4a part limits across
+	// sessions, multiple 0x50 link records, and tag 0x48 intermediate-slice
+	// invalidation.
+	us, err := openUnitStream(bytes.NewReader(metaRaw))
+	if err != nil {
+		t.Fatalf("openUnitStream: %v", err)
+	}
+	scan, err := us.scanMetadataStream()
+	if err != nil {
+		t.Fatalf("scanMetadataStream: %v", err)
+	}
+	sessions, incomplete, err := parseMetadataSessions(scan)
+	if err != nil {
+		t.Fatalf("parseMetadataSessions: %v", err)
+	}
+	if incomplete {
+		t.Fatal("parseMetadataSessions reported incomplete on resumed archive")
+	}
+	if len(sessions) != 4 {
+		t.Fatalf("len(sessions) = %d, want 4", len(sessions))
+	}
+	nonRootPaths := 0
+	for _, st := range sessions[0].subtrees {
+		if st.rootID != 0 && len(st.path) > 0 {
+			nonRootPaths++
+		}
+	}
+	if len(sessions[0].subtrees) != 29 || nonRootPaths == 0 || len(sessions[0].unitIndex) != 5 {
+		t.Fatalf("session 1 metadata: subtrees=%d nonRootPaths=%d unitIndex=%d",
+			len(sessions[0].subtrees), nonRootPaths, len(sessions[0].unitIndex))
+	}
+	if len(sessions[1].partLimits) == 0 || len(sessions[1].links) != 2 {
+		t.Fatalf("session 2 metadata: partLimits=%d links=%d", len(sessions[1].partLimits), len(sessions[1].links))
+	}
+	if len(sessions[2].subtrees) != 36 || len(sessions[2].partLimits) == 0 || len(sessions[2].links) != 6 {
+		t.Fatalf("session 3 metadata: subtrees=%d partLimits=%d links=%d",
+			len(sessions[2].subtrees), len(sessions[2].partLimits), len(sessions[2].links))
+	}
+	if !slices.Equal(sessions[3].invalidated, []uint64{20106}) {
+		t.Fatalf("session 4 invalidated = %v, want [20106]", sessions[3].invalidated)
+	}
+
+	// The 655,232-byte prefix ends cleanly on a unit boundary inside session 2
+	// with no session terminator (identical to the killed-mid-backup stream).
+	// Committed slice 1 remains readable with a warning; whole-archive Verify fails.
+	const killedMetaPrefixLen = 655232
+	if len(metaRaw) <= killedMetaPrefixLen {
+		t.Fatalf("metadata length %d <= %d", len(metaRaw), killedMetaPrefixLen)
+	}
+	usKilled, err := openUnitStream(bytes.NewReader(metaRaw[:killedMetaPrefixLen]))
+	if err != nil {
+		t.Fatalf("openUnitStream(killed prefix): %v", err)
+	}
+	killedScan, err := usKilled.scanMetadataStream()
+	if err != nil {
+		t.Fatalf("scanMetadataStream(killed prefix): %v", err)
+	}
+	if len(killedScan.units) != 16 {
+		t.Fatalf("killed prefix units = %d, want 16", len(killedScan.units))
+	}
+	killedSessions, killedIncomplete, err := parseMetadataSessions(killedScan)
+	if err != nil {
+		t.Fatalf("parseMetadataSessions(killed prefix): %v", err)
+	}
+	if !killedIncomplete || len(killedSessions) != 1 || len(killedSessions[0].unitIndex) != 5 {
+		t.Fatalf("killed prefix parsed = (sessions=%d incomplete=%v), want (1, true)", len(killedSessions), killedIncomplete)
+	}
+
+	killedDir := t.TempDir()
+	killedTib := filepath.Join(killedDir, "killed.tib")
+	tibRaw, err := os.ReadFile(tibPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(killedTib, tibRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(killedTib+".metadata", metaRaw[:killedMetaPrefixLen], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kArch, err := Open(killedTib)
+	if err != nil {
+		t.Fatalf("Open(killed): %v", err)
+	}
+	defer kArch.Close()
+
+	var infoWarns []string
+	kInfo, err := kArch.Info(InfoOptions{Warn: func(msg string) { infoWarns = append(infoWarns, msg) }})
+	if err != nil {
+		t.Fatalf("Info(killed): %v", err)
+	}
+	if len(kInfo.Slices) != 1 || kInfo.Slices[0].FileCount != 20000 || kInfo.Slices[0].TotalFileSize != 20000*16 {
+		t.Fatalf("Info(killed) slices = %+v", kInfo.Slices)
+	}
+	if len(infoWarns) != 1 || !strings.Contains(infoWarns[0], "unterminated metadata session") {
+		t.Fatalf("Info(killed) warns = %v, want 1 unterminated-session warning", infoWarns)
+	}
+
+	kFA := kArch.(FileArchive)
+	var listWarns []string
+	kListed := 0
+	for _, err := range kFA.List(ListOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }}) {
+		if err != nil {
+			t.Fatalf("List(killed): %v", err)
+		}
+		kListed++
+	}
+	if kListed != 20103 || len(listWarns) != 1 || !strings.Contains(listWarns[0], "unterminated metadata session") {
+		t.Fatalf("List(killed): count=%d warns=%v", kListed, listWarns)
+	}
+	var listSlice1Warns []string
+	for _, err := range kFA.List(ListOptions{Slice: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }}) {
+		if err != nil {
+			t.Fatalf("List(killed, slice 1): %v", err)
+		}
+	}
+	if len(listSlice1Warns) != 0 {
+		t.Fatalf("List(killed, slice 1) unexpected warns = %v", listSlice1Warns)
+	}
+
+	kDest := t.TempDir()
+	var extWarns []string
+	kSum, err := kFA.Extract(context.Background(), ExtractOptions{
+		Dest:  kDest,
+		Match: "f00000.txt",
+		Warn:  func(msg string) { extWarns = append(extWarns, msg) },
+	})
+	if err != nil {
+		t.Fatalf("Extract(killed): %v", err)
+	}
+	if kSum.Extracted != 100 || len(extWarns) != 1 || !strings.Contains(extWarns[0], "unterminated metadata session") {
+		t.Fatalf("Extract(killed): sum=%+v warns=%v", kSum, extWarns)
+	}
+	if got, err := os.ReadFile(filepath.Join(kDest, "Users/test/Many/d000/f00000.txt")); err != nil || string(got) != "d000/f00000.txt\n" {
+		t.Fatalf("Extract(killed) d000/f00000.txt = (%q, %v)", got, err)
+	}
+
+	if _, err := kArch.Verify(context.Background(), VerifyOptions{}); !errors.Is(err, errUnterminatedSession) {
+		t.Fatalf("Verify(killed, all) = %v, want errUnterminatedSession", err)
+	}
+	kRep, err := kArch.Verify(context.Background(), VerifyOptions{Slice: 1})
+	if err != nil {
+		t.Fatalf("Verify(killed, slice 1): %v", err)
+	}
+	if kRep.SliceCount != 1 || kRep.Files != 20000 || kRep.Dirs != 103 || kRep.Chunks != 5 {
+		t.Fatalf("Verify(killed, slice 1) = %+v", kRep)
+	}
+	if got := len(kArch.(*containerArchive).catalog.unitIndex); got != 5 {
+		t.Fatalf("killed catalog unitIndex len = %d, want 5 (unterminated session 2 index must be discarded)", got)
+	}
+
+	arch, err := Open(tibPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+
+	info, err := arch.Info(InfoOptions{})
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if len(info.Slices) != 2 {
+		t.Fatalf("len(Slices) = %d, want 2", len(info.Slices))
+	}
+	wantSizes := []int64{20000 * 16, 20000 * 24}
+	wantTypes := []string{"full", "incremental"}
+	for i, s := range info.Slices {
+		if s.BackupType != wantTypes[i] || s.FileCount != 20000 || s.DirCount != 103 || s.TotalFileSize != wantSizes[i] {
+			t.Fatalf("slice %d = (%s, files=%d, dirs=%d, bytes=%d), want (%s, 20000, 103, %d)",
+				s.Number, s.BackupType, s.FileCount, s.DirCount, s.TotalFileSize, wantTypes[i], wantSizes[i])
+		}
+	}
+
+	repAll, err := arch.Verify(context.Background(), VerifyOptions{})
+	if err != nil {
+		t.Fatalf("Verify(all): %v", err)
+	}
+	if repAll.SliceCount != 2 || repAll.Files != 40000 || repAll.Dirs != 206 || repAll.Blobs != 160600 || repAll.Chunks != 11 {
+		t.Fatalf("Verify(all) = %+v", repAll)
+	}
+	for _, tc := range []struct {
+		slice      int
+		wantChunks int
+	}{
+		{1, 5},
+		{2, 6},
+	} {
+		rep, err := arch.Verify(context.Background(), VerifyOptions{Slice: tc.slice})
+		if err != nil {
+			t.Fatalf("Verify(slice %d): %v", tc.slice, err)
+		}
+		if rep.SliceCount != 1 || rep.Files != 20000 || rep.Dirs != 103 || rep.Chunks != tc.wantChunks {
+			t.Fatalf("Verify(slice %d) = %+v, want 1 slice, 20000 files, 103 dirs, %d chunks", tc.slice, rep, tc.wantChunks)
+		}
+	}
+
+	fa := arch.(FileArchive)
+	for _, tc := range []struct {
+		slice    int
+		suffix   string
+		wantSize int64
+	}{
+		{1, "", 16},
+		{2, "changed\n", 24},
+	} {
+		var count int
+		var sawFirst, sawLast bool
+		for item, err := range fa.List(ListOptions{Slice: tc.slice}) {
+			if err != nil {
+				t.Fatalf("List(slice %d): %v", tc.slice, err)
+			}
+			count++
+			if item.Path == "Users/test/Many/d000/f00000.txt" && item.Size == tc.wantSize {
+				sawFirst = true
+			}
+			if item.Path == "Users/test/Many/d099/f00199.txt" && item.Size == tc.wantSize {
+				sawLast = true
+			}
+		}
+		if count != 20103 || !sawFirst || !sawLast {
+			t.Fatalf("List(slice %d): count=%d sawFirst=%v sawLast=%v", tc.slice, count, sawFirst, sawLast)
+		}
+
+		// Extract boundary files across all 100 directories (spanning every
+		// intermediate flush and grouped 0x60 data unit).
+		dest := t.TempDir()
+		for _, match := range []string{"f00000.txt", "f00199.txt"} {
+			sum, err := fa.Extract(context.Background(), ExtractOptions{
+				Dest:  dest,
+				Slice: tc.slice,
+				Match: match,
+			})
+			if err != nil {
+				t.Fatalf("Extract(slice %d, %s): %v", tc.slice, match, err)
+			}
+			if sum.Extracted != 100 || sum.Skipped != 0 {
+				t.Fatalf("Extract(slice %d, %s) = %+v, want 100 extracted", tc.slice, match, sum)
+			}
+		}
+		for d := range 100 {
+			for _, name := range []string{"f00000.txt", "f00199.txt"} {
+				rel := fmt.Sprintf("d%03d/%s", d, name)
+				got, err := os.ReadFile(filepath.Join(dest, "Users/test/Many", rel))
+				want := rel + "\n" + tc.suffix
+				if err != nil || string(got) != want {
+					t.Fatalf("slice %d %s = (%q, %v), want %q", tc.slice, rel, got, err, want)
+				}
+			}
+		}
+	}
+}
+
 func appendBlob(dst, payload []byte) []byte {
 	dst = binary.LittleEndian.AppendUint32(dst, uint32(len(payload)))
 	return append(dst, payload...)
@@ -420,6 +680,110 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	badTag := binary.LittleEndian.AppendUint16(nil, 0x0019)
 	if _, err := buildContainerCatalog(metadataScan{data: badTag}); err == nil {
 		t.Fatal("expected error for unknown tag < 0x40")
+	}
+
+	// Unterminated session at EOF is discarded and flagged as incomplete.
+	var unterm []byte
+	unterm = binary.LittleEndian.AppendUint16(unterm, metaTagSessionHeader)
+	unterm = append(unterm, make([]byte, 14)...)
+	untermCat, err := buildContainerCatalog(metadataScan{data: unterm})
+	if err != nil || !untermCat.incomplete || len(untermCat.slices) != 0 {
+		t.Fatalf("unterminated-only catalog = (%+v, %v), want incomplete with 0 slices", untermCat, err)
+	}
+
+	// End-to-end check for a container with zero complete slices and a trailing
+	// unterminated session: Info warns with 0 slices; List, Extract, and Verify fail.
+	untermDir := t.TempDir()
+	untermTib := filepath.Join(untermDir, "only-unterm.tib")
+	const uB = 512
+	uH := uint32(0x38)
+	uT := uint32((uB - int(uH)) / 3)
+	uRoot := buildRootBlock(uB, 1, uH, uT, 0, 0, encodeAllocNodeForTest(8, 0, false, 0, 4, nil))
+	uBuf := make([]byte, 3*uB)
+	copy(uBuf[0:], buildTestVolumeHeader(testHeaderSpec{
+		length: 36, variant: containerFlag,
+		archiveID: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, volumeKey: [4]byte{1, 1, 1, 1},
+		sequence: 1, field1C: uB,
+	}))
+	copy(uBuf[uB:2*uB], uRoot)
+	copy(uBuf[2*uB:3*uB], uRoot)
+	if err := os.WriteFile(untermTib, uBuf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uMeta := buildUnit(unitTypeMetadata, unitCompZlib, wrapSubstream(0x00, unterm), true, 0)
+	if err := os.WriteFile(untermTib+".metadata", uMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uArch, err := Open(untermTib)
+	if err != nil {
+		t.Fatalf("Open(unterm-only): %v", err)
+	}
+	defer uArch.Close()
+	var uWarns []string
+	uInfo, err := uArch.Info(InfoOptions{Warn: func(msg string) { uWarns = append(uWarns, msg) }})
+	if err != nil || len(uInfo.Slices) != 0 || len(uWarns) != 1 {
+		t.Fatalf("Info(unterm-only) = (slices=%d, warns=%v, err=%v)", len(uInfo.Slices), uWarns, err)
+	}
+	for _, err := range uArch.(FileArchive).List(ListOptions{}) {
+		if !errors.Is(err, errUnterminatedSession) {
+			t.Fatalf("List(unterm-only) err = %v, want errUnterminatedSession", err)
+		}
+	}
+	if _, err := uArch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, errUnterminatedSession) {
+		t.Fatalf("Extract(unterm-only) err = %v, want errUnterminatedSession", err)
+	}
+	for _, slice := range []int{0, 1} {
+		if _, err := uArch.Verify(context.Background(), VerifyOptions{Slice: slice}); !errors.Is(err, errUnterminatedSession) {
+			t.Fatalf("Verify(unterm-only, slice %d) err = %v, want errUnterminatedSession", slice, err)
+		}
+	}
+
+	// Slice 3 linking to an invalidated slice 2 (ended with 0x0c) whose prior
+	// slice 1 is live must still be classified as incremental.
+	makeSliceSubtree := func(sliceID uint64) []byte {
+		node := encodeItemBlobForTest([]residentAttr{{id: resAttrState, value: []byte{backupStateBackedUp}}}, nil, itemHashRef{}, nil, nil)
+		var st []byte
+		st = binary.LittleEndian.AppendUint64(st, 0)
+		st = appendBlob(st, nil)
+		st = appendBlob(st, binary.LittleEndian.AppendUint64(nil, sliceID))
+		st = appendBlob(st, node)
+		return st
+	}
+	makeLink := func(from, to uint64) []byte {
+		var fwd, rev []byte
+		fwd = binary.LittleEndian.AppendUint64(fwd, from)
+		fwd = binary.LittleEndian.AppendUint64(fwd, to)
+		rev = binary.LittleEndian.AppendUint64(rev, to)
+		rev = binary.LittleEndian.AppendUint64(rev, from)
+		var lb []byte
+		lb = binary.LittleEndian.AppendUint16(lb, linkTypePriorVersion)
+		lb = appendBlob(lb, fwd)
+		lb = appendBlob(lb, rev)
+		lb = appendBlob(lb, nil)
+		return lb
+	}
+	var chain []byte
+	chain = appendMetaCmd(chain, metaTagSubtree, makeSliceSubtree(1))
+	chain = binary.LittleEndian.AppendUint16(chain, metaTagSessionEnd)
+	chain = binary.LittleEndian.AppendUint64(chain, 1)
+	chain = appendMetaCmd(chain, metaTagSubtree, makeSliceSubtree(2))
+	chain = appendMetaCmd(chain, metaTagLinks, makeLink(2, 1))
+	chain = binary.LittleEndian.AppendUint16(chain, metaTagSessionIncC)
+	chain = binary.LittleEndian.AppendUint64(chain, 2)
+	chain = appendMetaCmd(chain, metaTagSubtree, makeSliceSubtree(3))
+	chain = appendMetaCmd(chain, metaTagLinks, makeLink(3, 2))
+	chain = binary.LittleEndian.AppendUint16(chain, metaTagSessionEnd)
+	chain = binary.LittleEndian.AppendUint64(chain, 3)
+	chain = appendMetaCmd(chain, metaTagInvalidated, binary.LittleEndian.AppendUint64(nil, 2))
+	chain = binary.LittleEndian.AppendUint16(chain, metaTagSessionEnd)
+	chain = binary.LittleEndian.AppendUint64(chain, 3)
+
+	chainCat, err := buildContainerCatalog(metadataScan{data: chain})
+	if err != nil {
+		t.Fatalf("buildContainerCatalog(invalidated intermediate): %v", err)
+	}
+	if len(chainCat.slices) != 2 || chainCat.slices[0].kind != "full" || chainCat.slices[1].kind != "incremental" {
+		t.Fatalf("slices = %+v, want [full, incremental]", chainCat.slices)
 	}
 }
 

@@ -937,6 +937,7 @@ func TestRealMacFixturesContainerAndUnits(t *testing.T) {
 		{"mac-files-incremental.tib", "", ""},
 		{"mac-files-chain-3slices.tib", "", ""},
 		{"mac-files-chain-retention.tib", "", ""},
+		{"mac-files-20000-killed-resumed.tib", "", ""},
 		{"mac-posix.tib", "", ""},
 		{"mac-disk.tib", "", ""},
 		{"mac-files-aes128-password-tibpass.tib", "aes128", "tibpass"},
