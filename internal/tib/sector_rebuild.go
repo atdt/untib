@@ -619,7 +619,7 @@ func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
 			f.Close()
 			return nil, err
 		}
-		hdr := min(rawVolumeHeaderSize(f), info.Size())
+		hdr := min(rawPayloadOffset(f), info.Size())
 		return &diskSource{
 			reader: io.NewSectionReader(f, hdr, info.Size()-hdr),
 			closer: f,
@@ -684,7 +684,7 @@ func openTrailerSegments(path string) (*segments, []sliceBounds, bool, error) {
 	for _, vols := range groups {
 		start := segs.Size()
 		for _, v := range vols {
-			segs.append(v.path, v.headerLength, v.size)
+			segs.append(v.path, v.payloadOffset, v.size)
 		}
 		bounds = append(bounds, sliceBounds{start: start, end: segs.Size()})
 	}

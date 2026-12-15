@@ -89,7 +89,7 @@ func openMacArchive(path string) (*macArchive, error) {
 	if err != nil {
 		return nil, err
 	}
-	if h.variant != variantMac {
+	if !isContainerVariant(h.variant) {
 		return nil, fmt.Errorf("%s: not a Mac volume (variant %d)", path, h.variant)
 	}
 	return &macArchive{path: path, header: h}, nil

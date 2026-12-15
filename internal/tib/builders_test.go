@@ -62,12 +62,12 @@ func rawDeflate(t *testing.T, data []byte) []byte {
 	return buf.Bytes()
 }
 
-func buildWinHeader(archiveKey, volKey [4]byte, seq uint32) []byte {
+func buildWinHeader(archiveID [8]byte, volKey [4]byte, seq uint32) []byte {
 	h := make([]byte, 0x20)
 	binary.LittleEndian.PutUint32(h[0:4], magicA2B9)
 	binary.LittleEndian.PutUint16(h[4:6], 0x20)
 	binary.LittleEndian.PutUint16(h[6:8], variantWindows)
-	copy(h[8:12], archiveKey[:])
+	copy(h[8:16], archiveID[:])
 	copy(h[16:20], volKey[:])
 	binary.LittleEndian.PutUint32(h[0x14:0x18], seq)
 	binary.LittleEndian.PutUint32(h[0x1C:0x20], 32)
@@ -238,7 +238,7 @@ func build4468Trailer(sizes []uint64) []byte {
 }
 
 func wrapSingleWinVolume(stream []byte, raw bool) []byte {
-	ak := [4]byte{0xAA, 0xBB, 0xCC, 0xDD}
+	ak := [8]byte{0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44}
 	vk := [4]byte{0x01, 0x02, 0x03, 0x04}
 	h := buildWinHeader(ak, vk, 1)
 	out := append(bytes.Clone(h), stream...)
