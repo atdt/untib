@@ -92,25 +92,7 @@ func parseItemHashes(us *unitStream, itemID uint64, ref itemHashRef, unitSeen ma
 	if !ref.valid {
 		return nil, nil
 	}
-	if ref.storedSpan == 0 {
-		return nil, fmt.Errorf("item %d: hash locator has zero stored span", itemID)
-	}
-	spanEnd, ok := checkedAddInt64(ref.unitOffset, uint64(ref.storedSpan))
-	if !ok || spanEnd > us.r.Size() {
-		return nil, fmt.Errorf("item %d: hash span 0x%x+0x%x exceeds stream", itemID, ref.unitOffset, ref.storedSpan)
-	}
-	unitOff := int64(ref.unitOffset)
-	unit, err := us.readUnit(unitOff)
-	if err != nil {
-		return nil, fmt.Errorf("item %d hash unit: %w", itemID, err)
-	}
-	if unit.nextOff != spanEnd {
-		return nil, fmt.Errorf("item %d: hash unit ends at 0x%x, expected span end 0x%x", itemID, unit.nextOff, spanEnd)
-	}
-	if unitSeen != nil {
-		unitSeen[ref.unitOffset] = struct{}{}
-	}
-	payload, err := us.readSubstreamAt(unitOff, ref.inUnitOffset)
+	payload, err := us.readSubstreamTracked(int64(ref.unitOffset), ref.inUnitOffset, unitSeen)
 	if err != nil {
 		return nil, fmt.Errorf("item %d hash substream: %w", itemID, err)
 	}
@@ -234,12 +216,11 @@ func loadBoundHashes(us *unitStream, node *itemNode, unitSeen map[uint64]struct{
 			ap := actual.parts[pi]
 			if hp.part.unitOffset != ap.unitOffset ||
 				hp.part.inUnitOffset != ap.inUnitOffset ||
-				hp.part.length > ap.length ||
-				hp.part.storedSpan > ap.storedSpan {
-				return nil, fmt.Errorf("item %d attr %d part %d: hash descriptor (0x%x+%d len %d span %d) disagrees with attribute part (0x%x+%d len %d span %d)",
+				hp.part.length > ap.length {
+				return nil, fmt.Errorf("item %d attr %d part %d: hash descriptor (0x%x+%d len %d) disagrees with attribute part (0x%x+%d len %d)",
 					node.id, spec.attrID, pi,
-					hp.part.unitOffset, hp.part.inUnitOffset, hp.part.length, hp.part.storedSpan,
-					ap.unitOffset, ap.inUnitOffset, ap.length, ap.storedSpan)
+					hp.part.unitOffset, hp.part.inUnitOffset, hp.part.length,
+					ap.unitOffset, ap.inUnitOffset, ap.length)
 			}
 		}
 		bound[spec.attrID] = spec.parts

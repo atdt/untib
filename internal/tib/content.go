@@ -26,7 +26,7 @@ func streamAndVerifyAttr(us *unitStream, itemID uint64, attr *nonresAttr, partHa
 		} else if dst == nil {
 			dst = io.Discard
 		}
-		if err := us.copyDataPartTracked(dst, int64(p.unitOffset), p.inUnitOffset, p.length, p.storedSpan, unitSeen); err != nil {
+		if err := us.copyDataPartTracked(dst, int64(p.unitOffset), p.inUnitOffset, p.length, unitSeen); err != nil {
 			return total, fmt.Errorf("item %d attr %d part %d: %w", itemID, attr.id, pi, err)
 		}
 		if verifier != nil {
@@ -301,7 +301,7 @@ func (r *contentReader) xattrNames(node *itemNode) ([]string, error) {
 	}
 	var dec xattrDecoder
 	for _, p := range xattrAttr.parts {
-		if err := r.us.copyDataPart(&dec, int64(p.unitOffset), p.inUnitOffset, p.length, p.storedSpan); err != nil {
+		if err := r.us.copyDataPart(&dec, int64(p.unitOffset), p.inUnitOffset, p.length); err != nil {
 			return nil, err
 		}
 	}

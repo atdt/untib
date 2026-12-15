@@ -661,7 +661,6 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 	offMid := int64(len(stream))
 	stream = append(stream, uB...)
 	stream = append(stream, uC...)
-	spanMulti := uint32(int64(len(stream)) - offMulti)
 	offHash := int64(len(stream))
 	stream = append(stream, uHashExt24...)
 
@@ -672,7 +671,7 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 
 	// Read from second substream inside 0x60 grouped unit, starting mid-value.
 	sub2Start := uint32(len(wrapSubstream(0xb0, sub1Body)) + 4 + 5)
-	got, err := us.readDataPart(offGrouped, sub2Start+5, 12, uint32(len(groupedUnit)))
+	got, err := us.readDataPart(offGrouped, sub2Start+5, 12)
 	if err != nil {
 		t.Fatalf("readDataPart(grouped): %v", err)
 	}
@@ -680,7 +679,7 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 		t.Fatalf("grouped mid-slice = %q, want %q", got, sub2Val[5:17])
 	}
 	// Reading past substream boundary inside 0x60 must fail.
-	if _, err := us.readDataPart(offGrouped, 9, uint32(len(sub1Val)+1), uint32(len(groupedUnit))); err == nil {
+	if _, err := us.readDataPart(offGrouped, 9, uint32(len(sub1Val)+1)); err == nil {
 		t.Fatal("expected error reading past 0x60 substream end")
 	}
 
@@ -692,16 +691,21 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 
 	// Multi-unit continuation across 0xa0 -> 0xb0 -> 0xc0.
 	wantAll := append(append(bytes.Clone(partA), partB...), partC...)
-	gotMulti, err := us.readDataPart(offMulti, 9, uint32(len(wantAll)), spanMulti)
+	gotMulti, err := us.readDataPart(offMulti, 9, uint32(len(wantAll)))
 	if err != nil {
 		t.Fatalf("readDataPart(multi): %v", err)
 	}
 	if !bytes.Equal(gotMulti, wantAll) {
 		t.Fatalf("multi = %q, want %q", gotMulti, wantAll)
 	}
+	// Sub-part finishing inside the first 0xa0 unit without reading 0xb0/0xc0.
+	gotSubA, err := us.readDataPart(offMulti, 9+2, 6)
+	if err != nil || !bytes.Equal(gotSubA, partA[2:8]) {
+		t.Fatalf("sub-part inside 0xa0 = (%q, %v), want %q", gotSubA, err, partA[2:8])
+	}
 	// Starting in the middle of 0xb0 and reading into 0xc0.
 	wantMid := append(bytes.Clone(partB[3:]), partC[:5]...)
-	gotMid, err := us.readDataPart(offMid, 4+3, uint32(len(wantMid)), uint32(len(uB)+len(uC)))
+	gotMid, err := us.readDataPart(offMid, 4+3, uint32(len(wantMid)))
 	if err != nil {
 		t.Fatalf("readDataPart(mid): %v", err)
 	}
@@ -709,8 +713,19 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 		t.Fatalf("mid = %q, want %q", gotMid, wantMid)
 	}
 	// Requesting 1 byte past final 0xc0 must fail.
-	if _, err := us.readDataPart(offMulti, 9, uint32(len(wantAll)+1), spanMulti); err == nil {
+	if _, err := us.readDataPart(offMulti, 9, uint32(len(wantAll)+1)); err == nil {
 		t.Fatal("expected error reading past 0xc0 final unit")
+	}
+
+	// Multi-unit substream read (e.g., hash payload spanning 0xa0 -> 0xb0 -> 0xc0).
+	seen := make(map[uint64]struct{})
+	gotSubMulti, err := us.readSubstreamTracked(offMulti, 4, seen)
+	if err != nil {
+		t.Fatalf("readSubstreamTracked(multi): %v", err)
+	}
+	wantSubMulti := append([]byte{0xc0, 4, 0, 0, 0}, wantAll...)
+	if !bytes.Equal(gotSubMulti, wantSubMulti) || len(seen) != 3 {
+		t.Fatalf("multi-unit substream = (%q, units=%d), want (%q, 3)", gotSubMulti, len(seen), wantSubMulti)
 	}
 
 	// Variable-length 24-byte extended header + readSubstreamAt (payloadOff - 4).
@@ -743,23 +758,12 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 		), false, 0)
 	contStream := append(bytes.Clone(contFirst), contFinalTwoSubs...)
 	usCont, _ := openUnitStream(bytes.NewReader(contStream))
-	gotCont, err := usCont.readDataPart(0, 9, 8, uint32(len(contStream)))
+	gotCont, err := usCont.readDataPart(0, 9, 8)
 	if err != nil || string(gotCont) != "AAAABBBB" {
 		t.Fatalf("exact continuation read: got (%q, %v), want (%q, nil)", gotCont, err, "AAAABBBB")
 	}
-	if _, err := usCont.readDataPart(0, 9, 9, uint32(len(contStream))); err == nil {
+	if _, err := usCont.readDataPart(0, 9, 9); err == nil {
 		t.Fatal("expected error when continuation read crosses into second substream")
-	}
-
-	// Finding 4: storedSpan validation (zero, past stream end, misaligned end).
-	if _, err := us.readDataPart(offGrouped, 9, uint32(len(sub1Val)), 0); err == nil {
-		t.Fatal("expected error for zero storedSpan")
-	}
-	if _, err := us.readDataPart(offGrouped, 9, uint32(len(sub1Val)), uint32(len(stream)+100)); err == nil {
-		t.Fatal("expected error for storedSpan exceeding stream size")
-	}
-	if _, err := us.readDataPart(offGrouped, 9, uint32(len(sub1Val)), uint32(len(groupedUnit)+len(empty40))); err == nil {
-		t.Fatal("expected error when storedSpan does not match final unit boundary")
 	}
 
 	// Corrupt footer must fail.
@@ -1150,13 +1154,13 @@ func openContainerVolumes(readers ...sizedReaderAt) (*container, error) {
 	return newContainer(first.archiveID, first.blockSize, first.volumeBlocks, vols)
 }
 
-func (u *unitStream) readDataPart(unitOff int64, inUnitOff, length, storedSpan uint32) ([]byte, error) {
+func (u *unitStream) readDataPart(unitOff int64, inUnitOff, length uint32) ([]byte, error) {
 	if length == 0 {
 		return nil, nil
 	}
 	var buf bytes.Buffer
 	buf.Grow(min(int(length), 64<<10))
-	if err := u.copyDataPart(&buf, unitOff, inUnitOff, length, storedSpan); err != nil {
+	if err := u.copyDataPart(&buf, unitOff, inUnitOff, length); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

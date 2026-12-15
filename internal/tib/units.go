@@ -470,14 +470,24 @@ func appendSubstreams(dst, payload []byte) ([]byte, error) {
 
 // readSubstreamAt reads the substream whose payload starts at payloadOff within
 // the unpacked unit at unitOff, verifying that payloadOff is an actual
-// substream boundary.
+// substream boundary and following continuation units (0xa0 -> 0xb0 -> 0xc0).
 func (u *unitStream) readSubstreamAt(unitOff int64, payloadOff uint32) ([]byte, error) {
+	return u.readSubstreamTracked(unitOff, payloadOff, nil)
+}
+
+func (u *unitStream) readSubstreamTracked(unitOff int64, payloadOff uint32, unitSeen map[uint64]struct{}) ([]byte, error) {
+	if u.r == nil {
+		return nil, errStreamLocked
+	}
 	if payloadOff < 4 {
 		return nil, fmt.Errorf("substream payload offset %d precedes length word", payloadOff)
 	}
 	unit, err := u.readUnit(unitOff)
 	if err != nil {
 		return nil, err
+	}
+	if unitSeen != nil {
+		unitSeen[uint64(unit.offset)] = struct{}{}
 	}
 	subs, err := unit.substreams()
 	if err != nil {
@@ -486,21 +496,55 @@ func (u *unitStream) readSubstreamAt(unitOff int64, payloadOff uint32) ([]byte, 
 	idx, ok := slices.BinarySearchFunc(subs, payloadOff, func(s unitSubstream, t uint32) int {
 		return cmp.Compare(s.start, t)
 	})
-	if ok {
-		return unit.payload[subs[idx].start:subs[idx].end], nil
+	if !ok {
+		return nil, fmt.Errorf("offset %d is not a substream start in %d-byte unit at 0x%x", payloadOff, len(unit.payload), unitOff)
 	}
-	return nil, fmt.Errorf("offset %d is not a substream start in %d-byte unit at 0x%x", payloadOff, len(unit.payload), unitOff)
+	firstChunk := unit.payload[subs[idx].start:subs[idx].end]
+	if (unit.unitType != unitTypeMultiFirst && unit.unitType != unitTypeMultiMid) || idx != len(subs)-1 {
+		return firstChunk, nil
+	}
+
+	out := bytes.Clone(firstChunk)
+	for unit.unitType == unitTypeMultiFirst || unit.unitType == unitTypeMultiMid {
+		curOff := unit.nextOff
+		unit, err = u.readUnit(curOff)
+		if err != nil {
+			return nil, err
+		}
+		if unitSeen != nil {
+			unitSeen[uint64(unit.offset)] = struct{}{}
+		}
+		if unit.unitType != unitTypeMultiMid && unit.unitType != unitTypeMultiFinal {
+			return nil, fmt.Errorf("expected continuation unit (0xb0/0xc0) at 0x%x, got 0x%02x", curOff, unit.unitType)
+		}
+		subs, err = unit.substreams()
+		if err != nil {
+			return nil, fmt.Errorf("unit at 0x%x: %w", curOff, err)
+		}
+		if len(subs) == 0 {
+			return nil, fmt.Errorf("empty continuation substream at 0x%x", curOff)
+		}
+		chunk := unit.payload[subs[0].start:subs[0].end]
+		if int64(len(out))+int64(len(chunk)) > defaultMaxRecordSize {
+			return nil, fmt.Errorf("multi-unit substream at 0x%x exceeds %d-byte limit", unitOff, defaultMaxRecordSize)
+		}
+		out = append(out, chunk...)
+		if len(subs) > 1 {
+			break
+		}
+	}
+	return out, nil
 }
 
 // copyDataPart writes length bytes of a nonresident attribute part to w,
 // following multi-unit continuations (0xa0 -> 0xb0 -> 0xc0) as needed.
-func (u *unitStream) copyDataPart(w io.Writer, unitOff int64, inUnitOff, length, storedSpan uint32) error {
-	return u.copyDataPartTracked(w, unitOff, inUnitOff, length, storedSpan, nil)
+func (u *unitStream) copyDataPart(w io.Writer, unitOff int64, inUnitOff, length uint32) error {
+	return u.copyDataPartTracked(w, unitOff, inUnitOff, length, nil)
 }
 
 // copyDataPartTracked behaves like copyDataPart and records every traversed
 // unit's stream offset in unitSeen when non-nil.
-func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, length, storedSpan uint32, unitSeen map[uint64]struct{}) error {
+func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, length uint32, unitSeen map[uint64]struct{}) error {
 	if u.r == nil {
 		return errStreamLocked
 	}
@@ -509,13 +553,6 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 	}
 	if unitOff < u.firstUnitOffset {
 		return fmt.Errorf("unit offset 0x%x precedes stream start 0x%x", unitOff, u.firstUnitOffset)
-	}
-	if storedSpan == 0 {
-		return fmt.Errorf("part at 0x%x has zero stored span", unitOff)
-	}
-	spanEnd, ok := checkedAddInt64(uint64(unitOff), uint64(storedSpan))
-	if !ok || spanEnd > u.r.Size() {
-		return fmt.Errorf("part span 0x%x+0x%x exceeds stream size 0x%x", unitOff, storedSpan, u.r.Size())
 	}
 
 	remaining := int(length)
@@ -528,9 +565,6 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 				return fmt.Errorf("part needs %d more bytes after non-continuable unit type 0x%02x at 0x%x", remaining, unit.unitType, unit.offset)
 			}
 			curOff = unit.nextOff
-			if curOff >= spanEnd {
-				return fmt.Errorf("part continuation at 0x%x exceeds span 0x%x", curOff, spanEnd)
-			}
 		}
 
 		var err error
@@ -543,9 +577,6 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 		}
 		if !first && unit.unitType != unitTypeMultiMid && unit.unitType != unitTypeMultiFinal {
 			return fmt.Errorf("expected continuation unit (0xb0/0xc0) at 0x%x, got 0x%02x", curOff, unit.unitType)
-		}
-		if unit.nextOff > spanEnd {
-			return fmt.Errorf("unit at 0x%x ends at 0x%x beyond part span 0x%x", curOff, unit.nextOff, spanEnd)
 		}
 
 		subs, err := unit.substreams()
@@ -586,10 +617,6 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 				return fmt.Errorf("part needs %d more bytes after final continuation unit at 0x%x", remaining, curOff)
 			}
 		}
-	}
-
-	if unit.nextOff != spanEnd {
-		return fmt.Errorf("part at 0x%x ends at unit boundary 0x%x, expected span end 0x%x", unitOff, unit.nextOff, spanEnd)
 	}
 	return nil
 }
