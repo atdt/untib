@@ -28,14 +28,37 @@ const (
 	tagAuxRecord      uint16 = 0xE9
 )
 
+// Archives record FAT12 volumes with the FAT16 tag (0x0E).
 var fsTypes = []struct {
 	tag  uint16
 	name string
 }{
+	{0x09, "unrecognized"},
+	{0x0A, "ReiserFS"},
+	{0x0B, "ext2"},
+	{0x0C, "ext3"},
 	{0x0D, "NTFS"},
-	{0x65, "FAT12"},
-	{0x0E, "FAT16"},
+	{0x0E, "FAT12/16"},
 	{0x0F, "FAT32"},
+	{0x10, "Linux swap"},
+	{0x65, "HPFS"},
+	{0x82, "XFS"},
+	{0x84, "JFS"},
+	{0x89, "Reiser4"},
+	{0xC1, "HFS+"},
+	{0xCE, "exFAT"},
+	{0xD5, "HFSX"},
+	{0xE0, "ext4"},
+	{0xE8, "GFS2"},
+	{0xEB, "ReFS v1"},
+	{0xEC, "LVM PV"},
+	{0xF2, "Oracle ASM"},
+	{0xF3, "Vinum"},
+	{0xF4, "BitLocker"},
+	{0xF8, "BitLocker"},
+	{0xF9, "Vinum"},
+	{0xFB, "ReFS"},
+	{0x100, "APFS"},
 }
 
 // DiskDescriptor holds the decoded disk or partition parameters from one
