@@ -205,11 +205,13 @@ type extractor struct {
 	onExtract     func(path string)
 	onSkip        func(path, reason string)
 	onNamedStream func(path, name string)
+	onXattr       func(path, name string)
 	warn          WarnFunc
 
 	extracted           int
 	skipped             int
 	skippedNamedStreams int
+	skippedXattrs       int
 }
 
 func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
@@ -240,6 +242,7 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 		onExtract:     opts.OnExtract,
 		onSkip:        opts.OnSkip,
 		onNamedStream: opts.OnNamedStream,
+		onXattr:       opts.OnXattr,
 		warn:          opts.Warn,
 	}, nil
 }
@@ -262,6 +265,7 @@ func (x *extractor) summary() ExtractSummary {
 		Extracted:           x.extracted,
 		Skipped:             x.skipped,
 		SkippedNamedStreams: x.skippedNamedStreams,
+		SkippedXattrs:       x.skippedXattrs,
 	}
 }
 
@@ -276,6 +280,13 @@ func (x *extractor) skipNamedStream(p, name string) {
 	x.skippedNamedStreams++
 	if x.onNamedStream != nil {
 		x.onNamedStream(p, name)
+	}
+}
+
+func (x *extractor) skipXattr(p, name string) {
+	x.skippedXattrs++
+	if x.onXattr != nil {
+		x.onXattr(p, name)
 	}
 }
 

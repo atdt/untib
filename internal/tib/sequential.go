@@ -1,103 +1,31 @@
 package tib
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
-	"compress/flate"
-	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/adler32"
-	"hash/crc32"
 	"io"
 	"iter"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	seqTagPayload  byte = 0x02
-	seqTagPath     byte = 0x66
-	seqTagCatalog  byte = 0x67
-	seqTagEnd      byte = 0x68
-	seqTagBlockMap byte = 0x6C
-	seqTagBlob     byte = 0x6D
-	seqTagBlobEnd  byte = 0x6E
-
-	seqKindFile byte = 0
-	seqKindDir  byte = 1
-
-	seqDefaultMaxOutput int64 = 64 << 30
-	seqMaxFieldPrefix         = 64 * 1024
-	seqFileEnvelopeMax        = 16 * 1024 * 1024
-	seqStreamHeaderSize       = 20
-	seqContentStream          = 1
-	seqCatalogHeader          = 32
-	seqMaxCatalogName         = 32 * 1024
-	seqCatalogMinMeta         = 36
-	seqCatalogMaxMeta         = 4096
-	seqMaxCatalogSize   int64 = 256 * 1024 * 1024
-	seqReadBufSize            = 256 * 1024
+	seqCatalogHeader        = 32
+	seqMaxCatalogName       = 32 * 1024
+	seqCatalogMinMeta       = 36
+	seqCatalogMaxMeta       = 4096
+	seqMaxCatalogSize int64 = 256 * 1024 * 1024
 )
-
-type truncatedError struct {
-	msg       string
-	endVolume int
-}
-
-func (e *truncatedError) Error() string { return e.msg }
-
-type volume4468 struct {
-	path     string
-	sequence uint32
-	size     int64
-}
 
 // sequentialArchive reads sequential 0x44686EB4 file-level streams (without a volume trailer).
 type sequentialArchive struct {
 	volumes []volume4468
-}
-
-func isSeqStreamTag(tag byte) bool {
-	switch tag {
-	case seqTagPayload, seqTagPath, seqTagCatalog, seqTagEnd,
-		seqTagBlockMap, seqTagBlob, seqTagBlobEnd:
-		return true
-	}
-	return false
-}
-
-// isSequentialStream reports whether the contiguous volumes starting at sequence 1
-// begin with a valid sequential file-level stream field, distinguishing sequential
-// streams from trailer-based 0x44686EB4 archives missing their final volume.
-func isSequentialStream(volumes []volume4468) bool {
-	var contiguous []volume4468
-	for _, v := range volumes {
-		if v.sequence != uint32(len(contiguous)+1) {
-			break
-		}
-		contiguous = append(contiguous, v)
-	}
-	if len(contiguous) == 0 {
-		return false
-	}
-	chain, err := newSeqChain(contiguous, 0)
-	if err != nil {
-		return false
-	}
-	defer chain.Close()
-	tag, err := chain.peekTag()
-	if err != nil || !isSeqStreamTag(tag) {
-		return false
-	}
-	_, err = readSeqField(chain, seqDefaultMaxOutput, nil, 0)
-	return err == nil
 }
 
 func openSequentialArchive(vols []volume4468) (*sequentialArchive, error) {
@@ -111,268 +39,6 @@ func openSequentialArchive(vols []volume4468) (*sequentialArchive, error) {
 }
 
 func (a *sequentialArchive) Close() error { return nil }
-
-// seqChain streams volume bodies sequentially across volumes, skipping each
-// volume's 12-byte header. Wrapped in bufio.Reader so flate/zlib never over-read.
-type seqChain struct {
-	volumes    []volume4468
-	startIndex int
-	index      int
-	file       *os.File
-	rawRead    int64
-	br         *bufio.Reader
-}
-
-func newSeqChain(volumes []volume4468, startIndex int) (*seqChain, error) {
-	c := &seqChain{
-		volumes:    volumes,
-		startIndex: startIndex,
-		index:      startIndex,
-	}
-	if err := c.openCurrent(); err != nil {
-		return nil, err
-	}
-	c.br = bufio.NewReaderSize(c, seqReadBufSize)
-	return c, nil
-}
-
-func (c *seqChain) openCurrent() error {
-	f, err := os.Open(c.volumes[c.index].path)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Seek(header4468Size, io.SeekStart); err != nil {
-		f.Close()
-		return err
-	}
-	c.file = f
-	return nil
-}
-
-func (c *seqChain) Close() error {
-	if c.file != nil {
-		err := c.file.Close()
-		c.file = nil
-		return err
-	}
-	return nil
-}
-
-func (c *seqChain) Read(p []byte) (int, error) {
-	for {
-		n, err := c.file.Read(p)
-		c.rawRead += int64(n)
-		if n > 0 || !errors.Is(err, io.EOF) {
-			return n, err
-		}
-		if c.index+1 >= len(c.volumes) {
-			return 0, io.EOF
-		}
-		if cerr := c.file.Close(); cerr != nil {
-			c.file = nil
-			return 0, cerr
-		}
-		c.index++
-		if oerr := c.openCurrent(); oerr != nil {
-			return 0, oerr
-		}
-	}
-}
-
-func (c *seqChain) offset() int64 {
-	return c.rawRead - int64(c.br.Buffered())
-}
-
-// volumeAt returns the volume index containing the last byte consumed (offset-1).
-func (c *seqChain) volumeAt(off int64) int {
-	if off <= 0 {
-		return c.startIndex
-	}
-	rem := off
-	for i := c.startIndex; i < len(c.volumes); i++ {
-		body := max(c.volumes[i].size-header4468Size, 0)
-		if rem <= body {
-			return i
-		}
-		rem -= body
-	}
-	return len(c.volumes) - 1
-}
-
-func (c *seqChain) peekTag() (byte, error) {
-	start := c.offset()
-	b, err := c.br.Peek(1)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return 0, &truncatedError{
-				msg:       fmt.Sprintf("field tag at 0x%x: end of archive", start),
-				endVolume: c.volumeAt(start),
-			}
-		}
-		return 0, err
-	}
-	return b[0], nil
-}
-
-type seqField struct {
-	tag      byte
-	offset   int64
-	hasCsum  bool
-	checksum uint32
-	adler32  uint32
-	crc32    uint32
-	prefix   []byte
-}
-
-func (f seqField) checksumValid() bool {
-	if !f.hasCsum {
-		return true
-	}
-	return f.checksum == f.adler32 || f.checksum == f.crc32
-}
-
-type prefixWriter struct {
-	buf   []byte
-	limit int
-}
-
-func (w *prefixWriter) Write(p []byte) (int, error) {
-	if rem := w.limit - len(w.buf); rem > 0 {
-		w.buf = append(w.buf, p[:min(len(p), rem)]...)
-	}
-	return len(p), nil
-}
-
-func isSeqZlibTag(tag byte) bool {
-	return tag == seqTagBlockMap || tag == seqTagBlob || tag == seqTagBlobEnd
-}
-
-func readSeqField(chain *seqChain, limit int64, sink io.Writer, prefixLimit int) (seqField, error) {
-	start := chain.offset()
-	tag, err := chain.br.ReadByte()
-	if err != nil {
-		return seqField{}, err // io.EOF between fields
-	}
-	wrapped := isSeqZlibTag(tag)
-
-	wrapStreamErr := func(err error) error {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return &truncatedError{
-				msg:       fmt.Sprintf("field at 0x%x: archive ends inside DEFLATE stream", start),
-				endVolume: chain.volumeAt(chain.offset()),
-			}
-		}
-		return fmt.Errorf("inflate field at 0x%x: %w", start, err)
-	}
-
-	var rc io.ReadCloser
-	if wrapped {
-		rc, err = zlib.NewReader(chain.br)
-		if err != nil {
-			return seqField{}, wrapStreamErr(err)
-		}
-	} else {
-		rc = flate.NewReader(chain.br)
-	}
-
-	adler := adler32.New()
-	crc := crc32.NewIEEE()
-	pw := &prefixWriter{limit: prefixLimit}
-
-	var writers []io.Writer
-	if !wrapped {
-		writers = append(writers, adler, crc)
-	}
-	if prefixLimit > 0 {
-		writers = append(writers, pw)
-	}
-	if sink != nil {
-		writers = append(writers, sink)
-	}
-	var dst io.Writer = io.Discard
-	if len(writers) == 1 {
-		dst = writers[0]
-	} else if len(writers) > 1 {
-		dst = io.MultiWriter(writers...)
-	}
-
-	n, copyErr := io.CopyN(dst, rc, limit+1)
-	closeErr := rc.Close()
-	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
-		return seqField{}, wrapStreamErr(copyErr)
-	}
-	if n > limit {
-		return seqField{}, fmt.Errorf("field at 0x%x exceeds output limit %d", start, limit)
-	}
-	if closeErr != nil {
-		return seqField{}, wrapStreamErr(closeErr)
-	}
-
-	field := seqField{
-		tag:    tag,
-		offset: start,
-		prefix: pw.buf,
-	}
-	if !wrapped {
-		var csum [4]byte
-		if _, err := io.ReadFull(chain.br, csum[:]); err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return seqField{}, &truncatedError{
-					msg:       fmt.Sprintf("unexpected end of archive at 0x%x", chain.offset()),
-					endVolume: chain.volumeAt(chain.offset()),
-				}
-			}
-			return seqField{}, err
-		}
-		field.hasCsum = true
-		field.checksum = binary.LittleEndian.Uint32(csum[:])
-		field.adler32 = adler.Sum32()
-		field.crc32 = crc.Sum32()
-	}
-	return field, nil
-}
-
-func readCheckedSeqField(chain *seqChain, limit int64, sink io.Writer) (seqField, error) {
-	tag, err := chain.peekTag()
-	if err != nil {
-		return seqField{}, err
-	}
-	prefixLimit := 0
-	if tag == seqTagPath {
-		prefixLimit = seqMaxFieldPrefix
-	}
-	field, err := readSeqField(chain, limit, sink, prefixLimit)
-	if err != nil {
-		return seqField{}, err
-	}
-	if !field.checksumValid() {
-		return seqField{}, fmt.Errorf(
-			"field at 0x%x has invalid checksum: stored=%08x crc32=%08x adler32=%08x",
-			field.offset, field.checksum, field.crc32, field.adler32,
-		)
-	}
-	return field, nil
-}
-
-type seqPathRecord struct {
-	name  string
-	kind  byte
-	depth uint32
-}
-
-func decodeSeqPath(data []byte) (seqPathRecord, error) {
-	c := newCursor(data)
-	name := c.utf16U32()
-	kind := c.u8()
-	depth := c.u32()
-	if c.err != nil {
-		return seqPathRecord{}, c.err
-	}
-	if c.remaining() != 0 {
-		return seqPathRecord{}, fmt.Errorf("trailing bytes in %d-byte path field", len(data))
-	}
-	return seqPathRecord{name: name, kind: kind, depth: depth}, nil
-}
 
 type seqEntry struct {
 	components   []string
@@ -410,85 +76,13 @@ func (e seqEntry) kindName() string {
 	}
 }
 
-// seqContentWriter walks WIN32_STREAM_ID headers in a 0x02 payload and
-// streams the default unnamed content stream (type 1) to target.
-type seqContentWriter struct {
-	target       io.Writer
-	pending      []byte
-	streamOffset int
-	found        bool
-	expected     int64
-	written      int64
-}
-
-func (w *seqContentWriter) Write(data []byte) (int, error) {
-	if w.found {
-		return len(data), w.writeContent(data)
-	}
-	w.pending = append(w.pending, data...)
-	for len(w.pending) >= w.streamOffset+seqStreamHeaderSize {
-		var hdr struct {
-			Type     uint32
-			Attrs    uint32
-			Length   uint64
-			NameSize uint32
-		}
-		_, _ = binary.Decode(w.pending[w.streamOffset:], binary.LittleEndian, &hdr)
-		if hdr.NameSize > seqFileEnvelopeMax || (hdr.Length > seqFileEnvelopeMax && hdr.Type != seqContentStream) {
-			return 0, fmt.Errorf("auxiliary stream type %d length %d exceeds limit", hdr.Type, hdr.Length)
-		}
-		dataOffset := w.streamOffset + seqStreamHeaderSize + int(hdr.NameSize)
-		if hdr.Type == seqContentStream && hdr.NameSize == 0 {
-			w.found = true
-			w.expected = int64(hdr.Length)
-			rest := w.pending[dataOffset:]
-			w.pending = nil
-			return len(data), w.writeContent(rest)
-		}
-		if uint64(len(w.pending)) < uint64(dataOffset)+hdr.Length {
-			break
-		}
-		w.streamOffset = dataOffset + int(hdr.Length)
-	}
-	if len(w.pending) > seqFileEnvelopeMax {
-		return 0, fmt.Errorf("file envelope exceeds %d bytes", seqFileEnvelopeMax)
-	}
-	return len(data), nil
-}
-
-func (w *seqContentWriter) writeContent(data []byte) error {
-	rem := w.expected - w.written
-	if rem <= 0 {
-		return nil
-	}
-	if int64(len(data)) > rem {
-		data = data[:rem]
-	}
-	if len(data) == 0 {
-		return nil
-	}
-	n, err := w.target.Write(data)
-	w.written += int64(n)
-	return err
-}
-
-func (w *seqContentWriter) validate() error {
-	if !w.found {
-		return errors.New("file payload has no default content stream")
-	}
-	if w.written != w.expected {
-		return fmt.Errorf("file content length mismatch: wrote %d, expected %d", w.written, w.expected)
-	}
-	return nil
-}
-
 func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time.Time) error {
 	disp := entry.displayPath()
 	if skipped, err := x.skipIfExists(entry.components, disp); err != nil {
 		return err
 	} else if skipped {
 		// Advance past the payload field in the sequential volume stream.
-		_, err := readCheckedSeqField(chain, seqDefaultMaxOutput, nil)
+		_, err := readSeqField(chain, seqDefaultMaxOutput, nil, true)
 		return err
 	}
 	af, err := x.createFile(entry.components)
@@ -497,11 +91,10 @@ func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time
 	}
 	defer af.close()
 
-	cw := &seqContentWriter{target: af.file}
-	if _, err := readCheckedSeqField(chain, seqDefaultMaxOutput, cw); err != nil {
-		return fmt.Errorf("%s: %w", disp, err)
+	consume := func(r io.Reader) error {
+		return copySeqFileContent(r, af.file)
 	}
-	if err := cw.validate(); err != nil {
+	if _, err := readSeqField(chain, seqDefaultMaxOutput, consume, true); err != nil {
 		return fmt.Errorf("%s: %w", disp, err)
 	}
 	return x.commit(af, disp, time.Time{}, mtime)
@@ -515,25 +108,33 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 			if x != nil && x.full() {
 				return
 			}
+			tag, err := chain.peekTag()
+			if err != nil {
+				yield(seqEntry{}, err)
+				return
+			}
 			wantCurrent := x != nil && current != nil && current.kind == seqKindFile && x.wants(current.displayPath())
-			if wantCurrent {
-				tag, err := chain.peekTag()
-				if err != nil {
+			if wantCurrent && tag == seqTagPayload {
+				if err := extractSeqPayload(chain, *current, x, time.Time{}); err != nil {
 					yield(seqEntry{}, err)
 					return
 				}
-				if tag == seqTagPayload {
-					if err := extractSeqPayload(chain, *current, x, time.Time{}); err != nil {
-						yield(seqEntry{}, err)
-						return
-					}
-					if x.full() {
-						return
-					}
-					continue
+				if x.full() {
+					return
+				}
+				continue
+			}
+
+			var pathRec seqPathRecord
+			var consume func(io.Reader) error
+			if tag == seqTagPath {
+				consume = func(r io.Reader) error {
+					var err error
+					pathRec, err = readSeqPathRecord(r)
+					return err
 				}
 			}
-			field, err := readCheckedSeqField(chain, seqDefaultMaxOutput, nil)
+			field, err := readSeqField(chain, seqDefaultMaxOutput, consume, true)
 			if err != nil {
 				yield(seqEntry{}, err)
 				return
@@ -544,17 +145,12 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 			}
 			switch field.tag {
 			case seqTagPath:
-				p, err := decodeSeqPath(field.prefix)
-				if err != nil {
-					yield(seqEntry{}, err)
+				if int(pathRec.depth) > len(components) {
+					yield(seqEntry{}, fmt.Errorf("path depth jumps from %d to %d", len(components), pathRec.depth))
 					return
 				}
-				if int(p.depth) > len(components) {
-					yield(seqEntry{}, fmt.Errorf("path depth jumps from %d to %d", len(components), p.depth))
-					return
-				}
-				components = append(slices.Clone(components[:p.depth]), p.name)
-				e := seqEntry{components: components, kind: p.kind}
+				components = append(slices.Clone(components[:pathRec.depth]), pathRec.name)
+				e := seqEntry{components: components, kind: pathRec.kind}
 				current = &e
 				if !yield(e, nil) {
 					return
@@ -592,26 +188,31 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (
 		if tag == seqTagCatalog && catalog != nil {
 			return seqSection{}, nil, errors.New("section contains multiple catalogs")
 		}
-		var captured bytes.Buffer
-		var sink io.Writer
+		var pathRec seqPathRecord
+		var consume func(io.Reader) error
 		fieldLimit := seqDefaultMaxOutput
-		if tag == seqTagCatalog {
-			sink = &captured
+		switch tag {
+		case seqTagPath:
+			consume = func(r io.Reader) error {
+				var err error
+				pathRec, err = readSeqPathRecord(r)
+				return err
+			}
+		case seqTagCatalog:
 			fieldLimit = seqMaxCatalogSize
+			consume = func(r io.Reader) error {
+				var err error
+				catalog, err = io.ReadAll(r)
+				return err
+			}
 		}
-		field, err := readCheckedSeqField(chain, fieldLimit, sink)
+		field, err := readSeqField(chain, fieldLimit, consume, true)
 		if err != nil {
 			return seqSection{}, nil, err
 		}
 		switch field.tag {
 		case seqTagPath:
-			p, err := decodeSeqPath(field.prefix)
-			if err != nil {
-				return seqSection{}, nil, err
-			}
-			paths[logicalStart+start] = p
-		case seqTagCatalog:
-			catalog = captured.Bytes()
+			paths[logicalStart+start] = pathRec
 		case seqTagEnd:
 			off := chain.offset()
 			sec := seqSection{
@@ -851,13 +452,14 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 				dirs++
 			}
 		}
-		kind := "incremental"
+		backupType := "incremental"
 		if i == 0 {
-			kind = "base"
+			backupType = "base"
 		}
 		rep.Slices = append(rep.Slices, SliceInfo{
 			Number:        i + 1,
-			Kind:          kind,
+			Kind:          "file-level",
+			BackupType:    backupType,
 			CatalogVolume: idx.sections[snap.section].endVolume + 1,
 			HasEntries:    true,
 			EntryCount:    len(snap.entries),
@@ -990,7 +592,7 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 				continue
 			}
 		}
-		field, err := readCheckedSeqField(chain, seqDefaultMaxOutput, nil)
+		field, err := readSeqField(chain, seqDefaultMaxOutput, nil, true)
 		if err != nil {
 			return nil, err
 		}

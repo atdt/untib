@@ -5,12 +5,16 @@ import (
 	"compress/flate"
 	"compress/zlib"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"hash/adler32"
 	"hash/crc32"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf16"
 )
@@ -22,6 +26,43 @@ func fixturesDir(t *testing.T) string {
 		t.Fatalf("fixtures directory not found at %s: %v", dir, err)
 	}
 	return dir
+}
+
+func hashTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	return collectExtractedHashes(t, root, "")
+}
+
+func collectExtractedHashes(t *testing.T, dest, stripPrefix string) map[string]string {
+	t.Helper()
+	got := make(map[string]string)
+	err := filepath.WalkDir(dest, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dest, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if stripPrefix != "" {
+			if !strings.HasPrefix(rel, stripPrefix) {
+				t.Errorf("extracted path %q missing expected prefix %q", rel, stripPrefix)
+			}
+			rel = strings.TrimPrefix(rel, stripPrefix)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		got[rel] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func encodeUTF16LEBytes(s string) []byte {

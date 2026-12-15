@@ -66,20 +66,9 @@ func (m *ChunkMap) MinImageSize() (int64, bool) {
 
 // SliceMap describes one disk or partition entry in a slice directory.
 type SliceMap struct {
-	Kind           string // "disk", "partition", or "raw"
-	Partition      int    // 1-based partition number within its slice (0 for disk/raw)
-	MapOffset      int64
-	MapEnd         int64
-	Size           int64
-	HasSize        bool
-	Label          string
-	UsedSize       int64
-	HasUsedSize    bool
-	FSType         string
-	Drive          string
-	FirstSector    uint64
-	HasFirstSector bool
-	DiskSectorSize int64
+	DiskDescriptor
+	MapOffset int64
+	MapEnd    int64
 }
 
 // sectorSlice holds one slice's timestamp and disk/partition maps.
@@ -116,25 +105,10 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool, error) {
 	if err != nil {
 		return SliceMap{}, false, err
 	}
-	var diskSectorSize int64
-	if desc.Kind == "disk" && desc.HasSectorSize {
-		diskSectorSize = desc.SectorSize
-	}
-
 	return SliceMap{
-		Kind:           desc.Kind,
+		DiskDescriptor: desc,
 		MapOffset:      int64(offset),
 		MapEnd:         mapEnd,
-		Size:           desc.Size,
-		HasSize:        desc.HasSize,
-		Label:          desc.displayLabel(),
-		UsedSize:       desc.UsedSize,
-		HasUsedSize:    desc.HasUsedSize,
-		FSType:         desc.FSType,
-		Drive:          desc.Drive,
-		FirstSector:    desc.FirstSector,
-		HasFirstSector: desc.HasFirstSector,
-		DiskSectorSize: diskSectorSize,
 	}, true, nil
 }
 

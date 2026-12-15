@@ -950,19 +950,19 @@ func TestParseDiskParameters(t *testing.T) {
 	}
 
 	d := got.Entries[0]
-	if d.Kind != "disk" || d.Partition != 0 || !d.HasSectorSize || d.SectorSize != 512 || !d.HasSize || d.Size != 204800*512 || d.Label != "" || d.Model != "APPLE SSD" || d.Device != "disk4" || d.displayLabel() != "APPLE SSD, disk4" {
+	if d.Kind != "disk" || d.Partition != 0 || !d.HasSectorSize || d.SectorSize != 512 || !d.HasSize || d.Size != 204800*512 || d.Label != "" || d.Model != "APPLE SSD" || d.Device != "disk4" || d.DisplayLabel() != "APPLE SSD, disk4" {
 		t.Fatalf("disk entry = %+v", d)
 	}
 	e1 := got.Entries[1]
-	if e1.Kind != "partition" || e1.Partition != 1 || e1.FSType != "FAT32" || !e1.HasFirstSector || e1.FirstSector != 40 || e1.Size != 4096*512 || e1.Label != "EFI" || e1.Model != "" || e1.Device != "disk4s1" || e1.displayLabel() != "EFI, disk4s1" {
+	if e1.Kind != "partition" || e1.Partition != 1 || e1.FSType != "FAT32" || !e1.HasFirstSector || e1.FirstSector != 40 || e1.Size != 4096*512 || e1.Label != "EFI" || e1.Model != "" || e1.Device != "disk4s1" || e1.DisplayLabel() != "EFI, disk4s1" {
 		t.Fatalf("partition 1 = %+v", e1)
 	}
 	e2 := got.Entries[2]
-	if e2.Kind != "partition" || e2.Partition != 2 || e2.FSType != "NTFS" || e2.Drive != "C:" || e2.Device != "C" || e2.Label != "WIN" || e2.displayLabel() != "WIN" || !e2.HasUsedSize || e2.UsedSize != 750*8*512 {
+	if e2.Kind != "partition" || e2.Partition != 2 || e2.FSType != "NTFS" || e2.Drive != "C:" || e2.Device != "C" || e2.Label != "WIN" || e2.DisplayLabel() != "WIN" || !e2.HasUsedSize || e2.UsedSize != 750*8*512 {
 		t.Fatalf("partition 2 = %+v", e2)
 	}
 	e3 := got.Entries[3]
-	if e3.Kind != "partition" || e3.Partition != 3 || e3.FSType != "" || e3.Label != "Macintosh HD" || e3.Device != "disk4s2" || e3.displayLabel() != "Macintosh HD, disk4s2" || !bytes.Equal(e3.UUID, partUUID) {
+	if e3.Kind != "partition" || e3.Partition != 3 || e3.FSType != "" || e3.Label != "Macintosh HD" || e3.Device != "disk4s2" || e3.DisplayLabel() != "Macintosh HD, disk4s2" || !bytes.Equal(e3.UUID, partUUID) {
 		t.Fatalf("partition 3 = %+v", e3)
 	}
 

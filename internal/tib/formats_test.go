@@ -1,18 +1,12 @@
 package tib
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
-	"hash/adler32"
 	"hash/crc32"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -34,31 +28,6 @@ var sourceFilesSHA256 = map[string]string{
 	"D/HELLO.TXT":                       "eb2ab96cd08ffcf1f9e01453312deffcf9f2db4691374658761e288afad5451a",
 	"D/SIZES/R4095.TXT":                 "1b687950387d383d947eed5d57e7b6f7746160fec1d2b22fc734327e89dc3009",
 	"D/SIZES/R4097.TXT":                 "518d0b52b06a21bc629a64c648e16b087deadd383c137167ba12ec47d937ad77",
-}
-
-func hashTree(t *testing.T, root string) map[string]string {
-	t.Helper()
-	got := make(map[string]string)
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(b)
-		got[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
 }
 
 func TestRealFileLevelFixtures(t *testing.T) {
@@ -98,6 +67,8 @@ func TestRealFileLevelFixtures(t *testing.T) {
 		{"files-v5-aes256-scrypt", "files-v5-aes256-scrypt-password-tibpass.tib", "tibpass", 0, "aes256", nil, false},
 		{"files-v5-gost-pbkdf2", "files-v5-gost-pbkdf2-password-tibpass.tib", "tibpass", 0, "gost", nil, true},
 		{"files-4468-s1", "files-4468.tib", "", 1, "", sourceFilesSHA256, false},
+		{"files-4468-max-comp", "files-4468-maximum-compression.tib", "", 0, "", sourceFilesSHA256, false},
+		{"files-4468-pw-only", "files-4468-password-tibpass.tib", "", 0, "", sourceFilesSHA256, false},
 		{"files-4468-v2", "files-4468-v2.tib", "", 0, "", sourceFilesSHA256, false},
 		{"files-4468-v3", "files-4468-v3.tib", "", 0, "", sourceFilesSHA256, false},
 		{"files-4468-ntfs", "files-4468-ntfs.tib", "", 0, "", nil, false},
@@ -178,190 +149,6 @@ func TestRealFileLevelFixtures(t *testing.T) {
 				t.Fatalf("extracted hashes mismatch:\ngot  %v\nwant %v", gotHashes, tc.wantHash)
 			}
 		})
-	}
-}
-
-func TestSyntheticMacArchive(t *testing.T) {
-	dir := t.TempDir()
-	tibPath := filepath.Join(dir, "mac.tib")
-	metaPath := tibPath + ".metadata"
-
-	const blockSize = 4096
-	fileData := []byte("hello from mac archive!")
-	mtime := uint64(time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC).UnixMilli())
-
-	// Build a Mac data record containing one blob box (0x04C0).
-	blobBody := append([]byte{0, 0, 0}, fileData...)
-	var chunkPayload bytes.Buffer
-	chunkPayload.Write([]byte{0, 0, 0, 0}) // placeholder chunk size
-	// Box: u8(0), u24(size = 2 + len(blobBody)), u16(0x04C0), blobBody
-	boxSize := uint32(2 + len(blobBody))
-	boxPos := chunkPayload.Len()
-	chunkPayload.WriteByte(0)
-	chunkPayload.Write([]byte{byte(boxSize), byte(boxSize >> 8), byte(boxSize >> 16)})
-	binary.Write(&chunkPayload, binary.LittleEndian, macBoxBlob)
-	chunkPayload.Write(blobBody)
-	chunkBytes := chunkPayload.Bytes()
-	binary.LittleEndian.PutUint32(chunkBytes[0:4], uint32(len(chunkBytes)-4))
-
-	wrapMacRecord := func(flags byte, payload []byte) []byte {
-		z := zlibCompress(t, payload)
-		size := uint32(len(z) + 4)
-		var rec []byte
-		rec = append(rec, flags, byte(size), byte(size>>8), byte(size>>16))
-		rec = append(rec, z...)
-		rec = append(rec, 0x78, byte(size), byte(size>>8), byte(size>>16))
-		return rec
-	}
-
-	dataRec := wrapMacRecord(macFlagBoxes, chunkBytes)
-
-	// Build Mac volume header (36 bytes, variant 1).
-	hdr := make([]byte, 36)
-	binary.LittleEndian.PutUint32(hdr[0:4], magicA2B9)
-	binary.LittleEndian.PutUint16(hdr[4:6], 36)
-	binary.LittleEndian.PutUint16(hdr[6:8], containerFlag)
-	copy(hdr[8:16], []byte{1, 2, 3, 4, 5, 6, 7, 8})
-	copy(hdr[16:20], []byte{9, 10, 11, 12})
-	binary.LittleEndian.PutUint32(hdr[0x14:0x18], 1)
-	binary.LittleEndian.PutUint32(hdr[0x1C:0x20], blockSize)
-	binary.LittleEndian.PutUint32(hdr[0x18:0x1C], adler32.Checksum(hdr))
-
-	tibBuf := make([]byte, macDataStartBlocks*blockSize)
-	copy(tibBuf, hdr)
-	tibBuf = append(tibBuf, dataRec...)
-	if err := os.WriteFile(tibPath, tibBuf, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Build Mac entries: root (descendants=2) -> dir "docs" (descendants=1) -> file "note.txt".
-	buildEntry := func(name string, typ byte, size uint64, desc uint32, handles []byte) []byte {
-		nameBytes := encodeUTF16LEBytes(name)
-		var body []byte
-		body = binary.LittleEndian.AppendUint32(body, 0) // skip 0
-		extentPos := len(body)
-		body = binary.LittleEndian.AppendUint32(body, 0) // extent placeholder
-		body = append(body, make([]byte, 8)...)          // 8B non-extended header
-		// Common fields
-		body = binary.LittleEndian.AppendUint16(body, uint16(44+len(nameBytes))) // bytes to end of name
-		body = binary.LittleEndian.AppendUint16(body, uint16(len(nameBytes)/2))
-		body = append(body, 0, 0, typ, 0, 0, 0)
-		body = binary.LittleEndian.AppendUint64(body, size)
-		body = append(body, make([]byte, 8)...)
-		body = binary.LittleEndian.AppendUint64(body, mtime)
-		body = binary.LittleEndian.AppendUint64(body, mtime)
-		body = append(body, make([]byte, 4)...)
-		body = append(body, nameBytes...)
-		switch typ {
-		case macRoot:
-			tail := make([]byte, 41+4+4)
-			binary.LittleEndian.PutUint32(tail[45:49], desc)
-			body = append(body, tail...)
-		case macDirectory:
-			tail := make([]byte, 85)
-			binary.LittleEndian.PutUint32(tail[45:49], desc)
-			body = append(body, tail...)
-			body = binary.LittleEndian.AppendUint32(body, 0) // handles_size
-			body = append(body, make([]byte, 4)...)
-		case macRegular:
-			body = append(body, make([]byte, 35)...)
-			body = binary.LittleEndian.AppendUint32(body, uint32(len(handles)))
-			body = append(body, handles...)
-			body = append(body, make([]byte, 4)...)
-		}
-		binary.LittleEndian.PutUint32(body[extentPos:], uint32(len(body)-extentPos))
-		return body
-	}
-
-	var handleList []byte
-	handleList = binary.LittleEndian.AppendUint32(handleList, macDataHandle)
-	handleList = binary.LittleEndian.AppendUint32(handleList, 20)
-	handleList = binary.LittleEndian.AppendUint64(handleList, 0) // record_start = 0
-	handleList = binary.LittleEndian.AppendUint32(handleList, uint32(boxPos+macHandleBoxBias))
-	handleList = binary.LittleEndian.AppendUint32(handleList, uint32(len(fileData)))
-	handleList = binary.LittleEndian.AppendUint32(handleList, uint32(len(dataRec)))
-	handleList = append(handleList, make([]byte, 4)...)
-
-	xmlBytes := append([]byte{0xFF, 0xFE}, encodeUTF16LEBytes(`<?xml version="1.0"?><cfg/>`)...)
-	var metaBox []byte
-	metaBox = append(metaBox, 0, 0, 0) // u24 inner size placeholder
-	metaBox = append(metaBox, make([]byte, 53)...)
-	metaBox = append(metaBox, make([]byte, 16)...) // slice ID
-	metaBox = binary.LittleEndian.AppendUint64(metaBox, mtime)
-	// Pad so XML starts >= 103 bytes into box.
-	for len(metaBox) < 105 {
-		metaBox = append(metaBox, 0)
-	}
-	metaBox = binary.LittleEndian.AppendUint16(metaBox, uint16(len(xmlBytes)))
-	metaBox = append(metaBox, xmlBytes...)
-	metaBox = append(metaBox, make([]byte, 8)...) // 0 byte -> skip 8
-	metaBox = append(metaBox, buildEntry("", macRoot, 0, 2, nil)...)
-	metaBox = append(metaBox, buildEntry("docs", macDirectory, 0, 1, nil)...)
-	metaBox = append(metaBox, buildEntry("note.txt", macRegular, uint64(len(fileData)), 0, handleList)...)
-	metaBox = append(metaBox, 0, 0, 0) // 3 trailing bytes
-	innerLen := uint32(len(metaBox) - 3)
-	metaBox[0], metaBox[1], metaBox[2] = byte(innerLen), byte(innerLen>>8), byte(innerLen>>16)
-
-	var metaChunk bytes.Buffer
-	metaChunk.Write([]byte{0, 0, 0, 0})
-	mBoxSize := uint32(2 + len(metaBox))
-	metaChunk.WriteByte(0)
-	metaChunk.Write([]byte{byte(mBoxSize), byte(mBoxSize >> 8), byte(mBoxSize >> 16)})
-	binary.Write(&metaChunk, binary.LittleEndian, macBoxMetadata)
-	metaChunk.Write(metaBox)
-	mc := metaChunk.Bytes()
-	binary.LittleEndian.PutUint32(mc[0:4], uint32(len(mc)-4))
-
-	metaFileBuf := append(append([]byte{0x77, 0x14}, make([]byte, 14)...), wrapMacRecord(macFlagBoxes, mc)...)
-	if err := os.WriteFile(metaPath, metaFileBuf, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	arch, err := Open(tibPath)
-	if err != nil {
-		t.Fatalf("Open Mac: %v", err)
-	}
-	defer arch.Close()
-
-	info, err := arch.Info(InfoOptions{Verbose: true})
-	if err != nil {
-		t.Fatalf("Mac Info: %v", err)
-	}
-	if info.Format != "Mac" || !info.HeaderChecksumOK || len(info.Slices) != 1 {
-		t.Fatalf("unexpected Mac info: %+v", info)
-	}
-
-	vrep, err := arch.Verify(context.Background(), VerifyOptions{})
-	if err != nil {
-		t.Fatalf("Mac Verify: %v", err)
-	}
-	if vrep.Files != 1 || vrep.Dirs != 1 || vrep.Chunks != 1 {
-		t.Fatalf("unexpected Mac verify: %+v", vrep)
-	}
-
-	fa := arch.(FileArchive)
-	var paths []string
-	for item, err := range fa.List(ListOptions{}) {
-		if err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, item.Kind+":"+item.Path)
-	}
-	if strings.Join(paths, ",") != "dir:docs,file:docs/note.txt" {
-		t.Fatalf("Mac List = %v", paths)
-	}
-
-	dest := t.TempDir()
-	sum, err := fa.Extract(context.Background(), ExtractOptions{Dest: dest})
-	if err != nil {
-		t.Fatalf("Mac Extract: %v", err)
-	}
-	if sum.Extracted != 1 {
-		t.Fatalf("Mac extracted = %d", sum.Extracted)
-	}
-	got, err := os.ReadFile(filepath.Join(dest, "docs", "note.txt"))
-	if err != nil || !bytes.Equal(got, fileData) {
-		t.Fatalf("Mac extracted content = %q, err = %v", got, err)
 	}
 }
 

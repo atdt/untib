@@ -458,7 +458,7 @@ func planDisk(
 		if opts.partition != 0 || opts.slice != 0 {
 			return diskLayout{}, errors.New("cannot combine -map-offset/-map-end with -slice or -partition")
 		}
-		base = SliceMap{Kind: "raw", MapOffset: opts.mapRange.Offset, MapEnd: opts.mapRange.End}
+		base = SliceMap{DiskDescriptor: DiskDescriptor{Kind: "raw"}, MapOffset: opts.mapRange.Offset, MapEnd: opts.mapRange.End}
 	} else {
 		var sliceMaps []SliceMap
 		if len(sectorSlices) > 0 {
@@ -498,7 +498,10 @@ func planDisk(
 	if err := checkChunks(m, size, opts.partition); err != nil {
 		return diskLayout{}, err
 	}
-	sectorSize := base.DiskSectorSize
+	var sectorSize int64
+	if base.Kind == "disk" && base.HasSectorSize {
+		sectorSize = base.SectorSize
+	}
 	if sectorSize == 0 {
 		sectorSize = int64(m.Tags[tagSectorSize])
 	}

@@ -73,10 +73,15 @@ func formatVolumes(paths []string, sep string) string {
 	return fmt.Sprintf("%s%s%s", label, sep, strings.Join(names, ", "))
 }
 
-func printSliceHeader(w io.Writer, s tib.SliceInfo) {
+func printSliceHeader(w io.Writer, s tib.SliceInfo, verbose bool) {
 	var fields []string
-	if s.Kind != "" {
+	if s.BackupType != "" {
+		fields = append(fields, s.BackupType)
+	} else if s.Kind != "" {
 		fields = append(fields, s.Kind)
+	}
+	if verbose && len(s.ID) > 0 {
+		fields = append(fields, fmt.Sprintf("id %x", s.ID))
 	}
 	if !s.Timestamp.IsZero() {
 		fields = append(fields, formatTimestamp(s.Timestamp))
@@ -102,32 +107,62 @@ func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
 	}
 }
 
-func printSliceMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
-	for _, entry := range mapInfos {
-		head := "disk"
-		if entry.Kind == "partition" {
-			head = fmt.Sprintf("partition %d", entry.Partition)
+func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
+	head := "disk"
+	if d.Kind == "partition" {
+		head = fmt.Sprintf("partition %d", d.Partition)
+	}
+	var parts []string
+	if d.HasSize {
+		parts = append(parts, formatSize(d.Size))
+	}
+	var meta []string
+	if d.HasUsedSize {
+		meta = append(meta, formatSize(d.UsedSize)+" used")
+	}
+	for _, s := range []string{d.Drive, d.FSType, d.DisplayLabel()} {
+		if s != "" {
+			meta = append(meta, s)
 		}
-		var parts []string
-		if entry.HasSize {
-			parts = append(parts, formatSize(entry.Size))
-		}
-		var meta []string
-		if entry.HasUsedSize {
-			meta = append(meta, formatSize(entry.UsedSize)+" used")
-		}
-		for _, s := range []string{entry.Drive, entry.FSType, entry.Label} {
-			if s != "" {
-				meta = append(meta, s)
+	}
+	if len(meta) > 0 {
+		parts = append(parts, "("+strings.Join(meta, ", ")+")")
+	}
+	if suffix != "" {
+		parts = append(parts, suffix)
+	}
+	return fmt.Sprintf("  %s: %s\n", head, strings.Join(parts, " "))
+}
+
+func printSliceDisks(w io.Writer, disks []tib.DiskDescriptor, verbose bool) {
+	for _, d := range disks {
+		var suffix string
+		if verbose {
+			var geom []string
+			if d.HasSectorSize {
+				geom = append(geom, fmt.Sprintf("sector size %d", d.SectorSize))
+			}
+			if d.HasFirstSector {
+				geom = append(geom, fmt.Sprintf("first sector %d", d.FirstSector))
+			}
+			if d.HasSectors {
+				geom = append(geom, fmt.Sprintf("%d sectors", d.Sectors))
+			}
+			if len(geom) > 0 {
+				suffix = "[" + strings.Join(geom, ", ") + "]"
 			}
 		}
-		if len(meta) > 0 {
-			parts = append(parts, "("+strings.Join(meta, ", ")+")")
-		}
+		io.WriteString(w, formatVolumeLine(d, suffix))
+	}
+}
+
+func printSliceMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
+	for _, entry := range mapInfos {
+		var suffix string
 		if verbose {
-			parts = append(parts, fmt.Sprintf("[-map-offset 0x%x -map-end 0x%x]", entry.MapOffset, entry.MapEnd))
+			suffix = fmt.Sprintf("[-map-offset 0x%x -map-end 0x%x]", entry.MapOffset, entry.MapEnd)
 		}
-		fmt.Fprintf(w, "  %s: %s\n", head, strings.Join(parts, " "))
+		io.WriteString(w, formatVolumeLine(entry.DiskDescriptor, suffix))
 		if verbose && entry.Detail != nil {
 			printChunkMapDetails(w, entry.Detail, "    ")
 		}
@@ -193,29 +228,26 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	if len(rep.UnmatchedVolumes) > 0 {
 		fmt.Fprintf(w, "%s\n", formatVolumes(rep.UnmatchedVolumes, ": "))
 		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, "")
+	} else if rep.Encryption != "" || rep.PasswordOnly {
+		hint := ""
+		if showPassHint && rep.SkippedEncryption() != "" {
+			if rep.Layout == tib.LayoutContainer {
+				hint = "entries"
+			} else {
+				hint = "partitions"
+			}
+		}
+		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, hint)
 	}
 
 	for _, s := range rep.Slices {
-		switch rep.Layout {
-		case tib.LayoutMac:
-			created := formatTimestamp(s.Timestamp)
-			if verbose {
-				fmt.Fprintf(w, "slice %d: id %x, created %s, %d entries\n",
-					s.Number, s.ID, created, s.EntryCount)
-				for line := range strings.SplitSeq(strings.TrimSpace(s.XML), "\n") {
-					fmt.Fprintf(w, "  %s\n", strings.TrimRight(line, "\r"))
-				}
-			} else {
-				fmt.Fprintf(w, "slice %d: %s, %d entries\n", s.Number, created, s.EntryCount)
-			}
-			continue
-		case tib.LayoutSequential:
+		if rep.Layout == tib.LayoutSequential {
 			fmt.Fprintf(w, "slice %d (%s): catalog volume %d, entries %d (%d files, %d directories)\n",
-				s.Number, s.Kind, s.CatalogVolume, s.EntryCount, s.FileCount, s.DirCount)
+				s.Number, s.BackupType, s.CatalogVolume, s.EntryCount, s.FileCount, s.DirCount)
 			continue
 		}
 
-		printSliceHeader(w, s)
+		printSliceHeader(w, s, verbose)
 		hint := ""
 		if s.EncryptionSkipped && showPassHint {
 			hint = "entries"
@@ -232,8 +264,16 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 			fmt.Fprintf(w, "  entries: %d (%d files%s, %d directories)\n",
 				s.EntryCount, s.FileCount, sizeStr, s.DirCount)
 		}
+		if len(s.Disks) > 0 {
+			printSliceDisks(w, s.Disks, verbose)
+		}
 		if len(s.Maps) > 0 {
 			printSliceMaps(w, s.Maps, verbose)
+		}
+		if verbose && strings.TrimSpace(s.XML) != "" {
+			for line := range strings.SplitSeq(strings.TrimSpace(s.XML), "\n") {
+				fmt.Fprintf(w, "  %s\n", strings.TrimRight(line, "\r"))
+			}
 		}
 		if verbose && s.RecordCount > 0 {
 			fmt.Fprintf(w, "  metadata at 0x%x, %d records\n", s.MetaOffset, s.RecordCount)
@@ -244,15 +284,6 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 				}
 			}
 		}
-	}
-
-	// Disk-only archive with no decrypted slices yet.
-	if len(rep.UnmatchedVolumes) == 0 {
-		hint := ""
-		if showPassHint {
-			hint = "partitions"
-		}
-		printEncryption(w, "  ", rep.Encryption, rep.PasswordOnly, hint)
 	}
 }
 

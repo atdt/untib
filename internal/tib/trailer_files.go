@@ -39,11 +39,6 @@ const (
 	fileAttrDirectory    uint32 = 0x10
 	listingDirectoryFlag uint32 = 0x80
 
-	ntfsData          uint32 = 1
-	ntfsAlternateData uint32 = 4
-	ntfsSparseBlock   uint32 = 9
-	ntfsSparseFlag    uint32 = 0x8
-
 	winStateDeleted      uint32 = 3
 	winStateDeletedPrior uint32 = 4
 )
@@ -671,103 +666,4 @@ func readWinBlob(r sizedReaderAt, path string, off int64, blob winBlob, streamSi
 		return nil, [16]byte{}, err
 	}
 	return rec.data, sum, nil
-}
-
-type dataRun struct {
-	offset int64
-	data   []byte
-}
-
-type ntfsStreams struct {
-	runs       []dataRun
-	size       int64
-	hasDefault bool
-	named      [][]byte
-}
-
-func parseNTFSStreams(data []byte) (ntfsStreams, error) {
-	var out ntfsStreams
-	c := newCursor(data)
-	for c.remaining() > 0 {
-		streamID := c.u32()
-		streamAttrs := c.u32()
-		stSize := c.u64()
-		nameLen := c.u32()
-		if c.err != nil || uint64(nameLen) > uint64(c.remaining()) {
-			return ntfsStreams{}, io.ErrUnexpectedEOF
-		}
-		name := c.take(int(nameLen))
-		if c.err != nil {
-			return ntfsStreams{}, c.err
-		}
-		if (streamID == ntfsData || streamID == ntfsAlternateData) && (streamAttrs&ntfsSparseFlag != 0) {
-			if len(name) > 0 {
-				out.named = append(out.named, name)
-			}
-			var sparseRuns []dataRun
-			var endSize int64
-			for c.remaining() > 0 {
-				p := c.peek(0)
-				if p.u32() != ntfsSparseBlock || p.err != nil {
-					break
-				}
-				c.skip(8) // stream_id + stream_attrs
-				bsize := c.u64()
-				sNameLen := c.u32()
-				if c.err != nil || uint64(sNameLen) > uint64(c.remaining()) {
-					return ntfsStreams{}, io.ErrUnexpectedEOF
-				}
-				c.skip(int(sNameLen)) // stream name
-				if bsize > uint64(c.remaining()) {
-					return ntfsStreams{}, io.ErrUnexpectedEOF
-				}
-				body := c.take(int(bsize))
-				if c.err != nil {
-					return ntfsStreams{}, c.err
-				}
-				if bsize < 8 {
-					break
-				}
-				rawOff := binary.LittleEndian.Uint64(body[:8])
-				chunk := body[8:]
-				end, ok := checkedAddInt64(rawOff, uint64(len(chunk)))
-				if !ok {
-					return ntfsStreams{}, errors.New("NTFS sparse run offset overflows int64")
-				}
-				off := int64(rawOff)
-				if len(chunk) > 0 {
-					sparseRuns = append(sparseRuns, dataRun{offset: off, data: chunk})
-				}
-				endSize = max(endSize, end)
-				if len(chunk) == 0 {
-					break
-				}
-			}
-			if streamID == ntfsData && len(name) == 0 {
-				out.runs = sparseRuns
-				out.size = endSize
-				out.hasDefault = true
-			}
-			continue
-		}
-		if stSize > uint64(c.remaining()) {
-			return ntfsStreams{}, io.ErrUnexpectedEOF
-		}
-		payload := c.take(int(stSize))
-		if c.err != nil {
-			return ntfsStreams{}, c.err
-		}
-		if streamID == ntfsData && len(name) == 0 {
-			if len(payload) > 0 {
-				out.runs = []dataRun{{offset: 0, data: payload}}
-			} else {
-				out.runs = nil
-			}
-			out.size = int64(stSize)
-			out.hasDefault = true
-		} else if len(name) > 0 {
-			out.named = append(out.named, name)
-		}
-	}
-	return out, nil
 }

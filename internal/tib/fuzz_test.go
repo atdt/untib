@@ -95,14 +95,19 @@ func FuzzParseWinRecords(f *testing.F) {
 	})
 }
 
-func FuzzParseMacMetadata(f *testing.F) {
-	f.Add([]byte{0x04, 0, 0, 0, 0, 0, 0, 0})
+func FuzzParseContainerMetadata(f *testing.F) {
+	f.Add([]byte{0x01, 0x00, 0x04, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0, 0})
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = readMacRecord(bytes.NewReader(data), 0)
-		_, _ = inflateMacChunk(data, 1<<20, nil)
-		_, _ = readMacHandles(data)
-		_, _ = readMacMetadataBox(data)
+		_, _ = decodeAllocNode(data)
+		if us, err := openUnitStream(bytes.NewReader(data)); err == nil && us.unlocked() {
+			_, _ = us.readUnitUncached(us.firstUnitOffset)
+			_, _ = us.scanMetadataStream()
+		}
+		_, _ = buildContainerCatalog(metadataScan{data: data})
+		_, _ = decodePOSIXAttr(data)
+		_, _ = decodeXattrs(data)
+		_, _ = parseDiskParameters(data)
 	})
 }
 

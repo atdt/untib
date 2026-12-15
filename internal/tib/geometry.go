@@ -61,7 +61,9 @@ type DiskDescriptor struct {
 	UUID           []byte
 }
 
-func (d DiskDescriptor) displayLabel() string {
+// DisplayLabel joins the non-empty volume label, disk model, and device name
+// into a concise label, omitting a device identifier that duplicates Drive.
+func (d DiskDescriptor) DisplayLabel() string {
 	var parts []string
 	if d.Label != "" {
 		parts = append(parts, d.Label)
