@@ -34,6 +34,8 @@ const (
 	linkTypePriorVersion uint16 = 1
 )
 
+var errUnterminatedSession = errors.New("unterminated metadata session at end of stream")
+
 type dataUnitIndexEntry struct {
 	offset      uint64
 	headerWord  uint32
@@ -111,7 +113,7 @@ func readMetaBlob(c *cursor) ([]byte, error) {
 	return b, c.err
 }
 
-func parseMetadataSessions(scan metadataScan) ([]metaSession, error) {
+func parseMetadataSessions(scan metadataScan) ([]metaSession, bool, error) {
 	unitOffsets := make(map[uint64]struct{}, len(scan.units))
 	for _, u := range scan.units {
 		unitOffsets[uint64(u.unitOffset)] = struct{}{}
@@ -124,61 +126,61 @@ func parseMetadataSessions(scan metadataScan) ([]metaSession, error) {
 	for c.remaining() > 0 {
 		tag := c.u16()
 		if c.err != nil {
-			return nil, fmt.Errorf("metadata command: %w", c.err)
+			return nil, false, fmt.Errorf("metadata command: %w", c.err)
 		}
 
 		if tag >= 0x40 {
 			blob, err := readMetaBlob(&c)
 			if err != nil {
-				return nil, fmt.Errorf("metadata tag 0x%04x: %w", tag, err)
+				return nil, false, fmt.Errorf("metadata tag 0x%04x: %w", tag, err)
 			}
 			cur.started = true
 			switch tag {
 			case metaTagSessionUUID:
 				if len(blob) != 16 {
-					return nil, fmt.Errorf("session UUID tag 0x42 has length %d, want 16", len(blob))
+					return nil, false, fmt.Errorf("session UUID tag 0x42 has length %d, want 16", len(blob))
 				}
 			case metaTagUnitIndex:
 				entries, err := parseUnitIndexBlob(blob)
 				if err != nil {
-					return nil, fmt.Errorf("unit index tag 0x70: %w", err)
+					return nil, false, fmt.Errorf("unit index tag 0x70: %w", err)
 				}
 				cur.unitIndex = append(cur.unitIndex, entries...)
 			case metaTagSubtree:
 				st, err := parseSubtreeBlob(blob)
 				if err != nil {
-					return nil, fmt.Errorf("subtree tag 0x40: %w", err)
+					return nil, false, fmt.Errorf("subtree tag 0x40: %w", err)
 				}
 				cur.subtrees = append(cur.subtrees, st)
 			case metaTagLinks:
 				lr, err := parseLinksBlob(blob, unitOffsets)
 				if err != nil {
-					return nil, fmt.Errorf("links tag 0x50: %w", err)
+					return nil, false, fmt.Errorf("links tag 0x50: %w", err)
 				}
 				cur.links = append(cur.links, lr)
 			case metaTagByteCounts:
 				if len(blob) != 16 {
-					return nil, fmt.Errorf("byte counts tag 0x60 has length %d, want 16", len(blob))
+					return nil, false, fmt.Errorf("byte counts tag 0x60 has length %d, want 16", len(blob))
 				}
 			case metaTagDedupStore:
 				bc := newCursor(blob)
 				if _, err := readMetaBlob(&bc); err != nil {
-					return nil, fmt.Errorf("dedup store tag 0x80: %w", err)
+					return nil, false, fmt.Errorf("dedup store tag 0x80: %w", err)
 				}
 			case metaTagMaxDataEnd:
 				if len(blob) != 8 {
-					return nil, fmt.Errorf("max data end tag 0x90 has length %d, want 8", len(blob))
+					return nil, false, fmt.Errorf("max data end tag 0x90 has length %d, want 8", len(blob))
 				}
 			case metaTagInvalidated:
 				if len(blob)%8 != 0 {
-					return nil, fmt.Errorf("invalidated items tag 0x48 length %d is not a multiple of 8", len(blob))
+					return nil, false, fmt.Errorf("invalidated items tag 0x48 length %d is not a multiple of 8", len(blob))
 				}
 				for off := 0; off < len(blob); off += 8 {
 					cur.invalidated = append(cur.invalidated, binary.LittleEndian.Uint64(blob[off:]))
 				}
 			case metaTagPartLimits:
 				if err := parsePartLimitsBlob(blob, &cur); err != nil {
-					return nil, fmt.Errorf("part limits tag 0x4a: %w", err)
+					return nil, false, fmt.Errorf("part limits tag 0x4a: %w", err)
 				}
 			}
 			continue
@@ -189,28 +191,25 @@ func parseMetadataSessions(scan metadataScan) ([]metaSession, error) {
 			cur.started = true
 			c.skip(14) // version (2) + timestamp (8) + tzBias (2) + flag (2)
 			if c.err != nil {
-				return nil, fmt.Errorf("session header tag 0x01: %w", c.err)
+				return nil, false, fmt.Errorf("session header tag 0x01: %w", c.err)
 			}
 		case metaTagMarker0E:
 			cur.started = true
 		case metaTagSessionEnd, metaTagSessionIncA, metaTagSessionIncC:
 			_ = c.u64() // lastItemID
 			if c.err != nil {
-				return nil, fmt.Errorf("session end tag 0x%04x: %w", tag, c.err)
+				return nil, false, fmt.Errorf("session end tag 0x%04x: %w", tag, c.err)
 			}
 			sessions = append(sessions, cur)
 			cur = metaSession{}
 		case metaTagSessionAbort:
 			cur = metaSession{}
 		default:
-			return nil, fmt.Errorf("unknown metadata command tag 0x%04x", tag)
+			return nil, false, fmt.Errorf("unknown metadata command tag 0x%04x", tag)
 		}
 	}
 
-	if cur.started {
-		return nil, errors.New("unterminated metadata session at end of stream")
-	}
-	return sessions, nil
+	return sessions, cur.started, nil
 }
 
 func parseUnitIndexBlob(blob []byte) ([]dataUnitIndexEntry, error) {

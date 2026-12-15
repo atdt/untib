@@ -238,6 +238,9 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		}
 		rep.Slices = append(rep.Slices, si)
 	}
+	if cat.incomplete {
+		warnf(opts.Warn, "%v", errUnterminatedSession)
+	}
 	return rep, nil
 }
 
@@ -248,10 +251,17 @@ func (a *containerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 			yield(ListItem{}, err)
 			return
 		}
+		if len(cat.slices) == 0 && cat.incomplete {
+			yield(ListItem{}, errUnterminatedSession)
+			return
+		}
 		sl, err := pickSlice(cat.slices, opts.Slice)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
+		}
+		if opts.Slice == 0 && cat.incomplete {
+			warnf(opts.Warn, "ignoring %v", errUnterminatedSession)
 		}
 		for _, e := range sl.entries {
 			size := int64(0)
@@ -277,12 +287,18 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 	if err != nil {
 		return ExtractSummary{}, err
 	}
+	if len(cat.slices) == 0 && cat.incomplete {
+		return ExtractSummary{}, errUnterminatedSession
+	}
 	if _, err := a.unlock(pwFn, true, false); err != nil {
 		return ExtractSummary{}, err
 	}
 	sl, err := pickSlice(cat.slices, opts.Slice)
 	if err != nil {
 		return ExtractSummary{}, err
+	}
+	if opts.Slice == 0 && cat.incomplete {
+		warnf(opts.Warn, "ignoring %v", errUnterminatedSession)
 	}
 
 	isWindows := false
@@ -396,6 +412,9 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 	cat, _, err := a.loadCatalog(pwFn, false)
 	if err != nil {
 		return VerifyReport{}, err
+	}
+	if cat.incomplete && (opts.Slice == 0 || len(cat.slices) == 0) {
+		return VerifyReport{}, errUnterminatedSession
 	}
 	if _, err := a.unlock(pwFn, true, false); err != nil {
 		return VerifyReport{}, err

@@ -2,11 +2,14 @@ package tib
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"slices"
+	"sort"
 	"sync"
 )
 
@@ -80,14 +83,24 @@ type unitHeader struct {
 }
 
 type unitSubstream struct {
-	flag  byte
-	start int
-	end   int
+	start uint32
+	end   uint32
 }
 
 type decodedUnit struct {
 	unitHeader
 	payload []byte
+
+	subsOnce sync.Once
+	subs     []unitSubstream
+	subsErr  error
+}
+
+func (d *decodedUnit) substreams() ([]unitSubstream, error) {
+	d.subsOnce.Do(func() {
+		d.subs, d.subsErr = decodeSubstreams(d.payload)
+	})
+	return d.subs, d.subsErr
 }
 
 // metadataUnitSpan records where one valid 0x80 metadata unit came from in the
@@ -436,13 +449,12 @@ func decodeSubstreams(payload []byte) ([]unitSubstream, error) {
 			return nil, fmt.Errorf("substream length %d at offset %d overruns %d-byte unit", subLen, pos, len(payload))
 		}
 		out = append(out, unitSubstream{
-			flag:  byte(w),
-			start: start,
-			end:   end,
+			start: uint32(start),
+			end:   uint32(end),
 		})
 		pos = end
 	}
-	return out, nil
+	return slices.Clip(out), nil
 }
 
 func appendSubstreams(dst, payload []byte) ([]byte, error) {
@@ -467,15 +479,15 @@ func (u *unitStream) readSubstreamAt(unitOff int64, payloadOff uint32) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	subs, err := decodeSubstreams(unit.payload)
+	subs, err := unit.substreams()
 	if err != nil {
 		return nil, fmt.Errorf("unit at 0x%x: %w", unitOff, err)
 	}
-	target := int(payloadOff)
-	for _, s := range subs {
-		if s.start == target {
-			return unit.payload[s.start:s.end], nil
-		}
+	idx, ok := slices.BinarySearchFunc(subs, payloadOff, func(s unitSubstream, t uint32) int {
+		return cmp.Compare(s.start, t)
+	})
+	if ok {
+		return unit.payload[subs[idx].start:subs[idx].end], nil
 	}
 	return nil, fmt.Errorf("offset %d is not a substream start in %d-byte unit at 0x%x", payloadOff, len(unit.payload), unitOff)
 }
@@ -536,22 +548,18 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 			return fmt.Errorf("unit at 0x%x ends at 0x%x beyond part span 0x%x", curOff, unit.nextOff, spanEnd)
 		}
 
-		subs, err := decodeSubstreams(unit.payload)
+		subs, err := unit.substreams()
 		if err != nil {
 			return fmt.Errorf("unit at 0x%x: %w", curOff, err)
 		}
 
 		var subIdx, target int
 		if first {
-			subIdx = -1
 			target = int(inUnitOff)
-			for i, s := range subs {
-				if target >= s.start && target < s.end {
-					subIdx = i
-					break
-				}
-			}
-			if subIdx < 0 {
+			subIdx = sort.Search(len(subs), func(i int) bool {
+				return subs[i].start > inUnitOff
+			}) - 1
+			if subIdx < 0 || inUnitOff >= subs[subIdx].end {
 				return fmt.Errorf("unit at 0x%x: offset %d does not fall inside any substream of %d-byte unit", curOff, inUnitOff, len(unit.payload))
 			}
 		} else {
@@ -561,10 +569,10 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 				return fmt.Errorf("empty continuation substream at 0x%x", curOff)
 			}
 			subIdx = 0
-			target = subs[0].start
+			target = int(subs[0].start)
 		}
 
-		take := min(remaining, subs[subIdx].end-target)
+		take := min(remaining, int(subs[subIdx].end)-target)
 		if _, err := w.Write(unit.payload[target : target+take]); err != nil {
 			return err
 		}

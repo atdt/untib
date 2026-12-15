@@ -59,6 +59,7 @@ type containerSlice struct {
 type containerCatalog struct {
 	unitIndex      map[uint64]dataUnitIndexEntry
 	hasInvalidated bool
+	incomplete     bool
 	slices         []*containerSlice
 }
 
@@ -112,7 +113,7 @@ func (b *catalogBuilder) mergeNode(sn *subtreeNode) {
 }
 
 func buildContainerCatalog(scan metadataScan) (*containerCatalog, error) {
-	sessions, err := parseMetadataSessions(scan)
+	sessions, incomplete, err := parseMetadataSessions(scan)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +126,8 @@ func buildContainerCatalog(scan metadataScan) (*containerCatalog, error) {
 		resolvedKids: make(map[uint64][]uint64),
 	}
 	cat := &containerCatalog{
-		unitIndex: make(map[uint64]dataUnitIndexEntry),
+		unitIndex:  make(map[uint64]dataUnitIndexEntry),
+		incomplete: incomplete,
 	}
 
 	for _, sess := range sessions {
@@ -401,10 +403,22 @@ func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSli
 		rootNode:    sNode.item,
 		hardSources: make(map[uint64]*itemNode),
 	}
-	if priorID, hasPrior := b.priorLink[sNode.item.id]; hasPrior && !b.invalidated[priorID] {
-		if _, exists := b.nodes[priorID]; exists {
-			sl.kind = "incremental"
+	cur, hasPrior := b.priorLink[sNode.item.id]
+	for steps := 0; hasPrior && steps < maxLinkChainDepth; steps++ {
+		if cur == sNode.item.id {
+			break
 		}
+		pNode, exists := b.nodes[cur]
+		if !exists {
+			break
+		}
+		if !b.invalidated[cur] {
+			if state, hasState := itemBackupState(pNode); !hasState || state != backupStateDeleted {
+				sl.kind = "incremental"
+				break
+			}
+		}
+		cur, hasPrior = b.priorLink[cur]
 	}
 
 	if ra, ok := sNode.resAttrs[resAttrBackupTime]; ok && len(ra.value) == 8 {
