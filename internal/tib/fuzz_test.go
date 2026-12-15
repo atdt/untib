@@ -8,7 +8,7 @@ import (
 )
 
 func FuzzVolumeHeadersAndTrailers(f *testing.F) {
-	hdr := buildWinHeader([4]byte{1, 2, 3, 4}, [4]byte{5, 6, 7, 8}, 1)
+	hdr := buildWinHeader([8]byte{1, 2, 3, 4, 5, 6, 7, 8}, [4]byte{5, 6, 7, 8}, 1)
 	trl := buildWinTrailer(hdr, []trailerEntry{{volumeKey: [4]byte{5, 6, 7, 8}, size: 0}})
 	f.Add(append(bytes.Clone(hdr), trl...))
 	f.Add(append(build4468Header(0x12345678, 1), build4468Trailer([]uint64{0})...))

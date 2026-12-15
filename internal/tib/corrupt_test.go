@@ -56,7 +56,7 @@ func volumeHeaderLen(t *testing.T, path string) int64 {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	return rawVolumeHeaderSize(f)
+	return rawPayloadOffset(f)
 }
 
 func assertNotExist(t *testing.T, path string) {
@@ -368,6 +368,28 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 	}
 	if !bytes.Equal(gotBytes, wantBytes) {
 		t.Fatal("recovered partition 1 differs from undamaged reference")
+	}
+
+	// Corrupting the payload offset field invalidates the header checksum; raw
+	// recovery must fall back to the declared header length instead of trusting
+	// the damaged offset.
+	flipFileByte(t, vol, 0x1D)
+	if _, err := InspectRawMap(vol, mr, nil); err != nil {
+		t.Fatalf("InspectRawMap with damaged payload offset: %v", err)
+	}
+	recImg2 := filepath.Join(t.TempDir(), "recovered-p1-damaged-hdr.img")
+	if _, err := RebuildRawDisk(context.Background(), vol, mr, RebuildOptions{
+		Output: recImg2,
+		Size:   &sz,
+	}); err != nil {
+		t.Fatalf("RebuildRawDisk with damaged payload offset: %v", err)
+	}
+	gotBytes2, err := os.ReadFile(recImg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotBytes2, wantBytes) {
+		t.Fatal("recovered partition 1 with damaged payload offset differs from reference")
 	}
 }
 
@@ -1017,7 +1039,7 @@ func TestTruncatedIncrementalRejectedAndBaseRecoverable(t *testing.T) {
 
 func TestDiscoverWindowsSiblingDifferentials(t *testing.T) {
 	dir := t.TempDir()
-	ak := [4]byte{1, 2, 3, 4}
+	ak := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
 	vkBase := [4]byte{0x11, 0, 0, 0}
 	vkDiff1 := [4]byte{0x22, 0, 0, 0}
 	vkDiff2 := [4]byte{0x33, 0, 0, 0}

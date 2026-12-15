@@ -110,18 +110,17 @@ func Open(path string) (Archive, error) {
 		variant := binary.LittleEndian.Uint16(head[6:8])
 		switch magic {
 		case magicA2B9:
-			switch variant {
-			case variantWindows:
+			if isContainerVariant(variant) {
+				return openMacArchive(path)
+			}
+			if variant == variantWindows {
 				groups, err := discoverWindows(path, true)
 				if err != nil {
 					return nil, err
 				}
 				return openTrailerArchive(groups, magicA2B9)
-			case variantMac:
-				return openMacArchive(path)
-			default:
-				return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
 			}
+			return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
 		case magic4468:
 			groups, found, err := discover4468(path, true)
 			if err != nil {

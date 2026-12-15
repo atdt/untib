@@ -20,7 +20,7 @@ import (
 const (
 	magicA2B9         uint32 = 0xA2B924CE
 	variantWindows    uint16 = 0
-	variantMac        uint16 = 1
+	containerFlag     uint16 = 1
 	defaultHeaderSize int64  = 0x20
 
 	magic4468        uint32 = 0x44686EB4
@@ -28,19 +28,26 @@ const (
 	trailer4468Magic uint32 = 0x179631B4
 )
 
+func isContainerVariant(variant uint16) bool {
+	return variant&containerFlag != 0
+}
+
 type volumeHeader struct {
 	raw           []byte
 	variant       uint16
-	archiveKey    [4]byte
+	archiveID     [8]byte
 	volumeKey     [4]byte
 	sequence      uint32
+	hasChecksum   bool
 	checksumValid bool
+	payloadOffset int64
 	blockSize     uint32
+	volumeBlocks  uint32
 }
 
 type volume struct {
 	path          string
-	headerLength  int64
+	payloadOffset int64
 	size          int64
 	headerInvalid bool
 }
@@ -83,35 +90,76 @@ func readVolumeHeader(r io.ReaderAt) (volumeHeader, error) {
 		return volumeHeader{}, fmt.Errorf("not a 0xA2B924CE volume (magic 0x%08x)", prefix.Magic)
 	}
 	length := int(prefix.Length)
-	if length < 0x20 || length > 0x24 {
-		return volumeHeader{}, fmt.Errorf("unexpected header length %d", length)
+	container := isContainerVariant(prefix.Variant)
+	switch {
+	case container:
+		if length < 0x20 || length > 0x24 {
+			return volumeHeader{}, fmt.Errorf("unexpected header length %d", length)
+		}
+	case prefix.Variant == variantWindows:
+		if length < 0x18 || length > 0x20 {
+			return volumeHeader{}, fmt.Errorf("unexpected header length %d", length)
+		}
+	default:
+		return volumeHeader{}, fmt.Errorf("unexpected volume variant %d", prefix.Variant)
 	}
 	if n < length {
 		return volumeHeader{}, errors.New("volume header is truncated")
 	}
-	var fields struct {
-		ArchiveKey [4]byte
-		SliceKey   [4]byte
-		VolumeKey  [4]byte
-		Sequence   uint32
-		Checksum   uint32
-		BlockSize  uint32
-	}
-	_, _ = binary.Decode(data[8:0x20], binary.LittleEndian, &fields)
 
 	raw := bytes.Clone(data[:length])
-	checked := bytes.Clone(raw)
-	clear(checked[0x18:0x1C])
+	clear(data[length:])
 
-	return volumeHeader{
+	var fields struct {
+		ArchiveID    [8]byte
+		VolumeKey    [4]byte
+		Sequence     uint32
+		Checksum     uint32
+		Field1C      uint32
+		VolumeBlocks uint32
+	}
+	_, _ = binary.Decode(data[8:0x24], binary.LittleEndian, &fields)
+
+	hasChecksum := length > 0x18
+	checksumValid := true
+	if hasChecksum {
+		checked := bytes.Clone(raw)
+		clear(checked[0x18:min(0x1C, length)])
+		checksumValid = adler32.Checksum(checked) == fields.Checksum
+	}
+
+	h := volumeHeader{
 		raw:           raw,
 		variant:       prefix.Variant,
-		archiveKey:    fields.ArchiveKey,
+		archiveID:     fields.ArchiveID,
 		volumeKey:     fields.VolumeKey,
 		sequence:      fields.Sequence,
-		checksumValid: adler32.Checksum(checked) == fields.Checksum,
-		blockSize:     fields.BlockSize,
-	}, nil
+		hasChecksum:   hasChecksum,
+		checksumValid: checksumValid,
+	}
+	if container {
+		if fields.VolumeKey == ([4]byte{}) {
+			return volumeHeader{}, errors.New("container volume identifier is zero")
+		}
+		if fields.Sequence == 0 {
+			return volumeHeader{}, errors.New("container volume sequence is zero")
+		}
+		if fields.Field1C < 512 || fields.Field1C > 65536 || fields.Field1C&(fields.Field1C-1) != 0 {
+			return volumeHeader{}, fmt.Errorf("invalid container block size %d", fields.Field1C)
+		}
+		if fields.VolumeBlocks == 1 || fields.VolumeBlocks == 2 {
+			return volumeHeader{}, fmt.Errorf("invalid container volume capacity %d", fields.VolumeBlocks)
+		}
+		h.blockSize = fields.Field1C
+		h.volumeBlocks = fields.VolumeBlocks
+	} else {
+		if fields.Field1C == 0 {
+			h.payloadOffset = int64(length)
+		} else {
+			h.payloadOffset = int64(fields.Field1C)
+		}
+	}
+	return h, nil
 }
 
 func readTrailer(r io.ReaderAt, fileSize int64, h volumeHeader) ([]trailerEntry, error) {
@@ -270,7 +318,7 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 	found := make(map[[4]byte]discovered)
 	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
 		vh, err := readVolumeHeader(vf)
-		if err != nil || vh.variant != variantWindows || vh.archiveKey != h.archiveKey {
+		if err != nil || vh.variant != variantWindows || vh.archiveID != h.archiveID {
 			return nil
 		}
 		if other, dup := found[vh.volumeKey]; dup {
@@ -331,20 +379,23 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 			return nil, fmt.Errorf("%s: sequence %d, expected %d", vol.path, vol.header.sequence, seq)
 		}
 		hdrLen := int64(len(vol.header.raw))
+		if vol.header.payloadOffset < hdrLen {
+			return nil, fmt.Errorf("%s: payload offset %d precedes header end %d", vol.path, vol.header.payloadOffset, hdrLen)
+		}
 		var trailerSize int64
 		if vol.trailer != nil {
 			trailerSize = int64(vol.header.sequence)*12 + hdrLen
 		}
-		avail := vol.fileSize - hdrLen - trailerSize
+		avail := vol.fileSize - vol.header.payloadOffset - trailerSize
 		if avail < 0 || entry.size > uint64(avail) {
 			return nil, fmt.Errorf("%s: volume is truncated (%d bytes, volume trailer records %d)", vol.path, vol.fileSize, entry.size)
 		}
 		items = append(items, discoveredVolume{
 			vol: volume{
 				path:          vol.path,
-				headerLength:  hdrLen,
+				payloadOffset: vol.header.payloadOffset,
 				size:          int64(entry.size),
-				headerInvalid: !vol.header.checksumValid,
+				headerInvalid: vol.header.hasChecksum && !vol.header.checksumValid,
 			},
 			hasTrailer: vol.trailer != nil,
 		})
@@ -476,7 +527,7 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 			return nil, nil, fmt.Errorf("%s: volume is truncated (%d bytes, volume trailer records %d)", vol.path, vol.fileSize, size)
 		}
 		items = append(items, discoveredVolume{
-			vol:       volume{path: vol.path, headerLength: header4468Size, size: int64(size)},
+			vol:        volume{path: vol.path, payloadOffset: header4468Size, size: int64(size)},
 			hasTrailer: vol.trailer != nil,
 		})
 	}
@@ -585,7 +636,7 @@ func (s *segments) Close() error {
 	return errors.Join(errs...)
 }
 
-func rawVolumeHeaderSize(r io.ReaderAt) int64 {
+func rawPayloadOffset(r io.ReaderAt) int64 {
 	var head [4]byte
 	if n, err := r.ReadAt(head[:], 0); (err == nil || errors.Is(err, io.EOF)) && n == 4 {
 		if binary.LittleEndian.Uint32(head[:]) == magic4468 {
@@ -593,6 +644,9 @@ func rawVolumeHeaderSize(r io.ReaderAt) int64 {
 		}
 	}
 	if h, err := readVolumeHeader(r); err == nil {
+		if !isContainerVariant(h.variant) && h.checksumValid && h.payloadOffset >= int64(len(h.raw)) {
+			return h.payloadOffset
+		}
 		return int64(len(h.raw))
 	}
 	return defaultHeaderSize

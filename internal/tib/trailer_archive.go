@@ -55,7 +55,7 @@ func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive,
 		start := segs.Size()
 		paths := make([]string, len(vols))
 		for i, v := range vols {
-			segs.append(v.path, v.headerLength, v.size)
+			segs.append(v.path, v.payloadOffset, v.size)
 			paths[i] = v.path
 			if v.headerInvalid && invalidHeader == "" {
 				invalidHeader = v.path

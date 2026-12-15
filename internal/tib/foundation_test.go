@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/adler32"
 	"hash/crc32"
 	"io"
 	"os"
@@ -298,7 +299,7 @@ func TestDecryptReaderRandomAccess(t *testing.T) {
 
 func TestDiscoverWindowsAndSegments(t *testing.T) {
 	dir := t.TempDir()
-	ak := [4]byte{1, 2, 3, 4}
+	ak := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
 	vk1 := [4]byte{0x11, 0, 0, 0}
 	vk2 := [4]byte{0x22, 0, 0, 0}
 	vk3 := [4]byte{0x33, 0, 0, 0}
@@ -348,7 +349,7 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 	defer segs.Close()
 	for _, sl := range slices {
 		for _, v := range sl {
-			segs.append(v.path, v.headerLength, v.size)
+			segs.append(v.path, v.payloadOffset, v.size)
 		}
 	}
 	want := append(append(bytes.Clone(d1), d2...), d3...)
@@ -384,7 +385,7 @@ func TestDiscoverRejectsOversizedTrailerSize(t *testing.T) {
 	for _, size := range sizes {
 		t.Run(fmt.Sprintf("windows-%#x", size), func(t *testing.T) {
 			dir := t.TempDir()
-			ak := [4]byte{1, 2, 3, 4}
+			ak := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
 			vk1 := [4]byte{0x11, 0, 0, 0}
 			vk2 := [4]byte{0x22, 0, 0, 0}
 			d1 := []byte("volume-one")
@@ -425,5 +426,243 @@ func TestDiscoverRejectsOversizedTrailerSize(t *testing.T) {
 				t.Fatalf("discover4468 err = %v, want truncated error", err)
 			}
 		})
+	}
+}
+
+type testHeaderSpec struct {
+	length       uint16
+	variant      uint16
+	archiveID    [8]byte
+	volumeKey    [4]byte
+	sequence     uint32
+	field1C      uint32
+	volumeBlocks uint32
+	tail         []byte // bytes appended after declared header length
+}
+
+func buildTestVolumeHeader(s testHeaderSpec) []byte {
+	var full [0x24]byte
+	binary.LittleEndian.PutUint32(full[0:4], magicA2B9)
+	binary.LittleEndian.PutUint16(full[4:6], s.length)
+	binary.LittleEndian.PutUint16(full[6:8], s.variant)
+	copy(full[8:16], s.archiveID[:])
+	copy(full[16:20], s.volumeKey[:])
+	binary.LittleEndian.PutUint32(full[20:24], s.sequence)
+	binary.LittleEndian.PutUint32(full[0x1C:0x20], s.field1C)
+	binary.LittleEndian.PutUint32(full[0x20:0x24], s.volumeBlocks)
+
+	n := int(s.length)
+	if n > len(full) {
+		hdr := make([]byte, n)
+		copy(hdr, full[:])
+		return append(hdr, s.tail...)
+	}
+	hdr := bytes.Clone(full[:n])
+	if n > 0x18 {
+		clear(hdr[0x18:min(0x1C, n)])
+		var csum [4]byte
+		binary.LittleEndian.PutUint32(csum[:], adler32.Checksum(hdr))
+		copy(hdr[0x18:min(0x1C, n)], csum[:])
+	}
+	return append(hdr, s.tail...)
+}
+
+func TestReadVolumeHeaderVariantsAndLengths(t *testing.T) {
+	aid := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	vk := [4]byte{9, 10, 11, 12}
+	garbage := []byte{0xFF, 0xFF, 0xFF, 0xFF}
+
+	validCases := []struct {
+		name              string
+		spec              testHeaderSpec
+		wantHasChecksum   bool
+		wantPayloadOffset int64
+		wantBlockSize     uint32
+		wantVolumeBlocks  uint32
+	}{
+		{
+			name:              "trailer-24-no-checksum",
+			spec:              testHeaderSpec{length: 24, variant: 0, archiveID: aid, volumeKey: vk, sequence: 1, tail: garbage},
+			wantHasChecksum:   false,
+			wantPayloadOffset: 24,
+		},
+		{
+			name:              "trailer-28-default-payload",
+			spec:              testHeaderSpec{length: 28, variant: 0, archiveID: aid, volumeKey: vk, sequence: 1, tail: garbage},
+			wantHasChecksum:   true,
+			wantPayloadOffset: 28,
+		},
+		{
+			name:              "trailer-32-zero-payload-defaults",
+			spec:              testHeaderSpec{length: 32, variant: 0, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 0},
+			wantHasChecksum:   true,
+			wantPayloadOffset: 32,
+		},
+		{
+			name:              "trailer-32-custom-payload",
+			spec:              testHeaderSpec{length: 32, variant: 0, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 64},
+			wantHasChecksum:   true,
+			wantPayloadOffset: 64,
+		},
+		{
+			name:             "container-32-variant3-zero-capacity",
+			spec:             testHeaderSpec{length: 32, variant: 3, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 4096, tail: garbage},
+			wantHasChecksum:  true,
+			wantBlockSize:    4096,
+			wantVolumeBlocks: 0,
+		},
+		{
+			name:             "container-33-partial-capacity",
+			spec:             testHeaderSpec{length: 33, variant: 1, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 512, volumeBlocks: 0x00000005, tail: garbage},
+			wantHasChecksum:  true,
+			wantBlockSize:    512,
+			wantVolumeBlocks: 0x05,
+		},
+		{
+			name:             "container-34-partial-capacity",
+			spec:             testHeaderSpec{length: 34, variant: 1, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 4096, volumeBlocks: 0x00000205, tail: garbage},
+			wantHasChecksum:  true,
+			wantBlockSize:    4096,
+			wantVolumeBlocks: 0x0205,
+		},
+		{
+			name:             "container-35-partial-capacity",
+			spec:             testHeaderSpec{length: 35, variant: 1, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 65536, volumeBlocks: 0x00030205, tail: garbage},
+			wantHasChecksum:  true,
+			wantBlockSize:    65536,
+			wantVolumeBlocks: 0x030205,
+		},
+		{
+			name:             "container-36-full-capacity",
+			spec:             testHeaderSpec{length: 36, variant: 1, archiveID: aid, volumeKey: vk, sequence: 2, field1C: 4096, volumeBlocks: 100},
+			wantHasChecksum:  true,
+			wantBlockSize:    4096,
+			wantVolumeBlocks: 100,
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := buildTestVolumeHeader(tc.spec)
+			got, err := readVolumeHeader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("readVolumeHeader: %v", err)
+			}
+			if got.archiveID != tc.spec.archiveID || got.volumeKey != tc.spec.volumeKey || got.sequence != tc.spec.sequence {
+				t.Fatalf("identity mismatch: %+v", got)
+			}
+			if got.hasChecksum != tc.wantHasChecksum || !got.checksumValid {
+				t.Fatalf("checksum: has=%v valid=%v, want has=%v valid=true", got.hasChecksum, got.checksumValid, tc.wantHasChecksum)
+			}
+			if got.payloadOffset != tc.wantPayloadOffset || got.blockSize != tc.wantBlockSize || got.volumeBlocks != tc.wantVolumeBlocks {
+				t.Fatalf("fields: payload=%d block=%d cap=%d, want %d/%d/%d",
+					got.payloadOffset, got.blockSize, got.volumeBlocks,
+					tc.wantPayloadOffset, tc.wantBlockSize, tc.wantVolumeBlocks)
+			}
+		})
+	}
+
+	baseContainer := testHeaderSpec{length: 36, variant: 1, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 4096}
+	invalidCases := []struct {
+		name string
+		spec testHeaderSpec
+	}{
+		{"trailer-too-short", testHeaderSpec{length: 23, variant: 0}},
+		{"trailer-too-long", testHeaderSpec{length: 33, variant: 0}},
+		{"container-too-short", testHeaderSpec{length: 31, variant: 1, volumeKey: vk, sequence: 1, field1C: 4096}},
+		{"container-too-long", testHeaderSpec{length: 37, variant: 1, volumeKey: vk, sequence: 1, field1C: 4096}},
+		{"unknown-even-variant", testHeaderSpec{length: 32, variant: 2}},
+		{"container-zero-volkey", func() testHeaderSpec { s := baseContainer; s.volumeKey = [4]byte{}; return s }()},
+		{"container-zero-sequence", func() testHeaderSpec { s := baseContainer; s.sequence = 0; return s }()},
+		{"container-block-too-small", func() testHeaderSpec { s := baseContainer; s.field1C = 256; return s }()},
+		{"container-block-too-large", func() testHeaderSpec { s := baseContainer; s.field1C = 131072; return s }()},
+		{"container-block-non-pow2", func() testHeaderSpec { s := baseContainer; s.field1C = 3000; return s }()},
+		{"container-capacity-1", func() testHeaderSpec { s := baseContainer; s.volumeBlocks = 1; return s }()},
+		{"container-capacity-2", func() testHeaderSpec { s := baseContainer; s.volumeBlocks = 2; return s }()},
+		{"container-33-capacity-2", testHeaderSpec{length: 33, variant: 1, archiveID: aid, volumeKey: vk, sequence: 1, field1C: 4096, volumeBlocks: 2, tail: garbage}},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := buildTestVolumeHeader(tc.spec)
+			if _, err := readVolumeHeader(bytes.NewReader(raw)); err == nil {
+				t.Fatal("expected error, got nil")
+			}
+		})
+	}
+}
+
+func TestDiscoverWindowsFullArchiveIDAndPayloadOffset(t *testing.T) {
+	dir := t.TempDir()
+	ak1 := [8]byte{1, 2, 3, 4, 0xAA, 0xBB, 0xCC, 0xDD}
+	ak2 := [8]byte{1, 2, 3, 4, 0xEE, 0xFF, 0x00, 0x11} // same first 4 bytes, different high 4 bytes
+	vk := [4]byte{0x11, 0x22, 0x33, 0x44}
+
+	// Volume with custom payload offset (64) and 32 bytes of padding between header and payload.
+	h1 := buildTestVolumeHeader(testHeaderSpec{length: 32, variant: 0, archiveID: ak1, volumeKey: vk, sequence: 1, field1C: 64})
+	payload1 := []byte("payload-at-offset-64")
+	pad := bytes.Repeat([]byte{0xCC}, 32)
+	f1 := buildWinTrailer(h1, []trailerEntry{{vk, uint64(len(payload1))}})
+	p1 := filepath.Join(dir, "arch1.tib")
+	if err := os.WriteFile(p1, append(append(append(bytes.Clone(h1), pad...), payload1...), f1...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sibling archive with same first 4 archive-ID bytes AND same volumeKey must NOT collide.
+	h2 := buildWinHeader(ak2, vk, 1)
+	payload2 := []byte("other-archive")
+	f2 := buildWinTrailer(h2, []trailerEntry{{vk, uint64(len(payload2))}})
+	p2 := filepath.Join(dir, "arch2.tib")
+	if err := os.WriteFile(p2, append(append(bytes.Clone(h2), payload2...), f2...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	groups, err := discoverWindows(p1, true)
+	if err != nil {
+		t.Fatalf("discoverWindows(p1): %v", err)
+	}
+	if len(groups) != 1 || len(groups[0]) != 1 {
+		t.Fatalf("unexpected groups: %+v", groups)
+	}
+	v := groups[0][0]
+	if v.payloadOffset != 64 || v.headerInvalid {
+		t.Fatalf("unexpected volume: %+v", v)
+	}
+
+	segs := newSegments()
+	defer segs.Close()
+	segs.append(v.path, v.payloadOffset, v.size)
+	got := make([]byte, len(payload1))
+	if err := readFullAt(segs, got, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload1) {
+		t.Fatalf("payload = %q, want %q", got, payload1)
+	}
+
+	// 24-byte header (no checksum) must not set headerInvalid.
+	h24 := buildTestVolumeHeader(testHeaderSpec{length: 24, variant: 0, archiveID: [8]byte{9, 8, 7, 6, 5, 4, 3, 2}, volumeKey: vk, sequence: 1})
+	p24 := filepath.Join(dir, "hdr24.tib")
+	f24 := buildWinTrailer(h24, []trailerEntry{{vk, uint64(len(payload2))}})
+	if err := os.WriteFile(p24, append(append(bytes.Clone(h24), payload2...), f24...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g24, err := discoverWindows(p24, true)
+	if err != nil {
+		t.Fatalf("discoverWindows(p24): %v", err)
+	}
+	if g24[0][0].headerInvalid || g24[0][0].payloadOffset != 24 {
+		t.Fatalf("24-byte volume: %+v", g24[0][0])
+	}
+
+	// Payload offset preceding header end must be rejected.
+	hBad := buildTestVolumeHeader(testHeaderSpec{length: 32, variant: 0, archiveID: [8]byte{2, 2, 2, 2, 2, 2, 2, 2}, volumeKey: vk, sequence: 1, field1C: 16})
+	fBad := buildWinTrailer(hBad, []trailerEntry{{vk, uint64(len(payload2))}})
+	pBad := filepath.Join(dir, "bad-off.tib")
+	if err := os.WriteFile(pBad, append(append(bytes.Clone(hBad), payload2...), fBad...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := discoverWindows(pBad, true); err == nil {
+		t.Fatal("expected error for payloadOffset < headerLength")
 	}
 }
