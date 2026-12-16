@@ -224,6 +224,7 @@ type VerifyOptions struct {
 	Jobs     int // <= 1 runs sequentially
 	Password PasswordFunc
 	Warn     WarnFunc
+	Progress ProgressFunc // disk chunk verification only; restarts for each slice
 }
 
 // VerifyReport holds verification counts across verified slices.
