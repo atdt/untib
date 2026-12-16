@@ -125,17 +125,21 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 		t.Fatalf("unexpected info output:\n%s", out)
 	}
 
-	// Interactive TTY info: empty Enter skips cleanly, password unlocks without duplicating slices.
+	// Interactive TTY info: empty Enter skips cleanly, password unlocks without duplicating slices,
+	// and an explicit -password skips prompting and suppresses hints.
 	for _, tc := range []struct {
 		name        string
+		extraArgs   []string
 		answer      string
 		wantCode    int
+		wantPrompts int
 		wantSlices  int
 		wantEntries bool
 	}{
-		{"skip", "", 0, 1, false},
-		{"unlock", "tibpass", 0, 1, true},
-		{"wrong", "nope", 1, 0, false},
+		{"skip", nil, "", 0, 1, 1, false},
+		{"unlock", nil, "tibpass", 0, 1, 1, true},
+		{"wrong", nil, "nope", 1, 1, 0, false},
+		{"explicit-password", []string{"-password", "tibpass"}, "", 0, 0, 1, true},
 	} {
 		t.Run("tty-info-"+tc.name, func(t *testing.T) {
 			var outBuf, errBuf bytes.Buffer
@@ -151,12 +155,14 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 				},
 				getenv: func(string) string { return "" },
 			}
-			gotCode := a.run(context.Background(), []string{"info", encVol})
+			args := append([]string{"info"}, tc.extraArgs...)
+			args = append(args, encVol)
+			gotCode := a.run(context.Background(), args)
 			if gotCode != tc.wantCode {
 				t.Fatalf("code=%d, want %d (err=%s)", gotCode, tc.wantCode, errBuf.String())
 			}
-			if prompts != 1 {
-				t.Fatalf("prompts=%d, want 1", prompts)
+			if prompts != tc.wantPrompts {
+				t.Fatalf("prompts=%d, want %d", prompts, tc.wantPrompts)
 			}
 			if strings.Count(outBuf.String(), "format:") != 1 {
 				t.Fatalf("format header printed more than once:\n%s", outBuf.String())
@@ -166,6 +172,9 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 			}
 			if strings.Contains(outBuf.String(), "entries:") != tc.wantEntries {
 				t.Fatalf("entries presence mismatch in:\n%s", outBuf.String())
+			}
+			if strings.Contains(outBuf.String(), "pass -password") {
+				t.Fatalf("unexpected password hint in TTY info output:\n%s", outBuf.String())
 			}
 		})
 	}

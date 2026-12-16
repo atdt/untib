@@ -112,8 +112,9 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 	if err := x.commit(rf2, displayPath(comps), time.Time{}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if x.extracted != 1 || x.skipped != 1 || len(skipped) != 1 {
-		t.Fatalf("unexpected summary: extracted=%d skipped=%d (%v)", x.extracted, x.skipped, skipped)
+	sum := x.summary()
+	if sum != (ExtractSummary{Extracted: 1, Skipped: 1}) || len(skipped) != 1 {
+		t.Fatalf("unexpected summary: %+v (%v)", sum, skipped)
 	}
 }
 

@@ -6,13 +6,11 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"errors"
-	"hash/crc32"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func copyFixture(t *testing.T, name string) string {
@@ -863,79 +861,6 @@ func TestMissingSplitVolumes(t *testing.T) {
 			t.Fatalf("Open err = %v, want missing volume trailer across 2 volumes", err)
 		}
 	})
-}
-
-func packSeqField(t *testing.T, tag byte, payload []byte) []byte {
-	t.Helper()
-	comp := rawDeflate(t, payload)
-	out := append([]byte{tag}, comp...)
-	return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(payload))
-}
-
-func packSeqPath(t *testing.T, name string, kind byte, depth uint32) []byte {
-	t.Helper()
-	u := encodeUTF16LEBytes(name)
-	var b []byte
-	b = binary.LittleEndian.AppendUint32(b, uint32(len(u)/2))
-	b = append(b, u...)
-	b = append(b, kind)
-	b = binary.LittleEndian.AppendUint32(b, depth)
-	return packSeqField(t, seqTagPath, b)
-}
-
-func buildSeqSection(t *testing.T, baseLogical int64, files []struct {
-	name string
-	data []byte
-}) (section []byte, payloadOffsets []int) {
-	t.Helper()
-	packPayload := func(content []byte) []byte {
-		var b []byte
-		b = binary.LittleEndian.AppendUint32(b, seqContentStream)
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = append(b, content...)
-		return packSeqField(t, seqTagPayload, b)
-	}
-
-	offRoot := uint64(baseLogical) + uint64(len(section))
-	section = append(section, packSeqPath(t, `C:\`, seqKindDir, 0)...)
-
-	type catEntry struct {
-		name string
-		off  uint64
-	}
-	var catEntries []catEntry
-	for _, f := range files {
-		offFile := uint64(baseLogical) + uint64(len(section))
-		section = append(section, packSeqPath(t, f.name, seqKindFile, 1)...)
-		payloadOffsets = append(payloadOffsets, len(section))
-		section = append(section, packPayload(f.data)...)
-		catEntries = append(catEntries, catEntry{name: f.name, off: offFile})
-	}
-	catEntries = append(catEntries, catEntry{name: `C:\`, off: offRoot})
-
-	var cat []byte
-	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = binary.LittleEndian.AppendUint32(cat, uint32(len(catEntries)))
-	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = append(cat, make([]byte, 16)...)
-	for _, ce := range catEntries {
-		u := encodeUTF16LEBytes(ce.name)
-		for range 2 {
-			cat = binary.LittleEndian.AppendUint32(cat, uint32(len(u)/2))
-			cat = append(cat, u...)
-		}
-		meta := make([]byte, seqCatalogMinMeta)
-		binary.LittleEndian.PutUint64(meta[0:8], uint64(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).UnixMilli()))
-		binary.LittleEndian.PutUint64(meta[12:20], ce.off)
-		cat = append(cat, meta...)
-	}
-
-	section = append(section, packSeqField(t, seqTagCatalog, cat)...)
-	section = append(section, packSeqField(t, seqTagEnd, nil)...)
-	return section, payloadOffsets
 }
 
 func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {

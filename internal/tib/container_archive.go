@@ -53,45 +53,41 @@ type containerArchive struct {
 }
 
 func openContainerArchive(path string) (*containerArchive, error) {
-	cont, err := openContainer(path)
+	a := &containerArchive{path: path}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = a.Close()
+		}
+	}()
+
+	var err error
+	a.cont, err = openContainer(path)
 	if err != nil {
 		return nil, err
 	}
-	metaPath, err := findContainerMetadataPath(cont.volumes[0].path)
+	metaPath, err := findContainerMetadataPath(a.cont.volumes[0].path)
 	if err != nil {
-		_ = cont.Close()
 		return nil, err
 	}
-	mf, err := os.Open(metaPath)
+	a.metaFile, err = os.Open(metaPath)
 	if err != nil {
-		_ = cont.Close()
 		return nil, fmt.Errorf("open metadata %s: %w", metaPath, err)
 	}
-	minfo, err := mf.Stat()
+	minfo, err := a.metaFile.Stat()
 	if err != nil {
-		_ = mf.Close()
-		_ = cont.Close()
 		return nil, err
 	}
-	dataStream, err := openUnitStream(cont)
+	a.dataStream, err = openUnitStream(a.cont)
 	if err != nil {
-		_ = mf.Close()
-		_ = cont.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	metaStream, err := openUnitStream(io.NewSectionReader(mf, 0, minfo.Size()))
+	a.metaStream, err = openUnitStream(io.NewSectionReader(a.metaFile, 0, minfo.Size()))
 	if err != nil {
-		_ = mf.Close()
-		_ = cont.Close()
 		return nil, fmt.Errorf("%s: %w", metaPath, err)
 	}
-	return &containerArchive{
-		path:       path,
-		cont:       cont,
-		metaFile:   mf,
-		dataStream: dataStream,
-		metaStream: metaStream,
-	}, nil
+	ok = true
+	return a, nil
 }
 
 func (a *containerArchive) Close() error {
@@ -301,14 +297,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 		warnf(opts.Warn, "ignoring %v", errUnterminatedSession)
 	}
 
-	isWindows := false
-	for _, e := range sl.entries {
-		if e.isWindows {
-			isWindows = true
-			break
-		}
-	}
-	x, err := newExtractor(opts, isWindows)
+	x, err := newExtractor(opts, sl.isWindows)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
@@ -321,6 +310,24 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 		mtime      time.Time
 	}
 	var dirTimes []dirTime
+
+	extractFile := func(e resolvedEntry) error {
+		if skip, err := x.skipIfExists(e.components, e.path); err != nil || skip {
+			return err
+		}
+		af, err := x.createFile(e.components)
+		if err != nil {
+			return err
+		}
+		defer af.close()
+
+		onNamed := func(name string) { x.skipNamedStream(e.path, name) }
+		if err := cr.extractFile(sl, e, af.file, onNamed); err != nil {
+			return fmt.Errorf("%s: %w", e.path, err)
+		}
+		reportSkippedXattrs(cr, x, e)
+		return x.commit(af, e.path, time.Time{}, e.info.mtime)
+	}
 
 	for _, e := range sl.entries {
 		if err := ctx.Err(); err != nil {
@@ -338,35 +345,15 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 			if err := x.mkdirAll(e.components); err != nil {
 				return x.summary(), err
 			}
-			reportSkippedXattrs(cr, x, e, opts.Warn)
+			reportSkippedXattrs(cr, x, e)
 			if !e.info.mtime.IsZero() {
 				dirTimes = append(dirTimes, dirTime{components: e.components, mtime: e.info.mtime})
 			}
 
 		case itemTypeRegular, itemTypeRegularAlt:
-			skip, err := x.skipIfExists(e.components, e.path)
-			if err != nil {
+			if err := extractFile(e); err != nil {
 				return x.summary(), err
 			}
-			if skip {
-				continue
-			}
-
-			af, err := x.createFile(e.components)
-			if err != nil {
-				return x.summary(), err
-			}
-			onNamed := func(name string) { x.skipNamedStream(e.path, name) }
-			if err := cr.extractFile(sl, e, af.file, onNamed); err != nil {
-				_ = af.close()
-				return x.summary(), fmt.Errorf("%s: %w", e.path, err)
-			}
-			reportSkippedXattrs(cr, x, e, opts.Warn)
-			if err := x.commit(af, e.path, time.Time{}, e.info.mtime); err != nil {
-				_ = af.close()
-				return x.summary(), err
-			}
-			_ = af.close()
 
 		case itemTypeSymlink:
 			x.skip(e.path, "symbolic links are not extracted")
@@ -390,10 +377,10 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 	return x.summary(), nil
 }
 
-func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry, warn WarnFunc) {
+func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry) {
 	names, err := cr.xattrNames(e.node)
 	if err != nil {
-		warnf(warn, "%s: cannot read extended attributes: %v", e.path, err)
+		warnf(x.warn, "%s: cannot read extended attributes: %v", e.path, err)
 		return
 	}
 	for _, name := range names {

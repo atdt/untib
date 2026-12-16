@@ -2,13 +2,10 @@ package tib
 
 import (
 	"context"
-	"encoding/binary"
-	"hash/crc32"
 	"maps"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 var sourceFilesSHA256 = map[string]string{
@@ -157,75 +154,19 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 	vol1 := filepath.Join(dir, "backup1.tib")
 	vol2 := filepath.Join(dir, "backup2.tib")
 
-	packField := func(tag byte, payload []byte) []byte {
-		comp := rawDeflate(t, payload)
-		out := append([]byte{tag}, comp...)
-		return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(payload))
-	}
-	packPath := func(name string, kind byte, depth uint32) []byte {
-		u := encodeUTF16LEBytes(name)
-		var b []byte
-		b = binary.LittleEndian.AppendUint32(b, uint32(len(u)/2))
-		b = append(b, u...)
-		b = append(b, kind)
-		b = binary.LittleEndian.AppendUint32(b, depth)
-		return packField(seqTagPath, b)
-	}
-	packPayload := func(content []byte) []byte {
-		// WIN32_STREAM_ID type=1 (content), attrs=0, size=len, nameSize=0, data
-		var b []byte
-		b = binary.LittleEndian.AppendUint32(b, seqContentStream)
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = append(b, content...)
-		return packField(seqTagPayload, b)
-	}
-
-	var stream []byte
-	offRoot := uint64(len(stream))
-	stream = append(stream, packPath(`C:\`, seqKindDir, 0)...)
-	offFile := uint64(len(stream))
-	stream = append(stream, packPath("hello.txt", seqKindFile, 1)...)
-	stream = append(stream, packPayload([]byte("sequential-stream-content"))...)
-
-	// Build a minimal catalog referencing offFile and offRoot in post-order.
-	var cat []byte
-	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = binary.LittleEndian.AppendUint32(cat, 2)
-	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = append(cat, make([]byte, 16)...)
-	appendCatRec := func(name string, recOff uint64) {
-		u := encodeUTF16LEBytes(name)
-		for range 2 {
-			cat = binary.LittleEndian.AppendUint32(cat, uint32(len(u)/2))
-			cat = append(cat, u...)
-		}
-		meta := make([]byte, seqCatalogMinMeta)
-		binary.LittleEndian.PutUint64(meta[0:8], uint64(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).UnixMilli()))
-		binary.LittleEndian.PutUint64(meta[12:20], recOff)
-		cat = append(cat, meta...)
-	}
-	appendCatRec("hello.txt", offFile)
-	appendCatRec(`C:\`, offRoot)
-
-	stream = append(stream, packField(seqTagCatalog, cat)...)
-	stream = append(stream, packField(seqTagEnd, nil)...)
+	stream, _ := buildSeqSection(t, 0, []struct {
+		name string
+		data []byte
+	}{
+		{"hello.txt", []byte("sequential-stream-content")},
+	})
 
 	// Split stream across two numbered volumes with 12-byte 0x44686EB4 headers.
 	splitAt := len(stream) / 2
-	makeLegHdr := func(seq uint32) []byte {
-		h := make([]byte, header4468Size)
-		binary.LittleEndian.PutUint32(h[0:4], magic4468)
-		binary.LittleEndian.PutUint32(h[4:8], 0x12345678)
-		binary.LittleEndian.PutUint32(h[8:12], seq)
-		return h
-	}
-	if err := os.WriteFile(vol1, append(makeLegHdr(1), stream[:splitAt]...), 0o600); err != nil {
+	if err := os.WriteFile(vol1, append(build4468Header(0x12345678, 1), stream[:splitAt]...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(vol2, append(makeLegHdr(2), stream[splitAt:]...), 0o600); err != nil {
+	if err := os.WriteFile(vol2, append(build4468Header(0x12345678, 2), stream[splitAt:]...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
