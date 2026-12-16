@@ -484,6 +484,9 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 		Jobs:     jobs,
 		Password: pwFunc,
 		Warn:     a.warnFunc(),
+		Progress: func(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) {
+			fmt.Fprintln(a.stderr, formatRebuildProgress(done, total, doneBytes, totalBytes, elapsed))
+		},
 	})
 	if err != nil {
 		return err

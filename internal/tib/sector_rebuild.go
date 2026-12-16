@@ -765,7 +765,7 @@ type verifyMapCounts struct {
 	blocks int
 }
 
-func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, jobs int) (verifyMapCounts, error) {
+func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, jobs int, progressFn ProgressFunc) (verifyMapCounts, error) {
 	var work []verifyChunkWork
 	for _, sm := range sliceMaps {
 		m, err := loadChunkMap(r, sm.MapOffset, sm.MapEnd)
@@ -788,6 +788,11 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 			work = append(work, verifyChunkWork{chunk: c, m: m})
 		}
 	}
+	var storedBytes int64
+	for _, w := range work {
+		storedBytes += int64(w.chunk.Size)
+	}
+	prog := newRebuildProgress(progressFn, len(work), storedBytes)
 	var totalBlocks atomic.Int64
 	err := parallelDo(ctx, len(work), jobs, func(i int) error {
 		n, err := decodeChunk(r, work[i].chunk, work[i].m, nil)
@@ -795,6 +800,7 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 			return err
 		}
 		totalBlocks.Add(int64(n))
+		prog.record(work[i].chunk.Size)
 		return nil
 	})
 	if err != nil {
