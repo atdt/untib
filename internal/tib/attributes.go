@@ -53,14 +53,10 @@ const (
 )
 
 type itemInfoAttr struct {
-	name        string
-	displayName string
-	itemType    uint32
-	size        uint64
-	inode       uint64
-	mtime       time.Time
-	ctime       time.Time
-	dosAttrs    uint32
+	name     string
+	itemType uint32
+	size     uint64
+	mtime    time.Time
 }
 
 type sourceAttr struct {
@@ -70,11 +66,8 @@ type sourceAttr struct {
 }
 
 type sliceInfoAttr struct {
-	uuid        []byte
-	finishTime  time.Time
-	continuous  bool
-	version     uint32
-	description string
+	uuid       []byte
+	finishTime time.Time
 }
 
 type posixAttr struct {
@@ -138,30 +131,23 @@ func decodeResidentItemInfo(ra residentAttr) (itemInfoAttr, error) {
 	dispLen := c.u16()
 	itemType := c.u32()
 	size := c.u64()
-	inode := c.u64()
+	c.skip(8) // inode
 	mtimeMs := c.u64()
-	ctimeMs := c.u64()
-	dosAttrs := c.u32()
+	c.skip(8) // ctime
+	c.skip(4) // dosAttrs
 	if nameLen == 0 {
 		return itemInfoAttr{}, errors.New("resident attribute 0x10 has empty name")
 	}
 	name := c.utf16(int(nameLen))
-	displayName := name
-	if dispLen > 0 {
-		displayName = c.utf16(int(dispLen))
-	}
+	c.skip(int(dispLen) * 2) // displayName
 	if c.err != nil {
 		return itemInfoAttr{}, fmt.Errorf("resident attribute 0x10: %w", c.err)
 	}
 	return itemInfoAttr{
-		name:        name,
-		displayName: displayName,
-		itemType:    itemType,
-		size:        size,
-		inode:       inode,
-		mtime:       unixMilliUTC(mtimeMs),
-		ctime:       unixMilliUTC(ctimeMs),
-		dosAttrs:    dosAttrs,
+		name:     name,
+		itemType: itemType,
+		size:     size,
+		mtime:    unixMilliUTC(mtimeMs),
 	}, nil
 }
 
@@ -193,23 +179,19 @@ func decodeResidentSliceInfo(ra residentAttr) (sliceInfoAttr, error) {
 	c := newCursor(ra.value)
 	uuid := bytes.Clone(c.take(16))
 	finishMs := c.u64()
-	cont := c.u8() != 0
-	out := sliceInfoAttr{
-		uuid:       uuid,
-		finishTime: unixMilliUTC(finishMs),
-		continuous: cont,
-	}
+	c.skip(1) // continuous
 	if c.remaining() >= 6 {
-		ver := c.u32()
+		c.skip(4) // version
 		descLen := c.u16()
-		desc := c.utf16(int(descLen))
+		c.skip(int(descLen) * 2) // description
 		if c.err != nil {
 			return sliceInfoAttr{}, fmt.Errorf("resident attribute 0x80 v2: %w", c.err)
 		}
-		out.version = ver
-		out.description = desc
 	}
-	return out, nil
+	return sliceInfoAttr{
+		uuid:       uuid,
+		finishTime: unixMilliUTC(finishMs),
+	}, nil
 }
 
 func decodePOSIXAttr(data []byte) (posixAttr, error) {
