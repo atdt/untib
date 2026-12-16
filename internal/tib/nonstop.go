@@ -201,12 +201,12 @@ func (a *nonstopApplier) applyRecord(rec nonstopRecord, payload []byte) error {
 }
 
 type nonstopStreamWriter struct {
-	applier  *nonstopApplier
-	records  []nonstopRecord
-	pos      int64
-	recIdx   int
-	recDone  int64
-	smallBuf [nonstopAttrsPayloadSize]byte
+	applier    *nonstopApplier
+	records    []nonstopRecord
+	pos        int64
+	recIdx     int
+	recDone    int64
+	setSizeBuf [nonstopSetSizePayload]byte
 }
 
 func (w *nonstopStreamWriter) advanceZeroLength() {
@@ -235,21 +235,16 @@ func (w *nonstopStreamWriter) Write(p []byte) (int, error) {
 		take := min(int64(len(p)), need)
 		chunk := p[:take]
 		switch rec.op {
-		case nonstopOpAttrs:
-			copy(w.smallBuf[w.recDone:], chunk)
+		case nonstopOpAttrs, nonstopOpSecurity, nonstopOpEA:
 			if w.recDone+take == rec.length {
 				w.applier.reportNamed(rec.streamName)
 			}
 		case nonstopOpSetSize:
-			copy(w.smallBuf[w.recDone:], chunk)
+			copy(w.setSizeBuf[w.recDone:], chunk)
 			if w.recDone+take == rec.length {
-				if err := w.applier.applySetSize(rec, w.smallBuf[:nonstopSetSizePayload]); err != nil {
+				if err := w.applier.applySetSize(rec, w.setSizeBuf[:]); err != nil {
 					return 0, err
 				}
-			}
-		case nonstopOpSecurity, nonstopOpEA:
-			if w.recDone == 0 {
-				w.applier.reportNamed(rec.streamName)
 			}
 		case nonstopOpWrite:
 			if err := w.applier.applyWriteChunk(rec, rec.dstOffset+w.recDone, chunk); err != nil {

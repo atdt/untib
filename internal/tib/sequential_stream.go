@@ -185,22 +185,6 @@ func (c *seqChain) peekTag() (byte, error) {
 	return b[0], nil
 }
 
-type seqField struct {
-	tag      byte
-	offset   int64
-	hasCsum  bool
-	checksum uint32
-	adler32  uint32
-	crc32    uint32
-}
-
-func (f seqField) checksumValid() bool {
-	if !f.hasCsum {
-		return true
-	}
-	return f.checksum == f.adler32 || f.checksum == f.crc32
-}
-
 type errCaptureReader struct {
 	r   io.Reader
 	err error
@@ -221,17 +205,17 @@ func isSeqZlibTag(tag byte) bool {
 // readSeqField decodes one field from chain, passing a bounded reader of
 // its decompressed payload to consume (when non-nil), draining any unread
 // bytes, and optionally verifying the trailing 4-byte checksum.
-func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, verify bool) (seqField, error) {
+func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, verify bool) (byte, error) {
 	start := chain.offset()
 	tag, err := chain.br.ReadByte()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			return seqField{}, &truncatedError{
+			return 0, &truncatedError{
 				msg:       fmt.Sprintf("field tag at 0x%x: end of archive", start),
 				endVolume: chain.volumeAt(start),
 			}
 		}
-		return seqField{}, err
+		return 0, err
 	}
 	wrapped := isSeqZlibTag(tag)
 
@@ -249,7 +233,7 @@ func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, v
 	if wrapped {
 		rc, err = zlib.NewReader(chain.br)
 		if err != nil {
-			return seqField{}, wrapStreamErr(err)
+			return 0, wrapStreamErr(err)
 		}
 	} else {
 		rc = flate.NewReader(chain.br)
@@ -258,7 +242,7 @@ func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, v
 	var adler, crc hash.Hash32
 	capture := &errCaptureReader{r: rc}
 	var src io.Reader = capture
-	if !wrapped {
+	if !wrapped && verify {
 		adler = adler32.New()
 		crc = crc32.NewIEEE()
 		src = io.TeeReader(capture, io.MultiWriter(adler, crc))
@@ -276,48 +260,45 @@ func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, v
 	closeErr := rc.Close()
 
 	if capture.err != nil {
-		return seqField{}, wrapStreamErr(capture.err)
+		return 0, wrapStreamErr(capture.err)
 	}
 	if lr.N == 0 {
-		return seqField{}, fmt.Errorf("field at 0x%x exceeds output limit %d", start, limit)
+		return 0, fmt.Errorf("field at 0x%x exceeds output limit %d", start, limit)
 	}
 	if drainErr != nil {
-		return seqField{}, wrapStreamErr(drainErr)
+		return 0, wrapStreamErr(drainErr)
 	}
 	if closeErr != nil {
-		return seqField{}, wrapStreamErr(closeErr)
+		return 0, wrapStreamErr(closeErr)
 	}
 
-	field := seqField{
-		tag:    tag,
-		offset: start,
-	}
 	if !wrapped {
 		var csum [4]byte
 		if _, err := io.ReadFull(chain.br, csum[:]); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return seqField{}, &truncatedError{
+				return 0, &truncatedError{
 					msg:       fmt.Sprintf("unexpected end of archive at 0x%x", chain.offset()),
 					endVolume: chain.volumeAt(chain.offset()),
 				}
 			}
-			return seqField{}, err
+			return 0, err
 		}
-		field.hasCsum = true
-		field.checksum = binary.LittleEndian.Uint32(csum[:])
-		field.adler32 = adler.Sum32()
-		field.crc32 = crc.Sum32()
-		if verify && !field.checksumValid() {
-			return seqField{}, fmt.Errorf(
-				"field at 0x%x has invalid checksum: stored=%08x crc32=%08x adler32=%08x",
-				field.offset, field.checksum, field.crc32, field.adler32,
-			)
+		if verify {
+			stored := binary.LittleEndian.Uint32(csum[:])
+			gotCRC := crc.Sum32()
+			gotAdler := adler.Sum32()
+			if stored != gotCRC && stored != gotAdler {
+				return 0, fmt.Errorf(
+					"field at 0x%x has invalid checksum: stored=%08x crc32=%08x adler32=%08x",
+					start, stored, gotCRC, gotAdler,
+				)
+			}
 		}
 	}
 	if consumeErr != nil {
-		return seqField{}, consumeErr
+		return 0, consumeErr
 	}
-	return field, nil
+	return tag, nil
 }
 
 type seqPathRecord struct {

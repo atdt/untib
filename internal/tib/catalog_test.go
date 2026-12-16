@@ -587,6 +587,32 @@ func encodeItemBlobForTest(res []residentAttr, nonres []nonresAttr, hashRef item
 	return b
 }
 
+func buildSingleVolumeContainer(archiveID [8]byte, volumeKey [4]byte, dataStream []byte) []byte {
+	const B = 512
+	H := uint32(0x38)
+	T := uint32((B - int(H)) / 3)
+	nBlocks := (len(dataStream) + B - 1) / B
+	var extents []allocExtent
+	if nBlocks > 0 {
+		extents = []allocExtent{{logical: 0, physical: 3, count: uint64(nBlocks)}}
+	}
+	tree := encodeAllocNodeForTest(8, 0, false, 0, 4, extents)
+	rootBlk := buildRootBlock(B, 1, H, T, uint64(len(dataStream)), 0, tree)
+	tibBuf := make([]byte, (3+nBlocks)*B)
+	copy(tibBuf[0:], buildTestVolumeHeader(testHeaderSpec{
+		length:    36,
+		variant:   containerFlag,
+		archiveID: archiveID,
+		volumeKey: volumeKey,
+		sequence:  1,
+		field1C:   B,
+	}))
+	copy(tibBuf[B:2*B], rootBlk)
+	copy(tibBuf[2*B:3*B], rootBlk)
+	copy(tibBuf[3*B:], dataStream)
+	return tibBuf
+}
+
 func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	// Session 1: aborted (0x0b) — its slice (id 99) must be discarded.
 	var sess1 []byte
@@ -695,18 +721,7 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	// unterminated session: Info warns with 0 slices; List, Extract, and Verify fail.
 	untermDir := t.TempDir()
 	untermTib := filepath.Join(untermDir, "only-unterm.tib")
-	const uB = 512
-	uH := uint32(0x38)
-	uT := uint32((uB - int(uH)) / 3)
-	uRoot := buildRootBlock(uB, 1, uH, uT, 0, 0, encodeAllocNodeForTest(8, 0, false, 0, 4, nil))
-	uBuf := make([]byte, 3*uB)
-	copy(uBuf[0:], buildTestVolumeHeader(testHeaderSpec{
-		length: 36, variant: containerFlag,
-		archiveID: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, volumeKey: [4]byte{1, 1, 1, 1},
-		sequence: 1, field1C: uB,
-	}))
-	copy(uBuf[uB:2*uB], uRoot)
-	copy(uBuf[2*uB:3*uB], uRoot)
+	uBuf := buildSingleVolumeContainer([8]byte{1, 2, 3, 4, 5, 6, 7, 8}, [4]byte{1, 1, 1, 1}, nil)
 	if err := os.WriteFile(untermTib, uBuf, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -947,26 +962,7 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 
 	winUnit := buildUnit(unitTypeStandalone, unitCompZlib, wrapSubstream(0xb0, append([]byte{0xc0, 2, 0, 0, 0}, ntfsPayload...)), false, 0)
 
-	const B = 512
-	H := uint32(0x38)
-	T := uint32((B - int(H)) / 3)
-	nDataBlocks := (len(winUnit) + B - 1) / B
-	tree := encodeAllocNodeForTest(8, 0, false, 0, 4, []allocExtent{{logical: 0, physical: 3, count: uint64(nDataBlocks)}})
-	rootBlk := buildRootBlock(B, 1, H, T, uint64(len(winUnit)), 0, tree)
-
-	tibBuf := make([]byte, (3+nDataBlocks)*B)
-	vh := buildTestVolumeHeader(testHeaderSpec{
-		length:    36,
-		variant:   containerFlag,
-		archiveID: [8]byte{9, 8, 7, 6, 5, 4, 3, 2},
-		volumeKey: [4]byte{1, 2, 3, 4},
-		sequence:  1,
-		field1C:   B,
-	})
-	copy(tibBuf[0:], vh)
-	copy(tibBuf[B:2*B], rootBlk)
-	copy(tibBuf[2*B:3*B], rootBlk)
-	copy(tibBuf[3*B:], winUnit)
+	tibBuf := buildSingleVolumeContainer([8]byte{9, 8, 7, 6, 5, 4, 3, 2}, [4]byte{1, 2, 3, 4}, winUnit)
 	if err := os.WriteFile(tibPath, tibBuf, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1164,28 +1160,10 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		hashOff := uint64(len(dataStream))
 		dataStream = append(dataStream, hashUnit...)
 
-		const B = 512
-		H := uint32(0x38)
-		T := uint32((B - int(H)) / 3)
-		nBlocks := (len(dataStream) + B - 1) / B
-		tree := encodeAllocNodeForTest(8, 0, false, 0, 4, []allocExtent{{logical: 0, physical: 3, count: uint64(nBlocks)}})
-		rootBlk := buildRootBlock(B, 1, H, T, uint64(len(dataStream)), 0, tree)
-		tibBuf := make([]byte, (3+nBlocks)*B)
-		vh := buildTestVolumeHeader(testHeaderSpec{
-			length:    36,
-			variant:   containerFlag,
-			archiveID: [8]byte{4, 3, 2, 1, 8, 7, 6, 5},
-			volumeKey: [4]byte{1, 1, 1, 1},
-			sequence:  1,
-			field1C:   B,
-		})
+		tibBuf := buildSingleVolumeContainer([8]byte{4, 3, 2, 1, 8, 7, 6, 5}, [4]byte{1, 1, 1, 1}, dataStream)
 		if sp.corruptVolCRC {
-			vh[0x18] ^= 0xff
+			tibBuf[0x18] ^= 0xff
 		}
-		copy(tibBuf[0:], vh)
-		copy(tibBuf[B:2*B], rootBlk)
-		copy(tibBuf[2*B:3*B], rootBlk)
-		copy(tibBuf[3*B:], dataStream)
 		if err := os.WriteFile(tibPath, tibBuf, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1281,6 +1259,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dest, "file.bin")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("Extract left corrupted file on disk")
 		}
+		assertNoTempFiles(t, dest)
 	})
 
 	// Finding 3: shortened file-data part rejected by BOTH Verify and Extract.
@@ -1416,21 +1395,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		xattrOff := uint64(len(uData))
 		dataStream := append(bytes.Clone(uData), uXattr...)
 
-		const B = 512
-		H := uint32(0x38)
-		T := uint32((B - int(H)) / 3)
-		nBlocks := (len(dataStream) + B - 1) / B
-		tree := encodeAllocNodeForTest(8, 0, false, 0, 4, []allocExtent{{logical: 0, physical: 3, count: uint64(nBlocks)}})
-		rootBlk := buildRootBlock(B, 1, H, T, uint64(len(dataStream)), 0, tree)
-		tibBuf := make([]byte, (3+nBlocks)*B)
-		copy(tibBuf[0:], buildTestVolumeHeader(testHeaderSpec{
-			length: 36, variant: containerFlag,
-			archiveID: [8]byte{7, 7, 7, 7, 1, 2, 3, 4}, volumeKey: [4]byte{1, 2, 3, 4},
-			sequence: 1, field1C: B,
-		}))
-		copy(tibBuf[B:2*B], rootBlk)
-		copy(tibBuf[2*B:3*B], rootBlk)
-		copy(tibBuf[3*B:], dataStream)
+		tibBuf := buildSingleVolumeContainer([8]byte{7, 7, 7, 7, 1, 2, 3, 4}, [4]byte{1, 2, 3, 4}, dataStream)
 		if err := os.WriteFile(tibPath, tibBuf, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1489,6 +1454,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		if err != nil || !bytes.Equal(got, content) {
 			t.Fatalf("recovered content = (%q, %v), want %q", got, err, content)
 		}
+		assertNoTempFiles(t, dest)
 	})
 
 	// Windows Nonstop (continuous) fixture: sidecar discovery (cdp1.data ->

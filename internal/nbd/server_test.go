@@ -115,6 +115,18 @@ func encodeGoPayload(name string, reqs ...uint16) []byte {
 	return b
 }
 
+func (c *testClient) handshake() {
+	c.t.Helper()
+	c.readGreeting(flagCFixedNew | flagCNoZeroes)
+	c.sendOpt(optGo, encodeGoPayload(""))
+	if opt, typ, _ := c.readOptReply(); opt != optGo || typ != repInfo {
+		c.t.Fatalf("OPT_GO info reply = (%d, %d), want (%d, %d)", opt, typ, optGo, repInfo)
+	}
+	if opt, typ, _ := c.readOptReply(); opt != optGo || typ != repAck {
+		c.t.Fatalf("OPT_GO ack reply = (%d, %d), want (%d, %d)", opt, typ, optGo, repAck)
+	}
+}
+
 func (c *testClient) sendCmd(cmd uint16, cookie, off uint64, length uint32) {
 	c.t.Helper()
 	var req [28]byte
@@ -277,10 +289,7 @@ func TestUnexpectedCommandDisconnects(t *testing.T) {
 	defer stop()
 
 	cl := newTestClient(t, addr)
-	cl.readGreeting(flagCFixedNew | flagCNoZeroes)
-	cl.sendOpt(optGo, encodeGoPayload(""))
-	cl.readOptReply()
-	cl.readOptReply()
+	cl.handshake()
 
 	// Send NBD_CMD_WRITE (1) on a read-only export; server must close connection.
 	cl.sendCmd(1, 99, 0, 4)
@@ -301,10 +310,7 @@ func TestMultiConnectionAndCancel(t *testing.T) {
 	for id := range 4 {
 		wg.Go(func() {
 			cl := newTestClient(t, addr)
-			cl.readGreeting(flagCFixedNew | flagCNoZeroes)
-			cl.sendOpt(optGo, encodeGoPayload(""))
-			cl.readOptReply()
-			cl.readOptReply()
+			cl.handshake()
 			for step := range 10 {
 				off := uint64((id*1024 + step*137) % (len(backing) - 256))
 				cl.sendCmd(cmdRead, uint64(step), off, 256)
@@ -322,10 +328,7 @@ func TestMultiConnectionAndCancel(t *testing.T) {
 	// Leave an idle client connected while cancelling Serve; stop() verifies
 	// Serve closes active connections and returns cleanly without hanging.
 	idle := newTestClient(t, addr)
-	idle.readGreeting(flagCFixedNew | flagCNoZeroes)
-	idle.sendOpt(optGo, encodeGoPayload(""))
-	idle.readOptReply()
-	idle.readOptReply()
+	idle.handshake()
 	stop()
 }
 
@@ -339,10 +342,7 @@ func TestReadIOError(t *testing.T) {
 	defer stop()
 
 	cl := newTestClient(t, addr)
-	cl.readGreeting(flagCFixedNew | flagCNoZeroes)
-	cl.sendOpt(optGo, encodeGoPayload(""))
-	cl.readOptReply()
-	cl.readOptReply()
+	cl.handshake()
 
 	cl.sendCmd(cmdRead, 5, 0, 512)
 	if ec, cookie, _ := cl.readReply(0); ec != errIO || cookie != 5 {
@@ -362,10 +362,7 @@ func TestAcceptErrorPropagatesAndClosesActiveConns(t *testing.T) {
 
 	// Open an active connection, then close the listener without cancelling ctx.
 	cl := newTestClient(t, ln.Addr().String())
-	cl.readGreeting(flagCFixedNew | flagCNoZeroes)
-	cl.sendOpt(optGo, encodeGoPayload(""))
-	cl.readOptReply()
-	cl.readOptReply()
+	cl.handshake()
 
 	_ = ln.Close()
 	if err := <-done; err == nil {
@@ -388,10 +385,7 @@ func TestServeLogging(t *testing.T) {
 	}()
 
 	cl := newTestClient(t, ln.Addr().String())
-	cl.readGreeting(flagCFixedNew | flagCNoZeroes)
-	cl.sendOpt(optGo, encodeGoPayload(""))
-	cl.readOptReply()
-	cl.readOptReply()
+	cl.handshake()
 	cl.sendCmd(cmdRead, 1, 0, 1024)
 	cl.readReply(1024)
 	cl.sendCmd(cmdDisc, 0, 0, 0)

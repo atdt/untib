@@ -315,16 +315,23 @@ func (r *contentReader) xattrNames(node *itemNode) ([]string, error) {
 	return names, nil
 }
 
-// verifyNode verifies all nonresident attributes and bound MD5 hashes on node
-// at most once per verifier instance.
-func (r *contentReader) verifyNode(node *itemNode) (int, error) {
+func (r *contentReader) markVerified(id uint64) bool {
 	if r.verifiedNodes == nil {
 		r.verifiedNodes = make(map[uint64]bool)
 	}
-	if r.verifiedNodes[node.id] {
+	if r.verifiedNodes[id] {
+		return true
+	}
+	r.verifiedNodes[id] = true
+	return false
+}
+
+// verifyNode verifies all nonresident attributes and bound MD5 hashes on node
+// at most once per verifier instance.
+func (r *contentReader) verifyNode(node *itemNode) (int, error) {
+	if r.markVerified(node.id) {
 		return 0, nil
 	}
-	r.verifiedNodes[node.id] = true
 	hashes, err := loadBoundHashes(r.us, node, r.unitSeen)
 	if err != nil {
 		return 0, err
@@ -336,43 +343,24 @@ func (r *contentReader) verifyNode(node *itemNode) (int, error) {
 // hard-link source, and bound hashes) plus any unverified nonresident
 // attributes on e.node.
 func (r *contentReader) verifyEntry(sl *containerSlice, e resolvedEntry) (int, error) {
-	if r.verifiedNodes == nil {
-		r.verifiedNodes = make(map[uint64]bool)
+	if e.info.itemType != itemTypeRegular && e.info.itemType != itemTypeRegularAlt {
+		return r.verifyNode(e.node)
 	}
-
-	var (
-		consumed   resolvedFileContent
-		nodeHashes map[uint32][]partHashSpec
-		haveHashes bool
-	)
-	if e.info.itemType == itemTypeRegular || e.info.itemType == itemTypeRegularAlt {
-		fc := resolveFileContent(sl, e)
-		hashes, err := loadBoundHashes(r.us, fc.srcNode, r.unitSeen)
-		if err != nil {
-			return 0, err
-		}
-		if err := r.streamFileContent(fc, e, hashes, nil, nil); err != nil {
-			return 0, err
-		}
-		if fc.srcNode == e.node {
-			consumed = fc
-			nodeHashes = hashes
-			haveHashes = true
-		}
+	fc := resolveFileContent(sl, e)
+	hashes, err := loadBoundHashes(r.us, fc.srcNode, r.unitSeen)
+	if err != nil {
+		return 0, err
 	}
-
-	if r.verifiedNodes[e.node.id] {
+	if err := r.streamFileContent(fc, e, hashes, nil, nil); err != nil {
+		return 0, err
+	}
+	if fc.srcNode != e.node {
+		return r.verifyNode(e.node)
+	}
+	if r.markVerified(e.node.id) {
 		return 0, nil
 	}
-	r.verifiedNodes[e.node.id] = true
-	if !haveHashes {
-		var err error
-		nodeHashes, err = loadBoundHashes(r.us, e.node, r.unitSeen)
-		if err != nil {
-			return 0, err
-		}
-	}
-	return r.verifyRemainingAttrs(e.node, nodeHashes, consumed)
+	return r.verifyRemainingAttrs(e.node, hashes, fc)
 }
 
 func (r *contentReader) verifyRemainingAttrs(node *itemNode, hashes map[uint32][]partHashSpec, consumed resolvedFileContent) (partsVerified int, err error) {

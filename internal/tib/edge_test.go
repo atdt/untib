@@ -611,11 +611,13 @@ func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
 		t.Fatalf("expected archive key mismatch, got %v", err)
 	}
 
-	// Bad field checksum (neither CRC-32 nor Adler-32) rejected.
+	// Bad field checksum (neither CRC-32 nor Adler-32) rejected with diagnostic.
 	dir2 := t.TempDir()
 	badVol := filepath.Join(dir2, "bad1.tib")
 	comp := rawDeflate(t, []byte("payload"))
-	badSum := crc32.ChecksumIEEE([]byte("payload")) ^ adler32.Checksum([]byte("payload")) ^ 0xDEADBEEF
+	wantCRC := crc32.ChecksumIEEE([]byte("payload"))
+	wantAdler := adler32.Checksum([]byte("payload"))
+	badSum := wantCRC ^ wantAdler ^ 0xDEADBEEF
 	field := append([]byte{seqTagPath}, comp...)
 	field = binary.LittleEndian.AppendUint32(field, badSum)
 	if err := os.WriteFile(badVol, append(build4468Header(0x11111111, 1), field...), 0o600); err != nil {
@@ -626,8 +628,9 @@ func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
 		t.Fatalf("Open badVol: %v", err)
 	}
 	defer arch.Close()
-	if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil || !strings.Contains(err.Error(), "checksum") {
-		t.Fatalf("expected bad checksum error, got %v", err)
+	wantDiag := fmt.Sprintf("stored=%08x crc32=%08x adler32=%08x", badSum, wantCRC, wantAdler)
+	if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil || !strings.Contains(err.Error(), wantDiag) {
+		t.Fatalf("expected bad checksum diagnostic %q, got %v", wantDiag, err)
 	}
 }
 

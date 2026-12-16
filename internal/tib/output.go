@@ -208,10 +208,7 @@ type extractor struct {
 	onXattr       func(path, name string)
 	warn          WarnFunc
 
-	extracted           int
-	skipped             int
-	skippedNamedStreams int
-	skippedXattrs       int
+	totals ExtractSummary
 }
 
 func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
@@ -257,34 +254,29 @@ func (x *extractor) wants(p string) bool {
 }
 
 func (x *extractor) full() bool {
-	return x.limit > 0 && x.extracted >= x.limit
+	return x.limit > 0 && x.totals.Extracted >= x.limit
 }
 
 func (x *extractor) summary() ExtractSummary {
-	return ExtractSummary{
-		Extracted:           x.extracted,
-		Skipped:             x.skipped,
-		SkippedNamedStreams: x.skippedNamedStreams,
-		SkippedXattrs:       x.skippedXattrs,
-	}
+	return x.totals
 }
 
 func (x *extractor) skip(p, reason string) {
-	x.skipped++
+	x.totals.Skipped++
 	if x.onSkip != nil {
 		x.onSkip(p, reason)
 	}
 }
 
 func (x *extractor) skipNamedStream(p, name string) {
-	x.skippedNamedStreams++
+	x.totals.SkippedNamedStreams++
 	if x.onNamedStream != nil {
 		x.onNamedStream(p, name)
 	}
 }
 
 func (x *extractor) skipXattr(p, name string) {
-	x.skippedXattrs++
+	x.totals.SkippedXattrs++
 	if x.onXattr != nil {
 		x.onXattr(p, name)
 	}
@@ -343,7 +335,7 @@ func (x *extractor) commit(af *atomicFile, dispPath string, atime, mtime time.Ti
 			warnf(x.warn, "%s: cannot set timestamps: %v", af.rel, err)
 		}
 	}
-	x.extracted++
+	x.totals.Extracted++
 	if x.onExtract != nil {
 		x.onExtract(dispPath)
 	}

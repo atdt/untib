@@ -37,7 +37,6 @@ type resolvedEntry struct {
 	path       string
 	hardLinkID uint64
 	hasHardID  bool
-	isWindows  bool
 }
 
 type containerSlice struct {
@@ -53,6 +52,7 @@ type containerSlice struct {
 	fileCount   int
 	dirCount    int
 	totalSize   int64
+	isWindows   bool
 	hardSources map[uint64]*itemNode
 }
 
@@ -449,12 +449,20 @@ func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSli
 		sl.diskParams = &dp
 	}
 
-	topChildren, err := b.resolveChildren(sNode.item.id)
-	if err != nil {
-		return nil, err
+	var walk func(nodeID uint64, prefix []string, isWindows bool, depth int) error
+	walkChildren := func(nodeID uint64, prefix []string, isWindows bool, childDepth int) error {
+		kids, err := b.resolveChildren(nodeID)
+		if err != nil {
+			return err
+		}
+		for _, kid := range kids {
+			if err := walk(kid, prefix, isWindows, childDepth); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
-	var walk func(nodeID uint64, prefix []string, isWindows bool, depth int) error
 	walk = func(nodeID uint64, prefix []string, isWindows bool, depth int) error {
 		if depth > maxCatalogDepth {
 			return fmt.Errorf("resolved tree depth exceeds %d", maxCatalogDepth)
@@ -493,30 +501,12 @@ func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSli
 					childPrefix = append(slices.Clone(prefix), src.path)
 				}
 			}
-			kids, err := b.resolveChildren(nodeID)
-			if err != nil {
-				return err
-			}
-			for _, kid := range kids {
-				if err := walk(kid, childPrefix, childWin, depth+1); err != nil {
-					return err
-				}
-			}
-			return nil
+			return walkChildren(nodeID, childPrefix, childWin, depth+1)
 		}
 
 		comp := info.name
 		if len(prefix) == 0 && (comp == "/" || comp == `\`) {
-			kids, err := b.resolveChildren(nodeID)
-			if err != nil {
-				return err
-			}
-			for _, kid := range kids {
-				if err := walk(kid, prefix, isWindows || comp == `\`, depth+1); err != nil {
-					return err
-				}
-			}
-			return nil
+			return walkChildren(nodeID, prefix, isWindows || comp == `\`, depth+1)
 		}
 
 		components := make([]string, len(prefix)+1)
@@ -541,9 +531,9 @@ func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSli
 			path:       disp,
 			hardLinkID: hardID,
 			hasHardID:  hasHard,
-			isWindows:  isWindows,
 		}
 		sl.entries = append(sl.entries, entry)
+		sl.isWindows = sl.isWindows || isWindows
 		if info.itemType == itemTypeDir {
 			sl.dirCount++
 		} else {
@@ -556,23 +546,13 @@ func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSli
 		}
 
 		if info.itemType == itemTypeDir {
-			kids, err := b.resolveChildren(nodeID)
-			if err != nil {
-				return err
-			}
-			for _, kid := range kids {
-				if err := walk(kid, components, isWindows, depth+1); err != nil {
-					return err
-				}
-			}
+			return walkChildren(nodeID, components, isWindows, depth+1)
 		}
 		return nil
 	}
 
-	for _, topID := range topChildren {
-		if err := walk(topID, nil, false, 0); err != nil {
-			return nil, err
-		}
+	if err := walkChildren(sNode.item.id, nil, false, 0); err != nil {
+		return nil, err
 	}
 	return sl, nil
 }

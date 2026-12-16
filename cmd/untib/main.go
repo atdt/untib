@@ -428,29 +428,18 @@ func (a *app) cmdInfo(args []string) error {
 	if err != nil {
 		return err
 	}
-	if pwFunc != nil {
-		rep, err := arch.Info(tib.InfoOptions{
-			Verbose:  verbose,
-			Password: pwFunc,
-			Warn:     a.warnFunc(),
-		})
-		if err != nil {
-			return err
-		}
-		printInfoReport(a.stdout, rep, verbose, false)
-		return nil
+	opts := tib.InfoOptions{
+		Verbose:  verbose,
+		Password: pwFunc,
+		Warn:     a.warnFunc(),
 	}
-
-	rep, err := arch.Info(tib.InfoOptions{
-		Verbose: verbose,
-		Warn:    a.warnFunc(),
-	})
+	rep, err := arch.Info(opts)
 	if err != nil {
 		return err
 	}
 	method := rep.SkippedEncryption()
-	if method == "" || a.isTTY == nil || !a.isTTY() {
-		printInfoReport(a.stdout, rep, verbose, true)
+	if pwFunc != nil || method == "" || a.isTTY == nil || !a.isTTY() {
+		printInfoReport(a.stdout, rep, verbose, pwFunc == nil)
 		return nil
 	}
 
@@ -461,11 +450,8 @@ func (a *app) cmdInfo(args []string) error {
 		printInfoSlices(a.stdout, rep, verbose, false)
 		return nil
 	}
-	unlocked, err := arch.Info(tib.InfoOptions{
-		Verbose:  verbose,
-		Password: tib.StaticPassword(pw),
-		Warn:     a.warnFunc(),
-	})
+	opts.Password = tib.StaticPassword(pw)
+	unlocked, err := arch.Info(opts)
 	if err != nil {
 		return err
 	}

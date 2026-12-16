@@ -134,16 +134,16 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 					return err
 				}
 			}
-			field, err := readSeqField(chain, seqDefaultMaxOutput, consume, true)
+			tag, err = readSeqField(chain, seqDefaultMaxOutput, consume, true)
 			if err != nil {
 				yield(seqEntry{}, err)
 				return
 			}
-			if wantCurrent && field.tag == seqTagBlockMap {
+			if wantCurrent && tag == seqTagBlockMap {
 				warnf(warn, "%s: data stored in block-map fields is not supported; not extracted", current.displayPath())
 				current = nil
 			}
-			switch field.tag {
+			switch tag {
 			case seqTagPath:
 				if int(pathRec.depth) > len(components) {
 					yield(seqEntry{}, fmt.Errorf("path depth jumps from %d to %d", len(components), pathRec.depth))
@@ -206,11 +206,11 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (
 				return err
 			}
 		}
-		field, err := readSeqField(chain, fieldLimit, consume, true)
+		tag, err = readSeqField(chain, fieldLimit, consume, true)
 		if err != nil {
 			return seqSection{}, nil, err
 		}
-		switch field.tag {
+		switch tag {
 		case seqTagPath:
 			paths[logicalStart+start] = pathRec
 		case seqTagEnd:
@@ -592,11 +592,11 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 				continue
 			}
 		}
-		field, err := readSeqField(chain, seqDefaultMaxOutput, nil, true)
+		tag, err = readSeqField(chain, seqDefaultMaxOutput, nil, true)
 		if err != nil {
 			return nil, err
 		}
-		if field.tag == seqTagEnd {
+		if tag == seqTagEnd {
 			endVol := chain.volumeAt(chain.offset())
 			if endVol != sec.endVolume || chain.offset() != sec.length {
 				return nil, fmt.Errorf(

@@ -196,6 +196,7 @@ func TestNonstopReplayOperations(t *testing.T) {
 	}
 
 	add(0, nonstopOpAttrs, "", buildNonstopAttrsPayload(0x20, 1000, 0, 2000))
+	add(0, nonstopOpAttrs, "meta:$DATA", buildNonstopAttrsPayload(0x20, 1000, 0, 2000))
 	add(4, nonstopOpWrite, "", []byte("WXYZ"))
 	add(18, nonstopOpWrite, "", []byte("!!"))
 	add(500, nonstopOpWrite, "", nil)
@@ -269,8 +270,8 @@ func TestNonstopReplayOperations(t *testing.T) {
 			if target.maxTruncSize > int64(len(want)) {
 				t.Fatalf("maxTruncSize = %d, should never exceed final size %d", target.maxTruncSize, len(want))
 			}
-			if !slices.Equal(named, []string{":secret:$DATA"}) {
-				t.Fatalf("named = %v, want [:secret:$DATA]", named)
+			if !slices.Equal(named, []string{":meta:$DATA", ":secret:$DATA"}) {
+				t.Fatalf("named = %v, want [:meta:$DATA :secret:$DATA]", named)
 			}
 		})
 	}
@@ -353,8 +354,93 @@ func TestNonstopContentReaderIntegration(t *testing.T) {
 		}
 
 		cv := newContentVerifier(us)
-		if _, err := cv.verifyEntry(sl, entry); err != nil {
-			t.Fatalf("verifyEntry: %v", err)
+		srcEntry := resolvedEntry{
+			node:       srcNode,
+			info:       itemInfoAttr{itemType: itemTypeRegular, size: 8},
+			hardLinkID: 42,
+			hasHardID:  true,
+		}
+		n1, err := cv.verifyEntry(sl, srcEntry)
+		if err != nil || n1 != 2 {
+			t.Fatalf("verifyEntry(src) = (%d, %v), want (2, nil)", n1, err)
+		}
+		// A second reference to the same node counts its parts once, and a hard link
+		// pointing to it via hardSources verifies cleanly without recounting srcNode.
+		n2, err := cv.verifyEntry(sl, srcEntry)
+		if err != nil || n2 != 0 {
+			t.Fatalf("verifyEntry(src second ref) = (%d, %v), want (0, nil)", n2, err)
+		}
+		nLink, err := cv.verifyEntry(sl, entry)
+		if err != nil || nLink != 0 {
+			t.Fatalf("verifyEntry(link) = (%d, %v), want (0, nil)", nLink, err)
+		}
+		// A second reference with a wrong size still fails despite the visited-node cache.
+		wrongSizeSrc := srcEntry
+		wrongSizeSrc.info.size = 9
+		if _, err := cv.verifyEntry(sl, wrongSizeSrc); err == nil {
+			t.Fatal("expected verifyEntry to reject second reference with wrong size")
+		}
+		wrongSizeLink := entry
+		wrongSizeLink.info.size = 9
+		if _, err := cv.verifyEntry(sl, wrongSizeLink); err == nil {
+			t.Fatal("expected verifyEntry to reject hard link with wrong size")
+		}
+	})
+
+	t.Run("sparse NTFS trailing hole and nonstop shrink", func(t *testing.T) {
+		appendWinHdr := func(b []byte, id, attrs uint32, size uint64) []byte {
+			b = binary.LittleEndian.AppendUint32(b, id)
+			b = binary.LittleEndian.AppendUint32(b, attrs)
+			b = binary.LittleEndian.AppendUint64(b, size)
+			return binary.LittleEndian.AppendUint32(b, 0)
+		}
+		// Sparse default stream: 4-byte hole, "ABCD" at [4:8], trailing hole to 16.
+		var sparseNTFS []byte
+		sparseNTFS = appendWinHdr(sparseNTFS, ntfsData, ntfsSparseFlag, 0)
+		sparseNTFS = appendWinHdr(sparseNTFS, ntfsSparseBlock, 0, 8+4)
+		sparseNTFS = binary.LittleEndian.AppendUint64(sparseNTFS, 4)
+		sparseNTFS = append(sparseNTFS, "ABCD"...)
+		sparseNTFS = appendWinHdr(sparseNTFS, ntfsSparseBlock, 0, 8)
+		sparseNTFS = binary.LittleEndian.AppendUint64(sparseNTFS, 16)
+
+		for _, tc := range []struct {
+			name     string
+			shrinkTo int64 // <0 means no nonstop attrs
+			want     []byte
+		}{
+			{"trailing-hole-only", -1, []byte("\x00\x00\x00\x00ABCD\x00\x00\x00\x00\x00\x00\x00\x00")},
+			{"shrink-keeps-shorter-hole", 12, []byte("\x00\x00\x00\x00ABCD\x00\x00\x00\x00")},
+			{"shrink-below-written-end", 6, []byte("\x00\x00\x00\x00AB")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				attrMap := map[uint32][]byte{nonresAttrWinData: sparseNTFS}
+				if tc.shrinkTo >= 0 {
+					attrMap[nonresAttrNonstopData] = binary.LittleEndian.AppendUint64(nil, uint64(tc.shrinkTo))
+					attrMap[nonresAttrNonstopIndex] = appendNonstopRecord(nil, 0, 0, 8, nonstopOpSetSize, "")
+				}
+				us, attrs := buildStream(t, attrMap)
+				entry := resolvedEntry{
+					node: &itemNode{id: 50, nonresAttrs: attrs},
+					info: itemInfoAttr{itemType: itemTypeRegular, size: uint64(len(tc.want))},
+				}
+				outPath := filepath.Join(t.TempDir(), "sparse.bin")
+				f, err := os.Create(outPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := newContentReader(us).extractFile(&containerSlice{}, entry, f, nil); err != nil {
+					_ = f.Close()
+					t.Fatalf("extractFile: %v", err)
+				}
+				_ = f.Close()
+				got, err := os.ReadFile(outPath)
+				if err != nil || !bytes.Equal(got, tc.want) {
+					t.Fatalf("extracted = (%x, %v), want %x", got, err, tc.want)
+				}
+				if _, err := newContentVerifier(us).verifyEntry(&containerSlice{}, entry); err != nil {
+					t.Fatalf("verifyEntry: %v", err)
+				}
+			})
 		}
 	})
 
