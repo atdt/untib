@@ -28,7 +28,6 @@ func TestCursorBasicsAndStickyError(t *testing.T) {
 	var buf []byte
 	buf = append(buf, 0x11)
 	buf = binary.LittleEndian.AppendUint16(buf, 0x2233)
-	buf = append(buf, 0x44, 0x55, 0x66)
 	buf = binary.LittleEndian.AppendUint32(buf, 0x778899aa)
 	buf = binary.LittleEndian.AppendUint64(buf, 0xdead010203040506)
 	// UTF-16LE "hi" with u32 length 2
@@ -41,9 +40,6 @@ func TestCursorBasicsAndStickyError(t *testing.T) {
 	}
 	if got := c.u16(); got != 0x2233 {
 		t.Fatalf("u16 = %x", got)
-	}
-	if got := c.u24(); got != 0x665544 {
-		t.Fatalf("u24 = %x", got)
 	}
 	if got := c.u32(); got != 0x778899aa {
 		t.Fatalf("u32 = %x", got)

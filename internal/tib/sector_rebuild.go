@@ -314,6 +314,7 @@ type chunkWriteTarget struct {
 	w         io.WriterAt
 	outOffset int64
 	size      int64
+	skipZero  bool
 }
 
 type rebuildProgress struct {
@@ -386,7 +387,7 @@ func writeBlockRun(dst chunkWriteTarget, m *ChunkMap, startBlock uint64, runData
 		if int64(hi-lo) > dst.size-pos {
 			hi = lo + int(dst.size-pos)
 		}
-		if isAllZero(runData[lo:hi]) {
+		if dst.skipZero && isAllZero(runData[lo:hi]) {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -409,6 +410,7 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst chunkWrite
 	workers := jobs
 	if !chunksAreDisjoint(m) {
 		workers = 1
+		dst.skipZero = false
 	}
 
 	return parallelDo(ctx, len(m.Chunks), workers, func(i int) error {
@@ -541,6 +543,24 @@ func (c *countingReadWriterAt) WriteAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+type overlapTracker struct {
+	w      io.WriterAt
+	layers []diskLayer
+	dirty  []atomic.Bool
+}
+
+func (t *overlapTracker) WriteAt(p []byte, off int64) (int, error) {
+	if len(p) > 0 {
+		end := off + int64(len(p))
+		for i, l := range t.layers {
+			if off < l.offset+l.size && end > l.offset {
+				t.dirty[i].Store(true)
+			}
+		}
+	}
+	return t.w.WriteAt(p, off)
+}
+
 func rebuildDiskImage(
 	ctx context.Context,
 	r io.ReaderAt,
@@ -585,11 +605,19 @@ func rebuildDiskImage(
 	}
 	cw := &countingReadWriterAt{readWriterAt: f}
 	prog := newRebuildProgress(opts.Progress, totalChunks, totalBytes)
-	for _, l := range layout.layers {
+	partDirty := make([]atomic.Bool, max(0, len(layout.layers)-1))
+	for i, l := range layout.layers {
 		if err := ctx.Err(); err != nil {
 			return RebuildSummary{}, err
 		}
-		dst := chunkWriteTarget{w: cw, outOffset: l.offset, size: l.size}
+		var w io.WriterAt = cw
+		skipZero := true
+		if i == 0 && len(partDirty) > 0 {
+			w = &overlapTracker{w: cw, layers: layout.layers[1:], dirty: partDirty}
+		} else if i > 0 && partDirty[i-1].Load() {
+			skipZero = false
+		}
+		dst := chunkWriteTarget{w: w, outOffset: l.offset, size: l.size, skipZero: skipZero}
 		if err := writeChunks(ctx, r, l.m, dst, opts.Jobs, prog); err != nil {
 			return RebuildSummary{}, err
 		}

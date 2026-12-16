@@ -70,14 +70,6 @@ func (c *cursor) u16() uint16 {
 	return binary.LittleEndian.Uint16(b)
 }
 
-func (c *cursor) u24() uint32 {
-	b := c.take(3)
-	if b == nil {
-		return 0
-	}
-	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16
-}
-
 func (c *cursor) u32() uint32 {
 	b := c.take(4)
 	if b == nil {

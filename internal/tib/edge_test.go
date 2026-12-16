@@ -120,7 +120,7 @@ func TestAtomicFileIsolationAndConcurrency(t *testing.T) {
 	if _, err := af.file.Write([]byte("fresh")); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.commit(af, displayPath(comps), time.Time{}, time.Time{}); err != nil {
+	if err := x.commit(af, displayPath(comps), time.Time{}); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	af.close()
@@ -667,7 +667,7 @@ func TestWriteChunksCoalescing(t *testing.T) {
 	// Clip at 6.5 blocks to exercise tail clipping on a coalesced run.
 	size := int64(6*bs + bs/2)
 	rec := &recordingWriterAt{buf: make([]byte, size)}
-	if err := writeChunks(context.Background(), bytes.NewReader(chunk), cm, chunkWriteTarget{w: rec, outOffset: 0, size: size}, 1, nil); err != nil {
+	if err := writeChunks(context.Background(), bytes.NewReader(chunk), cm, chunkWriteTarget{w: rec, outOffset: 0, size: size, skipZero: true}, 1, nil); err != nil {
 		t.Fatalf("writeChunks: %v", err)
 	}
 
@@ -927,14 +927,18 @@ func TestDiskGeometryOverflow(t *testing.T) {
 		t.Fatalf("usedSize should return false when (total-free)*clusterBytes overflows (ok=%v err=%v)", ok, err)
 	}
 
-	// 3. ChunkMap.MinImageSize returns false on block or byte overflow.
+	// 3. ChunkMap.NominalEnd returns false for indexed maps and on block or byte overflow.
+	cmIndexed := &ChunkMap{BlockSize: 512, PerChunk: 4, Indexed: true, Chunks: []Chunk{{Block: 0}}}
+	if _, ok := cmIndexed.NominalEnd(); ok {
+		t.Fatal("NominalEnd should return false for indexed maps")
+	}
 	cmAddOv := &ChunkMap{BlockSize: 512, PerChunk: 4, Chunks: []Chunk{{Block: math.MaxUint64 - 1}}}
-	if _, ok := cmAddOv.MinImageSize(); ok {
-		t.Fatal("MinImageSize should return false when last+PerChunk overflows uint64")
+	if _, ok := cmAddOv.NominalEnd(); ok {
+		t.Fatal("NominalEnd should return false when last+PerChunk overflows uint64")
 	}
 	cmMulOv := &ChunkMap{BlockSize: 512, PerChunk: 1, Chunks: []Chunk{{Block: 1 << 54}}}
-	if _, ok := cmMulOv.MinImageSize(); ok {
-		t.Fatal("MinImageSize should return false when span overflows int64")
+	if _, ok := cmMulOv.NominalEnd(); ok {
+		t.Fatal("NominalEnd should return false when span overflows int64")
 	}
 
 	// 4. computePartitionLayout rejects FirstSector*sectorSize and start+Size overflow.

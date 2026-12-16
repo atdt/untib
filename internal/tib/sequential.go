@@ -97,7 +97,7 @@ func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time
 	if _, err := readSeqField(chain, seqDefaultMaxOutput, consume, true); err != nil {
 		return fmt.Errorf("%s: %w", disp, err)
 	}
-	return x.commit(af, disp, time.Time{}, mtime)
+	return x.commit(af, disp, mtime)
 }
 
 func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[seqEntry, error] {
@@ -614,20 +614,24 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 	allEntries := x.matchLower == ""
 
 	targets := make(map[int64]seqEntry)
+	var dirs []seqEntry
 	for _, e := range sorted {
+		if x.limit > 0 && len(targets) >= x.limit {
+			break
+		}
 		if e.kind == seqKindDir {
 			if allEntries {
 				if err := x.mkdirAll(e.components); err != nil {
 					return err
+				}
+				if e.timestampMs != 0 {
+					dirs = append(dirs, e)
 				}
 			}
 			continue
 		}
 		if e.kind != seqKindFile || !x.wants(e.displayPath()) {
 			continue
-		}
-		if x.limit > 0 && len(targets) >= x.limit {
-			break
 		}
 		if skipped, err := x.skipIfExists(e.components, e.displayPath()); err != nil {
 			return err
@@ -679,13 +683,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		)
 	}
 
-	if allEntries {
-		var dirs []seqEntry
-		for _, e := range sorted {
-			if e.kind == seqKindDir && e.timestampMs != 0 {
-				dirs = append(dirs, e)
-			}
-		}
+	if len(dirs) > 0 {
 		// Set child mtimes before parents so parent mtimes are not clobbered.
 		slices.SortFunc(dirs, func(a, b seqEntry) int {
 			return cmp.Compare(len(b.components), len(a.components))

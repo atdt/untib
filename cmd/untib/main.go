@@ -533,9 +533,6 @@ func (a *app) cmdList(args []string) error {
 		if needle != "" && !strings.Contains(strings.ToLower(item.Path), needle) {
 			continue
 		}
-		if limit > 0 && count >= limit {
-			break
-		}
 		sizeStr := "-"
 		if item.Size >= 0 {
 			if exactBytes {
@@ -550,6 +547,9 @@ func (a *app) cmdList(args []string) error {
 		}
 		fmt.Fprintf(a.stdout, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, item.Path)
 		count++
+		if limit > 0 && count >= limit {
+			break
+		}
 	}
 	return nil
 }

@@ -86,9 +86,8 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 		t.Fatal(err)
 	}
 	rf.file.Write([]byte("world"))
-	atime := time.Date(2024, 5, 5, 1, 2, 3, 0, time.UTC)
 	mtime := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
-	if err := x.commit(rf, displayPath(comps), atime, mtime); err != nil {
+	if err := x.commit(rf, displayPath(comps), mtime); err != nil {
 		t.Fatal(err)
 	}
 	rf.close()
@@ -109,7 +108,7 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rf2.close()
-	if err := x.commit(rf2, displayPath(comps), time.Time{}, time.Time{}); err != nil {
+	if err := x.commit(rf2, displayPath(comps), time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	sum := x.summary()

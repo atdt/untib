@@ -87,11 +87,6 @@ type posixAttr struct {
 	target   string
 }
 
-type xattrEntry struct {
-	name  string
-	value []byte
-}
-
 func itemBackupState(n *buildNode) (byte, bool) {
 	ra, ok := n.resAttrs[resAttrState]
 	if !ok || len(ra.value) == 0 {
@@ -261,30 +256,16 @@ func decodePOSIXAttr(data []byte) (posixAttr, error) {
 	return out, nil
 }
 
-func decodeXattrs(data []byte) ([]xattrEntry, error) {
-	dec := xattrDecoder{keepValues: true}
-	if _, err := dec.Write(data); err != nil {
-		return nil, err
-	}
-	if err := dec.finalize(); err != nil {
-		return nil, err
-	}
-	return dec.entries, nil
-}
-
 // xattrDecoder streams an attribute 7 payload, validating framing and
-// collecting attribute names. When keepValues is false, attribute values
-// (such as resource forks) are validated and discarded without buffering.
+// collecting attribute names without buffering values (such as resource forks).
 type xattrDecoder struct {
-	state      uint8 // 0: header(10), 1: name, 2: value
-	hdrBuf     [10]byte
-	hdrHave    int
-	nameBuf    []byte
-	valBuf     []byte
-	valLen     uint64
-	remaining  uint64
-	keepValues bool
-	entries    []xattrEntry
+	state     uint8 // 0: header(10), 1: name, 2: value
+	hdrBuf    [10]byte
+	hdrHave   int
+	nameBuf   []byte
+	valLen    uint64
+	remaining uint64
+	names     []string
 }
 
 func (d *xattrDecoder) Write(p []byte) (int, error) {
@@ -313,27 +294,19 @@ func (d *xattrDecoder) Write(p []byte) (int, error) {
 			p = p[take:]
 			d.remaining -= uint64(take)
 			if d.remaining == 0 {
-				name := string(bytes.TrimSuffix(d.nameBuf, []byte{0}))
-				d.entries = append(d.entries, xattrEntry{name: name})
+				d.names = append(d.names, string(bytes.TrimSuffix(d.nameBuf, []byte{0})))
 				if d.valLen == 0 {
 					d.state = 0
 				} else {
 					d.remaining = d.valLen
-					d.valBuf = d.valBuf[:0]
 					d.state = 2
 				}
 			}
 		case 2: // value bytes
 			take := int(min(uint64(len(p)), d.remaining))
-			if d.keepValues {
-				d.valBuf = append(d.valBuf, p[:take]...)
-			}
 			p = p[take:]
 			d.remaining -= uint64(take)
 			if d.remaining == 0 {
-				if d.keepValues {
-					d.entries[len(d.entries)-1].value = bytes.Clone(d.valBuf)
-				}
 				d.state = 0
 			}
 		}

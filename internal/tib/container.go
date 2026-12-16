@@ -37,8 +37,6 @@ type containerVolume struct {
 type containerRoot struct {
 	slot         int // 1 or 2
 	sequence     uint32
-	treeOffset   uint32
-	treeSize     uint32
 	logicalSize  int64
 	tree0Level   uint8
 	tree0Extents []allocExtent
@@ -54,7 +52,6 @@ type allocExtent struct {
 // container implements sizedReaderAt over the logical data stream of a
 // container-based .tib archive (one or more physical volumes).
 type container struct {
-	archiveID    [8]byte
 	blockSize    uint32
 	volumeBlocks uint32
 	volumes      []containerVolume
@@ -99,7 +96,7 @@ func openContainer(path string) (*container, error) {
 			sequence:      h.sequence,
 			headerInvalid: h.hasChecksum && !h.checksumValid,
 		}}
-		c, err := newContainer(h.archiveID, h.blockSize, h.volumeBlocks, vols)
+		c, err := newContainer(h.blockSize, h.volumeBlocks, vols)
 		if err != nil {
 			f.Close()
 			return nil, err
@@ -182,7 +179,7 @@ func openContainer(path string) (*container, error) {
 			headerInvalid: cand.headerInvalid,
 		})
 	}
-	c, err := newContainer(h.archiveID, h.blockSize, h.volumeBlocks, vols)
+	c, err := newContainer(h.blockSize, h.volumeBlocks, vols)
 	if err != nil {
 		closeAll()
 		return nil, err
@@ -190,9 +187,8 @@ func openContainer(path string) (*container, error) {
 	return c, nil
 }
 
-func newContainer(archiveID [8]byte, blockSize, volumeBlocks uint32, vols []containerVolume) (*container, error) {
+func newContainer(blockSize, volumeBlocks uint32, vols []containerVolume) (*container, error) {
 	c := &container{
-		archiveID:    archiveID,
 		blockSize:    blockSize,
 		volumeBlocks: volumeBlocks,
 		volumes:      vols,
@@ -317,8 +313,6 @@ func parseContainerRoot(blk []byte, slot int) (containerRoot, error) {
 	return containerRoot{
 		slot:         slot,
 		sequence:     seq,
-		treeOffset:   H,
-		treeSize:     T,
 		logicalSize:  int64(rawLogicalSize),
 		tree0Level:   level,
 		tree0Extents: extents,

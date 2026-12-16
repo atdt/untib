@@ -2,6 +2,7 @@ package tib
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -275,20 +276,18 @@ func parsePartLimitsBlob(blob []byte, sess *metaSession) error {
 	return nil
 }
 
-func compareLinkPair(a, b [2]uint64) int {
-	if a[0] != b[0] {
-		if a[0] < b[0] {
-			return -1
+func decodeLinkPairs(raw []byte, swap bool) [][2]uint64 {
+	pairs := make([][2]uint64, len(raw)/16)
+	for i := range pairs {
+		off := i * 16
+		a := binary.LittleEndian.Uint64(raw[off : off+8])
+		b := binary.LittleEndian.Uint64(raw[off+8 : off+16])
+		if swap {
+			a, b = b, a
 		}
-		return 1
+		pairs[i] = [2]uint64{a, b}
 	}
-	if a[1] < b[1] {
-		return -1
-	}
-	if a[1] > b[1] {
-		return 1
-	}
-	return 0
+	return pairs
 }
 
 func parseLinksBlob(blob []byte, unitOffsets map[uint64]struct{}) (parsedLinkRecord, error) {
@@ -319,25 +318,25 @@ func parseLinksBlob(blob []byte, unitOffsets map[uint64]struct{}) (parsedLinkRec
 	if len(localRaw)%12 != 0 {
 		return parsedLinkRecord{}, fmt.Errorf("local positions length %d is not a multiple of 12", len(localRaw))
 	}
+	if len(fwdRaw) != len(revRaw) {
+		return parsedLinkRecord{}, fmt.Errorf("forward link count %d differs from reverse link count %d", len(fwdRaw)/16, len(revRaw)/16)
+	}
 
-	forward := make([][2]uint64, len(fwdRaw)/16)
-	reverse := make([][2]uint64, len(revRaw)/16)
-	for i := range forward {
-		off := i * 16
-		forward[i] = [2]uint64{
-			binary.LittleEndian.Uint64(fwdRaw[off : off+8]),
-			binary.LittleEndian.Uint64(fwdRaw[off+8 : off+16]),
+	forward := decodeLinkPairs(fwdRaw, false)
+	if len(forward) > 0 {
+		cmpPair := func(a, b [2]uint64) int {
+			return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
 		}
-	}
-	for i := range reverse {
-		off := i * 16
-		reverse[i] = [2]uint64{
-			binary.LittleEndian.Uint64(revRaw[off : off+8]),
-			binary.LittleEndian.Uint64(revRaw[off+8 : off+16]),
+		fwd := slices.Clone(forward)
+		inv := decodeLinkPairs(revRaw, true)
+		slices.SortFunc(fwd, cmpPair)
+		slices.SortFunc(inv, cmpPair)
+		for i := range fwd {
+			if fwd[i] != inv[i] {
+				return parsedLinkRecord{}, fmt.Errorf("forward/reverse link mismatch: forward (%d -> %d) vs reverse (%d -> %d)",
+					fwd[i][0], fwd[i][1], inv[i][0], inv[i][1])
+			}
 		}
-	}
-	if err := validateForwardReverseLinks(forward, reverse); err != nil {
-		return parsedLinkRecord{}, err
 	}
 	if len(unitOffsets) > 0 {
 		for off := 0; off < len(posRaw); off += 20 {
@@ -351,29 +350,6 @@ func parseLinksBlob(blob []byte, unitOffsets map[uint64]struct{}) (parsedLinkRec
 		linkType: linkType,
 		forward:  forward,
 	}, nil
-}
-
-func validateForwardReverseLinks(forward, reverse [][2]uint64) error {
-	if len(forward) != len(reverse) {
-		return fmt.Errorf("forward link count %d differs from reverse link count %d", len(forward), len(reverse))
-	}
-	if len(forward) == 0 {
-		return nil
-	}
-	fwd := slices.Clone(forward)
-	inv := make([][2]uint64, len(reverse))
-	for i, p := range reverse {
-		inv[i] = [2]uint64{p[1], p[0]}
-	}
-	slices.SortFunc(fwd, compareLinkPair)
-	slices.SortFunc(inv, compareLinkPair)
-	for i := range fwd {
-		if fwd[i] != inv[i] {
-			return fmt.Errorf("forward/reverse link mismatch: forward (%d -> %d) vs reverse (%d -> %d)",
-				fwd[i][0], fwd[i][1], inv[i][0], inv[i][1])
-		}
-	}
-	return nil
 }
 
 func parseSubtreeBlob(blob []byte) (parsedSubtree, error) {

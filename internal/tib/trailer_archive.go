@@ -737,7 +737,7 @@ func extractWinFile(r sizedReaderAt, e winEntry, comps []string, path string, re
 	if err := f.Truncate(resolved.size); err != nil {
 		return err
 	}
-	return x.commit(af, path, time.Time{}, e.timestamp())
+	return x.commit(af, path, e.timestamp())
 }
 
 func (a *trailerArchive) loadDiskSlicesFor(sliceNum int, pw PasswordFunc) (loadedSectorArchive, int, error) {

@@ -2,10 +2,12 @@ package tib
 
 import (
 	"context"
+	"encoding/binary"
 	"maps"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 var sourceFilesSHA256 = map[string]string{
@@ -204,5 +206,99 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dest, "C", "hello.txt"))
 	if err != nil || string(got) != "sequential-stream-content" {
 		t.Fatalf("sequential content = %q, err = %v", got, err)
+	}
+}
+
+func TestSequentialSnapshotExtractLimit(t *testing.T) {
+	packPayload := func(content []byte) []byte {
+		var b []byte
+		b = binary.LittleEndian.AppendUint32(b, seqContentStream)
+		b = binary.LittleEndian.AppendUint32(b, 0)
+		b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
+		b = binary.LittleEndian.AppendUint32(b, 0)
+		b = append(b, content...)
+		return packSeqField(t, seqTagPayload, b)
+	}
+
+	var section []byte
+	type catEntry struct {
+		name string
+		off  uint64
+	}
+	var catEntries []catEntry
+	addDir := func(name string, depth uint32) {
+		off := uint64(len(section))
+		section = append(section, packSeqPath(t, name, seqKindDir, depth)...)
+		catEntries = append(catEntries, catEntry{name: name, off: off})
+	}
+	addFile := func(name string, depth uint32, data []byte) {
+		off := uint64(len(section))
+		section = append(section, packSeqPath(t, name, seqKindFile, depth)...)
+		section = append(section, packPayload(data)...)
+		catEntries = append(catEntries, catEntry{name: name, off: off})
+	}
+
+	addDir(`C:\`, 0)
+	addDir("a", 1)
+	addFile("first.txt", 2, []byte("one"))
+	addFile("second.txt", 2, []byte("two"))
+	// Directory sorting after a\second.txt must not fail timestamp restoration
+	// when -limit stops before it is created.
+	addDir("z", 1)
+
+	wantDirTime := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	var cat []byte
+	cat = binary.LittleEndian.AppendUint32(cat, 1)
+	cat = binary.LittleEndian.AppendUint32(cat, 2)
+	cat = binary.LittleEndian.AppendUint32(cat, 1)
+	cat = binary.LittleEndian.AppendUint32(cat, 1)
+	cat = append(cat, make([]byte, 16)...)
+	for i := len(catEntries) - 1; i >= 0; i-- {
+		ce := catEntries[i]
+		u := encodeUTF16LEBytes(ce.name)
+		for range 2 {
+			cat = binary.LittleEndian.AppendUint32(cat, uint32(len(u)/2))
+			cat = append(cat, u...)
+		}
+		meta := make([]byte, seqCatalogMinMeta)
+		binary.LittleEndian.PutUint64(meta[0:8], uint64(wantDirTime.UnixMilli()))
+		binary.LittleEndian.PutUint64(meta[12:20], ce.off)
+		cat = append(cat, meta...)
+	}
+	section = append(section, packSeqField(t, seqTagCatalog, cat)...)
+	section = append(section, packSeqField(t, seqTagEnd, nil)...)
+
+	vol := filepath.Join(t.TempDir(), "backup1.tib")
+	if err := os.WriteFile(vol, append(build4468Header(0x22334455, 1), section...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	arch, err := Open(vol)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+
+	dest := t.TempDir()
+	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	if err != nil {
+		t.Fatalf("Extract(-limit 1): %v", err)
+	}
+	if sum.Extracted != 1 {
+		t.Fatalf("Extracted = %d, want 1", sum.Extracted)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "C", "a", "first.txt"))
+	if err != nil || string(got) != "one" {
+		t.Fatalf("first.txt = %q, err = %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "C", "z")); !os.IsNotExist(err) {
+		t.Fatalf("expected C/z not to be created, stat err = %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dest, "C", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(wantDirTime) {
+		t.Fatalf("C/a mtime = %v, want %v", info.ModTime(), wantDirTime)
 	}
 }

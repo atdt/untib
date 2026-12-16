@@ -42,7 +42,6 @@ func findContainerMetadataPath(vol1Path string) (string, error) {
 // containerArchive implements FileArchive for container-based 0xA2B924CE
 // (variant bit 0 set) archives.
 type containerArchive struct {
-	path       string
 	cont       *container
 	metaFile   *os.File
 	dataStream *unitStream
@@ -53,7 +52,7 @@ type containerArchive struct {
 }
 
 func openContainerArchive(path string) (*containerArchive, error) {
-	a := &containerArchive{path: path}
+	a := &containerArchive{}
 	ok := false
 	defer func() {
 		if !ok {
@@ -326,7 +325,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 			return fmt.Errorf("%s: %w", e.path, err)
 		}
 		reportSkippedXattrs(cr, x, e)
-		return x.commit(af, e.path, time.Time{}, e.info.mtime)
+		return x.commit(af, e.path, e.info.mtime)
 	}
 
 	for _, e := range sl.entries {

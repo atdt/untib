@@ -320,7 +320,7 @@ func (x *extractor) createFile(components []string) (*atomicFile, error) {
 	return createAtomicFileIn(x.root, rel)
 }
 
-func (x *extractor) commit(af *atomicFile, dispPath string, atime, mtime time.Time) error {
+func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) error {
 	if err := af.commit(); errors.Is(err, os.ErrExist) {
 		x.skip(dispPath, fmt.Sprintf("%s already exists", af.rel))
 		return nil
@@ -328,10 +328,7 @@ func (x *extractor) commit(af *atomicFile, dispPath string, atime, mtime time.Ti
 		return err
 	}
 	if !mtime.IsZero() {
-		if atime.IsZero() {
-			atime = mtime
-		}
-		if err := af.root.Chtimes(af.rel, atime, mtime); err != nil {
+		if err := af.root.Chtimes(af.rel, mtime, mtime); err != nil {
 			warnf(x.warn, "%s: cannot set timestamps: %v", af.rel, err)
 		}
 	}
