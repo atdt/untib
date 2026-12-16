@@ -46,10 +46,13 @@ type ChunkMap struct {
 	ByteOffset   int64
 }
 
-// MinImageSize returns the minimum image size implied by the last stored chunk,
-// and false if the map contains no chunks or the implied size overflows int64.
-func (m *ChunkMap) MinImageSize() (int64, bool) {
-	if len(m.Chunks) == 0 || m.PerChunk <= 0 || m.BlockSize <= 0 || m.ByteOffset < 0 {
+// NominalEnd returns the nominal byte offset immediately past the last stored
+// chunk (excluding leading ByteOffset padding) for non-indexed maps. The final
+// chunk may contain trailing padding past the actual image size. It returns
+// false for indexed maps (whose block positions are stored in chunk payloads),
+// empty maps, or on integer overflow.
+func (m *ChunkMap) NominalEnd() (int64, bool) {
+	if m.Indexed || len(m.Chunks) == 0 || m.PerChunk <= 0 || m.BlockSize <= 0 || m.ByteOffset < 0 {
 		return 0, false
 	}
 	last := m.Chunks[len(m.Chunks)-1].Block

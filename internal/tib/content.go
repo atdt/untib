@@ -308,11 +308,7 @@ func (r *contentReader) xattrNames(node *itemNode) ([]string, error) {
 	if err := dec.finalize(); err != nil {
 		return nil, err
 	}
-	names := make([]string, len(dec.entries))
-	for i, entry := range dec.entries {
-		names[i] = entry.name
-	}
-	return names, nil
+	return dec.names, nil
 }
 
 func (r *contentReader) markVerified(id uint64) bool {

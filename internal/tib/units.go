@@ -107,7 +107,6 @@ func (d *decodedUnit) substreams() ([]unitSubstream, error) {
 // metadata stream and where its concatenated substreams sit in metadataScan.data.
 type metadataUnitSpan struct {
 	unitOffset int64
-	nextOffset int64
 	dataStart  int
 	dataEnd    int
 }
@@ -799,7 +798,6 @@ func (u *unitStream) scanMetadataStream() (metadataScan, error) {
 		scan.data = nextOut
 		scan.units = append(scan.units, metadataUnitSpan{
 			unitOffset: hdr.offset,
-			nextOffset: hdr.nextOff,
 			dataStart:  startLen,
 			dataEnd:    len(scan.data),
 		})

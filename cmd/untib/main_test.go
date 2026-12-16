@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"io"
 	"net"
 	"os"
@@ -696,5 +698,55 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 	}
 	if !strings.Contains(out, "extracted files: 12") {
 		t.Fatalf("unexpected extract stdout:\n%s", out)
+	}
+}
+
+func TestCLIListLimitStopsBeforeNextEntry(t *testing.T) {
+	packPath := func(name string, kind byte, depth uint32) []byte {
+		var payload []byte
+		payload = binary.LittleEndian.AppendUint32(payload, uint32(len(name)))
+		for i := range len(name) {
+			payload = binary.LittleEndian.AppendUint16(payload, uint16(name[i]))
+		}
+		payload = append(payload, kind)
+		payload = binary.LittleEndian.AppendUint32(payload, depth)
+
+		var comp bytes.Buffer
+		fw, err := flate.NewWriter(&comp, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := fw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out := append([]byte{0x66}, comp.Bytes()...)
+		return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(payload))
+	}
+
+	var vol []byte
+	vol = binary.LittleEndian.AppendUint32(vol, 0x44686EB4)
+	vol = binary.LittleEndian.AppendUint32(vol, 0x12345678)
+	vol = binary.LittleEndian.AppendUint32(vol, 1)
+	vol = append(vol, packPath(`C:\`, 1, 0)...)
+	// Second record jumps depth from 0 to 5; listing 1 entry must stop before reading it.
+	vol = append(vol, packPath("bad.txt", 0, 5)...)
+
+	path := filepath.Join(t.TempDir(), "sequential.tib")
+	if err := os.WriteFile(path, vol, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := runCLI("", nil, "list", "-slice", "1", "-limit", "1", path)
+	if code != 0 {
+		t.Fatalf("list -slice 1 -limit 1 failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(out, "C:") {
+		t.Fatalf("unexpected list stdout:\n%s", out)
+	}
+	if code, _, _ := runCLI("", nil, "list", "-slice", "1", "-limit", "2", path); code == 0 {
+		t.Fatalf("expected list -slice 1 -limit 2 to fail on bad second entry")
 	}
 }

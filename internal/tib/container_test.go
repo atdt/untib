@@ -1151,7 +1151,7 @@ func openContainerVolumes(readers ...sizedReaderAt) (*container, error) {
 			headerInvalid: vh.hasChecksum && !vh.checksumValid,
 		})
 	}
-	return newContainer(first.archiveID, first.blockSize, first.volumeBlocks, vols)
+	return newContainer(first.blockSize, first.volumeBlocks, vols)
 }
 
 func (u *unitStream) readDataPart(unitOff int64, inUnitOff, length uint32) ([]byte, error) {

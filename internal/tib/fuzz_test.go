@@ -106,7 +106,10 @@ func FuzzParseContainerMetadata(f *testing.F) {
 		}
 		_, _ = buildContainerCatalog(metadataScan{data: data})
 		_, _ = decodePOSIXAttr(data)
-		_, _ = decodeXattrs(data)
+		var xd xattrDecoder
+		if _, err := xd.Write(data); err == nil {
+			_ = xd.finalize()
+		}
 		_, _ = parseDiskParameters(data)
 	})
 }

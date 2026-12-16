@@ -101,9 +101,9 @@ func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
 	fmt.Fprintf(w, "%sheader tags: %s\n", indent, strings.Join(tagParts, ", "))
 	fmt.Fprintf(w, "%sblock size: %d, blocks per chunk: %d, stored chunks: %d\n",
 		indent, m.BlockSize, m.PerChunk, len(m.Chunks))
-	if minSize, ok := m.MinImageSize(); ok {
-		fmt.Fprintf(w, "%simage size at least: %s (%d bytes)\n",
-			indent, formatSize(minSize), minSize)
+	if end, ok := m.NominalEnd(); ok {
+		fmt.Fprintf(w, "%slast chunk nominal end: %s (%d bytes)\n",
+			indent, formatSize(end), end)
 	}
 }
 

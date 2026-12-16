@@ -930,9 +930,12 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 	xRaw = binary.LittleEndian.AppendUint64(xRaw, uint64(len(xVal)))
 	xRaw = append(xRaw, xName...)
 	xRaw = append(xRaw, xVal...)
-	xattrs, err := decodeXattrs(xRaw)
-	if err != nil || len(xattrs) != 1 || xattrs[0].name != "user.tag" || string(xattrs[0].value) != "hello-xattr" {
-		t.Fatalf("decodeXattrs = (%+v, %v)", xattrs, err)
+	var xdec xattrDecoder
+	if _, err := xdec.Write(xRaw); err != nil {
+		t.Fatalf("xattrDecoder.Write: %v", err)
+	}
+	if err := xdec.finalize(); err != nil || !slices.Equal(xdec.names, []string{"user.tag"}) {
+		t.Fatalf("xattrDecoder = (%v, %v)", xdec.names, err)
 	}
 
 	// 4. Synthetic end-to-end container archive with Windows NTFS backup streams
