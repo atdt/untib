@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -213,6 +214,8 @@ func TestRealDiskImageFixtures(t *testing.T) {
 		{"4468-incremental-s2", "whole-disk-incremental.tib", "", 2, 0, 16 << 20, false, false},
 		{"4468-aes256", "whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0, 16 << 20, false, false},
 		{"win-gpt-disk", "windows-gpt-disk.tib", "", 0, 0, 12 << 20, true, false},
+		{"win-gpt-p1", "windows-gpt-disk.tib", "", 0, 1, 6 << 20, false, false},
+		{"win-gpt-p2", "windows-gpt-disk.tib", "", 0, 2, 4 << 20, false, false},
 		{"win-gpt-diff-s2", "windows-gpt-disk-differential.tib", "", 2, 0, 12 << 20, true, false},
 		{"win-gpt-split", "windows-gpt-disk-split-64kb-volume1.tib", "", 0, 0, 12 << 20, true, false},
 		{"win-gpt-aes256-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 2, 0, 12 << 20, true, false},
@@ -294,16 +297,61 @@ func TestRealDiskImageFixtures(t *testing.T) {
 				}
 			}
 
-			rep, err := arch.Verify(context.Background(), VerifyOptions{
-				Slice:    tc.slice,
-				Jobs:     4,
-				Password: pwFn,
+			// Verify OpenDisk matches the rebuilt image byte-for-byte across
+			// unaligned stride reads and deterministic random reads.
+			disk, err := da.OpenDisk(DiskOptions{
+				Slice:     tc.slice,
+				Partition: tc.partition,
+				Password:  pwFn,
 			})
 			if err != nil {
-				t.Fatalf("Verify: %v", err)
+				t.Fatalf("OpenDisk: %v", err)
 			}
-			if rep.Chunks == 0 {
-				t.Fatal("verified 0 chunks")
+			if disk.Size() != s1.Size {
+				t.Fatalf("disk.Size() = %d, want %d", disk.Size(), s1.Size)
+			}
+			const stride = 65537
+			got := make([]byte, len(b1))
+			for off := 0; off < len(got); off += stride {
+				end := min(off+stride, len(got))
+				n, err := disk.ReadAt(got[off:end], int64(off))
+				if err != nil || n != end-off {
+					t.Fatalf("ReadAt(%d, %d) = %d, %v", off, end-off, n, err)
+				}
+			}
+			if !bytes.Equal(got, b1) {
+				for i := range b1 {
+					if got[i] != b1[i] {
+						t.Fatalf("first mismatch at byte 0x%x: got 0x%02x, want 0x%02x", i, got[i], b1[i])
+					}
+				}
+			}
+			rng := rand.New(rand.NewPCG(1, 2))
+			for range 40 {
+				off := rng.Int64N(disk.Size())
+				length := int(rng.Int64N(min(disk.Size()-off, 512<<10)) + 1)
+				buf := make([]byte, length)
+				n, err := disk.ReadAt(buf, off)
+				if err != nil || n != length {
+					t.Fatalf("random ReadAt(0x%x, %d) = %d, %v", off, length, n, err)
+				}
+				if !bytes.Equal(buf, b1[off:off+int64(length)]) {
+					t.Fatalf("random ReadAt(0x%x, %d) data mismatch", off, length)
+				}
+			}
+
+			if tc.partition == 0 {
+				rep, err := arch.Verify(context.Background(), VerifyOptions{
+					Slice:    tc.slice,
+					Jobs:     4,
+					Password: pwFn,
+				})
+				if err != nil {
+					t.Fatalf("Verify: %v", err)
+				}
+				if rep.Chunks == 0 {
+					t.Fatal("verified 0 chunks")
+				}
 			}
 		})
 	}

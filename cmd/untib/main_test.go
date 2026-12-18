@@ -115,7 +115,7 @@ func TestResolveVersion(t *testing.T) {
 func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	fix := fixturesDir(t)
 
-	// File-level info + interspersed flags on list & extract.
+	// File-level info, password sources, list, extract, verify, and disk rebuild.
 	encVol := filepath.Join(fix, "files-aes256-password-tibpass.tib")
 
 	// Non-TTY info without password prints encryption hint.

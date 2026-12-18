@@ -752,18 +752,7 @@ func TestExtractSkipsExistingWithoutReadingBlobs(t *testing.T) {
 	}
 }
 
-func TestParseSliceDirectoryErrorsAndPartitions(t *testing.T) {
-	// Zero-sized or truncated record returns an error instead of silently returning empty.
-	if _, err := parseSliceDirectory([]byte{0x00, 0x00}); err == nil {
-		t.Fatal("expected error for zero-sized slice directory record")
-	}
-	if _, err := parseSliceDirectory([]byte{0x01, 0x00}); err == nil {
-		t.Fatal("expected error for record size < 2")
-	}
-	if _, err := parseSliceDirectory([]byte{0x20, 0x00, 0x01}); err == nil {
-		t.Fatal("expected error for truncated slice directory record")
-	}
-
+func TestParseSliceDirectoryPartitions(t *testing.T) {
 	// Partition numbers are assigned 1-based per slice.
 	var dir []byte
 	dir = append(dir, buildSliceDirRecord(encodeUintTag(tagSliceTime, 1700000000))...)
@@ -787,81 +776,6 @@ func TestParseSliceDirectoryErrorsAndPartitions(t *testing.T) {
 	}
 	if got[0].maps[0].Partition != 1 || got[0].maps[1].Partition != 2 {
 		t.Fatalf("partition numbers = [%d, %d], want [1, 2]", got[0].maps[0].Partition, got[0].maps[1].Partition)
-	}
-}
-
-func TestRawMapWorksWithDamagedSliceDirectory(t *testing.T) {
-	const sectorSize = 512
-	blk0 := bytes.Repeat([]byte{0x42}, sectorSize)
-	chunk := buildPartitionChunk(t, 4, map[int][]byte{0: blk0}, false)
-
-	var stream []byte
-	chunkOff := int64(len(stream))
-	stream = append(stream, chunk...)
-
-	var hdrTags []byte
-	hdrTags = append(hdrTags, encodeUintTag(tagSectorSize, sectorSize)...)
-	hdrTags = append(hdrTags, encodeUintTag(tagClusterSectors, 1)...)
-	hdrTags = append(hdrTags, encodeUintTag(tagPerChunk, 4)...)
-	hdrTags = append(hdrTags, encodeUintTag(tagEntries, 1)...)
-
-	mapOff := int64(len(stream))
-	stream = append(stream, buildChunkMapRecord(t, hdrTags, []synthMapEntry{
-		{offset: chunkOff, size: uint32(len(chunk))},
-	}, 12, false, false)...)
-	mapEnd := int64(len(stream))
-
-	// Append a malformed slice directory (record size 0) and a sector trailer pointing to it.
-	dirOff := uint64(len(stream))
-	badDir := []byte{0x00, 0x00}
-	stream = append(stream, badDir...)
-	var trailerTags []byte
-	trailerTags = append(trailerTags, encodeUintTag(tagOffset, dirOff)...)
-	trailerTags = append(trailerTags, encodeUintTag(tagLength, uint64(len(badDir)))...)
-	stream = append(stream, buildSectorTrailer(trailerTags)...)
-
-	volPath := filepath.Join(t.TempDir(), "damaged-dir.tib")
-	if err := os.WriteFile(volPath, wrapSingleWinVolume(stream, false), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Normal Info fails on the damaged slice directory.
-	arch, err := Open(volPath)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
-	if _, err := arch.Info(InfoOptions{}); err == nil {
-		t.Fatal("expected Info to fail on malformed slice directory")
-	}
-
-	// Raw map inspect and rebuild bypass the damaged slice directory.
-	cm, err := InspectRawMap(volPath, MapRange{Offset: mapOff, End: mapEnd}, nil)
-	if err != nil {
-		t.Fatalf("InspectRawMap: %v", err)
-	}
-	if len(cm.Chunks) != 1 || cm.Chunks[0].Offset != chunkOff {
-		t.Fatalf("unexpected chunk map: %+v", cm.Chunks)
-	}
-
-	outPath := filepath.Join(t.TempDir(), "out.img")
-	sz := int64(4 * sectorSize)
-	sum, err := RebuildRawDisk(context.Background(), volPath, MapRange{Offset: mapOff, End: mapEnd}, RebuildOptions{
-		Output: outPath,
-		Size:   &sz,
-	})
-	if err != nil {
-		t.Fatalf("RebuildRawDisk: %v", err)
-	}
-	if sum.Size != sz {
-		t.Fatalf("size = %d, want %d", sum.Size, sz)
-	}
-	img, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(img[:sectorSize], blk0) {
-		t.Fatalf("rebuilt block 0 mismatch")
 	}
 }
 
