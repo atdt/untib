@@ -94,7 +94,7 @@ func openContainer(path string) (*container, error) {
 			closer:        f,
 			size:          info.Size(),
 			sequence:      h.sequence,
-			headerInvalid: h.hasChecksum && !h.checksumValid,
+			headerInvalid: !h.checksumValid,
 		}}
 		c, err := newContainer(h.blockSize, h.volumeBlocks, vols)
 		if err != nil {
@@ -131,7 +131,7 @@ func openContainer(path string) (*container, error) {
 			path:          full,
 			size:          fileSize,
 			sequence:      vh.sequence,
-			headerInvalid: vh.hasChecksum && !vh.checksumValid,
+			headerInvalid: !vh.checksumValid,
 		}
 		return nil
 	})

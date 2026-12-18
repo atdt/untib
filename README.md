@@ -28,6 +28,7 @@ go install github.com/atdt/untib/cmd/untib@latest
 | `untib list <archive>` | List files in a file-level backup |
 | `untib extract <archive> <dir>` | Extract files from a file-level backup |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
+| `untib version` | Print the version string |
 
 Start with `untib info backup.tib` to check whether an archive is a disk
 image or a file-level backup and to find slice and partition numbers (a

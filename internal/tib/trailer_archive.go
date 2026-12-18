@@ -236,7 +236,7 @@ func buildMapInfos(r io.ReaderAt, sliceMaps []SliceMap, verbose bool) ([]MapInfo
 
 func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	if a.isDiskOnly() {
-		return a.diskOnlyInfo(a.magic, opts)
+		return a.diskOnlyInfo(opts)
 	}
 
 	hasSector := slices.ContainsFunc(a.slices, func(s trailerSlice) bool {
@@ -358,11 +358,11 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return report, nil
 }
 
-func (a *trailerArchive) diskOnlyInfo(magic uint32, opts InfoOptions) (*InfoReport, error) {
+func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 	report := &InfoReport{
 		Layout: LayoutTrailer,
 		Format: "disk image",
-		Magic:  magic,
+		Magic:  a.magic,
 	}
 	loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, false)
 	if err != nil {

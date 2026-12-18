@@ -728,24 +728,24 @@ func TestUnitsRawZlibSubstreamsAndContinuation(t *testing.T) {
 		t.Fatalf("multi-unit substream = (%q, units=%d), want (%q, 3)", gotSubMulti, len(seen), wantSubMulti)
 	}
 
-	// Variable-length 24-byte extended header + readSubstreamAt (payloadOff - 4).
-	gotHash, err := us.readSubstreamAt(offHash, 4)
+	// Variable-length 24-byte extended header + readSubstreamTracked (payloadOff - 4).
+	gotHash, err := us.readSubstreamTracked(offHash, 4, nil)
 	if err != nil {
-		t.Fatalf("readSubstreamAt: %v", err)
+		t.Fatalf("readSubstreamTracked: %v", err)
 	}
 	if !bytes.Equal(gotHash, hashBytes) {
 		t.Fatalf("hash substream = %x, want %x", gotHash, hashBytes)
 	}
 
-	// Finding 2a: readSubstreamAt must reject an interior offset even if the
+	// Finding 2a: readSubstreamTracked must reject an interior offset even if the
 	// preceding 4 bytes look like a valid substream length word.
 	fakeInner := make([]byte, 16)
 	binary.LittleEndian.PutUint32(fakeInner[4:8], (4<<8)|0x00) // fake 4-byte substream word inside data
 	copy(fakeInner[8:12], "FAKE")
 	fakeUnit := buildUnit(unitTypeStandalone, unitCompRaw, wrapSubstream(0x00, fakeInner), false, 0)
 	usFake, _ := openUnitStream(bytes.NewReader(fakeUnit))
-	if _, err := usFake.readSubstreamAt(0, 4+8); err == nil {
-		t.Fatal("expected readSubstreamAt to reject interior offset")
+	if _, err := usFake.readSubstreamTracked(0, 4+8, nil); err == nil {
+		t.Fatal("expected readSubstreamTracked to reject interior offset")
 	}
 
 	// Finding 2b: continuation unit containing a second substream (another

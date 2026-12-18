@@ -467,13 +467,9 @@ func appendSubstreams(dst, payload []byte) ([]byte, error) {
 	return dst, nil
 }
 
-// readSubstreamAt reads the substream whose payload starts at payloadOff within
-// the unpacked unit at unitOff, verifying that payloadOff is an actual
+// readSubstreamTracked reads the substream whose payload starts at payloadOff
+// within the unpacked unit at unitOff, verifying that payloadOff is an actual
 // substream boundary and following continuation units (0xa0 -> 0xb0 -> 0xc0).
-func (u *unitStream) readSubstreamAt(unitOff int64, payloadOff uint32) ([]byte, error) {
-	return u.readSubstreamTracked(unitOff, payloadOff, nil)
-}
-
 func (u *unitStream) readSubstreamTracked(unitOff int64, payloadOff uint32, unitSeen map[uint64]struct{}) ([]byte, error) {
 	if u.r == nil {
 		return nil, errStreamLocked
@@ -632,12 +628,7 @@ func isZeroRange(r io.ReaderAt, start, end int64) (bool, error) {
 	if err := readStreamFullAt(r, buf, start); err != nil {
 		return false, err
 	}
-	for _, b := range buf {
-		if b != 0 {
-			return false, nil
-		}
-	}
-	return true, nil
+	return isAllZero(buf), nil
 }
 
 type metadataHeaderKind uint8

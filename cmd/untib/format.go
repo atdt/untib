@@ -30,7 +30,7 @@ func formatTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func formatRebuildProgress(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) string {
+func formatProgress(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) string {
 	secs := max(elapsed.Seconds(), 1e-9)
 	rate := float64(doneBytes) / secs / (1 << 20)
 	var details []string

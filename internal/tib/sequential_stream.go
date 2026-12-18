@@ -170,17 +170,21 @@ func (c *seqChain) volumeAt(off int64) int {
 	return len(c.volumes) - 1
 }
 
+func (c *seqChain) wrapTagErr(start int64, err error) error {
+	if errors.Is(err, io.EOF) {
+		return &truncatedError{
+			msg:       fmt.Sprintf("field tag at 0x%x: end of archive", start),
+			endVolume: c.volumeAt(start),
+		}
+	}
+	return err
+}
+
 func (c *seqChain) peekTag() (byte, error) {
 	start := c.offset()
 	b, err := c.br.Peek(1)
 	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return 0, &truncatedError{
-				msg:       fmt.Sprintf("field tag at 0x%x: end of archive", start),
-				endVolume: c.volumeAt(start),
-			}
-		}
-		return 0, err
+		return 0, c.wrapTagErr(start, err)
 	}
 	return b[0], nil
 }
@@ -209,13 +213,7 @@ func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, v
 	start := chain.offset()
 	tag, err := chain.br.ReadByte()
 	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return 0, &truncatedError{
-				msg:       fmt.Sprintf("field tag at 0x%x: end of archive", start),
-				endVolume: chain.volumeAt(start),
-			}
-		}
-		return 0, err
+		return 0, chain.wrapTagErr(start, err)
 	}
 	wrapped := isSeqZlibTag(tag)
 

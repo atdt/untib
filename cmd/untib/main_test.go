@@ -558,7 +558,7 @@ func TestCLIExtractNamedStreamsSummary(t *testing.T) {
 	}
 }
 
-func TestFormatRebuildProgress(t *testing.T) {
+func TestFormatProgress(t *testing.T) {
 	cases := []struct {
 		name       string
 		done       int
@@ -616,7 +616,7 @@ func TestFormatRebuildProgress(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := formatRebuildProgress(tc.done, tc.total, tc.doneBytes, tc.totalBytes, tc.elapsed); got != tc.want {
+			if got := formatProgress(tc.done, tc.total, tc.doneBytes, tc.totalBytes, tc.elapsed); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})

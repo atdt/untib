@@ -352,6 +352,12 @@ func (a *app) warnFunc() tib.WarnFunc {
 	}
 }
 
+func (a *app) progressFunc() tib.ProgressFunc {
+	return func(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) {
+		fmt.Fprintln(a.stderr, formatProgress(done, total, doneBytes, totalBytes, elapsed))
+	}
+}
+
 type boolFlag interface {
 	IsBoolFlag() bool
 }
@@ -484,9 +490,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 		Jobs:     jobs,
 		Password: pwFunc,
 		Warn:     a.warnFunc(),
-		Progress: func(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) {
-			fmt.Fprintln(a.stderr, formatRebuildProgress(done, total, doneBytes, totalBytes, elapsed))
-		},
+		Progress: a.progressFunc(),
 	})
 	if err != nil {
 		return err
@@ -662,9 +666,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		Partition: partNum,
 		Jobs:      jobs,
 		Warn:      a.warnFunc(),
-		Progress: func(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) {
-			fmt.Fprintln(a.stderr, formatRebuildProgress(done, total, doneBytes, totalBytes, elapsed))
-		},
+		Progress:  a.progressFunc(),
 	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)
