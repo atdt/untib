@@ -98,11 +98,50 @@ func keySchedules(key *[KeySize]byte) (enc, dec [32]uint32) {
 	return enc, dec
 }
 
+func gostF(x uint32, t *tables) uint32 {
+	return t[0][x&0xff] | t[1][(x>>8)&0xff] | t[2][(x>>16)&0xff] | t[3][x>>24]
+}
+
 func cryptBlock(n1, n2 uint32, schedule *[32]uint32, t *tables) (uint32, uint32) {
 	for _, rk := range schedule {
-		s := n1 + rk
-		f := t[0][byte(s)] | t[1][byte(s>>8)] | t[2][byte(s>>16)] | t[3][byte(s>>24)]
-		n1, n2 = n2^f, n1
+		n1, n2 = n2^gostF(n1+rk, t), n1
 	}
 	return n2, n1
+}
+
+// encryptQuad encrypts four independent 64-bit blocks in lockstep so the CPU
+// overlaps table-lookup latency across the four Feistel chains.
+func encryptQuad(h [4]uint64, k *[4][8]uint32, t *tables) [4]uint64 {
+	a1, a2 := uint32(h[0]), uint32(h[0]>>32)
+	b1, b2 := uint32(h[1]), uint32(h[1]>>32)
+	c1, c2 := uint32(h[2]), uint32(h[2]>>32)
+	d1, d2 := uint32(h[3]), uint32(h[3]>>32)
+	for range 3 {
+		for i := 0; i < 8; i += 2 {
+			a2 ^= gostF(a1+k[0][i], t)
+			b2 ^= gostF(b1+k[1][i], t)
+			c2 ^= gostF(c1+k[2][i], t)
+			d2 ^= gostF(d1+k[3][i], t)
+			a1 ^= gostF(a2+k[0][i+1], t)
+			b1 ^= gostF(b2+k[1][i+1], t)
+			c1 ^= gostF(c2+k[2][i+1], t)
+			d1 ^= gostF(d2+k[3][i+1], t)
+		}
+	}
+	for i := 7; i >= 0; i -= 2 {
+		a2 ^= gostF(a1+k[0][i], t)
+		b2 ^= gostF(b1+k[1][i], t)
+		c2 ^= gostF(c1+k[2][i], t)
+		d2 ^= gostF(d1+k[3][i], t)
+		a1 ^= gostF(a2+k[0][i-1], t)
+		b1 ^= gostF(b2+k[1][i-1], t)
+		c1 ^= gostF(c2+k[2][i-1], t)
+		d1 ^= gostF(d2+k[3][i-1], t)
+	}
+	return [4]uint64{
+		uint64(a2) | uint64(a1)<<32,
+		uint64(b2) | uint64(b1)<<32,
+		uint64(c2) | uint64(c1)<<32,
+		uint64(d2) | uint64(d1)<<32,
+	}
 }

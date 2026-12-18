@@ -30,6 +30,7 @@ var sourceFilesSHA256 = map[string]string{
 }
 
 func TestRealFileLevelFixtures(t *testing.T) {
+	t.Parallel()
 	fix := fixturesDir(t)
 
 	changedSHA256 := maps.Clone(sourceFilesSHA256)
@@ -85,6 +86,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 			if tc.slow && testing.Short() {
 				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
 			}
+			t.Parallel()
 			arch, err := Open(filepath.Join(fix, tc.file))
 			if err != nil {
 				t.Fatalf("Open: %v", err)

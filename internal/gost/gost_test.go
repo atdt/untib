@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/pbkdf2"
+	"encoding"
 	"encoding/hex"
 	"testing"
 )
@@ -121,5 +122,37 @@ func TestHMACShortAndLongKey(t *testing.T) {
 		if got := m.Sum(nil); len(got) != HashSize {
 			t.Fatalf("unexpected HMAC length %d", len(got))
 		}
+	}
+}
+
+func TestHashMarshalUnmarshal(t *testing.T) {
+	msg := []byte("Suppose the original message has length = 50 bytes")
+	want := NewHash()
+	want.Write(msg)
+	wantSum := want.Sum(nil)
+
+	for _, split := range []int{0, 17, 32, 45, len(msg)} {
+		h1 := NewHash()
+		h1.Write(msg[:split])
+		state, err := h1.(encoding.BinaryMarshaler).MarshalBinary()
+		if err != nil {
+			t.Fatalf("split=%d MarshalBinary: %v", split, err)
+		}
+		h2 := NewHash()
+		if err := h2.(encoding.BinaryUnmarshaler).UnmarshalBinary(state); err != nil {
+			t.Fatalf("split=%d UnmarshalBinary: %v", split, err)
+		}
+		h2.Write(msg[split:])
+		if got := h2.Sum(nil); !bytes.Equal(got, wantSum) {
+			t.Fatalf("split=%d sum mismatch: got %x, want %x", split, got, wantSum)
+		}
+	}
+
+	h := NewHash().(encoding.BinaryUnmarshaler)
+	if err := h.UnmarshalBinary([]byte("bad!")); err == nil {
+		t.Fatal("expected error for invalid magic")
+	}
+	if err := h.UnmarshalBinary([]byte(marshalMagic + "short")); err == nil {
+		t.Fatal("expected error for truncated state")
 	}
 }

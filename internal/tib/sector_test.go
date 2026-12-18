@@ -196,6 +196,7 @@ func TestRestoreBackupGPT(t *testing.T) {
 }
 
 func TestRealDiskImageFixtures(t *testing.T) {
+	t.Parallel()
 	fix := fixturesDir(t)
 
 	cases := []struct {
@@ -240,6 +241,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 			if tc.slow && testing.Short() {
 				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
 			}
+			t.Parallel()
 			volPath := filepath.Join(fix, tc.file)
 			var pwFn PasswordFunc
 			if tc.pw != "" {
