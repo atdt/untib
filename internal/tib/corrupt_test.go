@@ -81,6 +81,7 @@ func assertNoTempFiles(t *testing.T, dir string) {
 }
 
 func TestCorruptDiskImageChunk(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		fixture   string
@@ -92,6 +93,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			vol := copyFixture(t, tc.fixture)
 
 			// Locate the first stored chunk and the volume header offset before mutating.
@@ -148,6 +150,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 }
 
 func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		fixture string
@@ -159,6 +162,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			vol := copyFixture(t, tc.fixture)
 			var pwFn PasswordFunc
 			if tc.pw != "" {
@@ -300,6 +304,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 }
 
 func TestTruncatedDiskImageRawRecovery(t *testing.T) {
+	t.Parallel()
 	vol := copyFixture(t, "windows-gpt-disk.tib")
 
 	// Reference rebuild of partition 1 and its chunk map range.
@@ -1014,6 +1019,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 }
 
 func TestTruncatedIncrementalRejectedAndBaseRecoverable(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		base   string
@@ -1028,6 +1034,7 @@ func TestTruncatedIncrementalRejectedAndBaseRecoverable(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			basePath := copyFixtureTo(t, dir, tc.base)
 			incPath := copyFixtureTo(t, dir, tc.inc)

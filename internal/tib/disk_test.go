@@ -305,6 +305,7 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 }
 
 func TestDiskConcurrentReads(t *testing.T) {
+	t.Parallel()
 	volPath := filepath.Join(fixturesDir(t), "whole-disk-aes256-password-tibpass.tib")
 	arch, err := Open(volPath)
 	if err != nil {

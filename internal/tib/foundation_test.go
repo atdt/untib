@@ -66,6 +66,7 @@ func TestCursorBasicsAndStickyError(t *testing.T) {
 }
 
 func TestScryptRFC7914Vectors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		pw, salt string
 		n, r, p  int
@@ -185,6 +186,7 @@ func wrapKeyForTest(t *testing.T, ct cipherType, key []byte, pw string, salt, ch
 }
 
 func TestUnwrapKeyRoundTrip(t *testing.T) {
+	t.Parallel()
 	kdfs := []struct {
 		name        string
 		log2N, r, p byte

@@ -543,6 +543,7 @@ func TestContainerMultiLevelTreeHolesAndSplitVolumes(t *testing.T) {
 }
 
 func TestUnitStreamEncryptionPrefixes(t *testing.T) {
+	t.Parallel()
 	payload := wrapSubstream(0x00, []byte("hello container"))
 	unit := buildUnit(unitTypeMetadata, unitCompZlib, payload, true, 0)
 
@@ -595,6 +596,7 @@ func TestUnitStreamEncryptionPrefixes(t *testing.T) {
 		{"GOST", cipherGOST, bytes.Repeat([]byte{0x42}, 32), bytes.Repeat([]byte{0x77}, 8), "gost"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			encStream := encryptUnitStreamForTest(t, tc.ct, tc.key, "secret", unit, tc.iv)
 			us, err := openUnitStream(bytes.NewReader(encStream))
 			if err != nil {
@@ -897,6 +899,7 @@ func (f *failingReaderAt) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func TestCacheByteBudgets(t *testing.T) {
+	t.Parallel()
 	// Verify unitStream cache respects maxUnitCacheBytes and evicts FIFO.
 	// Build two 10 MiB raw units (total 20 MiB > 16 MiB budget).
 	bigPayload := bytes.Repeat([]byte{'X'}, 10<<20)
@@ -932,6 +935,7 @@ func TestCacheByteBudgets(t *testing.T) {
 }
 
 func TestRealMacFixturesContainerAndUnits(t *testing.T) {
+	t.Parallel()
 	fixtures := []struct {
 		name     string
 		method   string
@@ -953,6 +957,7 @@ func TestRealMacFixturesContainerAndUnits(t *testing.T) {
 	fix := fixturesDir(t)
 	for _, tc := range fixtures {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tibPath := filepath.Join(fix, tc.name)
 			metaPath := tibPath + ".metadata"
 
