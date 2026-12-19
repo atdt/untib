@@ -46,46 +46,39 @@ func TestRealFileLevelFixtures(t *testing.T) {
 		slice    int
 		wantEnc  string
 		wantHash map[string]string // exact check (nil = just verify non-empty)
-		slow     bool
 	}{
-		{"files-base-s1", "files.tib", "", 1, "", sourceFilesSHA256, false},
-		{"files-base-default", "files.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-inc-default", "files-incremental.tib", "", 0, "", changedSHA256, false},
-		{"files-max-comp", "files-maximum-compression.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-split-4kb", "files-split-4kb-volume1.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-pw-only", "files-password-tibpass.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-aes128", "files-aes128-password-tibpass.tib", "tibpass", 0, "aes128", sourceFilesSHA256, false},
-		{"files-aes192", "files-aes192-password-tibpass.tib", "tibpass", 0, "aes192", sourceFilesSHA256, false},
-		{"files-aes256", "files-aes256-password-tibpass.tib", "tibpass", 0, "aes256", sourceFilesSHA256, false},
-		{"files-inc-s1", "files-incremental.tib", "", 1, "", sourceFilesSHA256, false},
-		{"files-inc-s2", "files-incremental.tib", "", 2, "", changedSHA256, false},
-		{"files-diff-s2", "files-differential.tib", "", 2, "", changedSHA256, false},
-		{"files-v5", "files-v5.tib", "", 1, "", nil, false},
-		{"files-v5-inc-s2", "files-v5-incremental.tib", "", 2, "", nil, false},
-		{"files-v5-aes256", "files-v5-aes256-password-tibpass.tib", "tibpass", 0, "aes256", nil, false},
-		{"files-v5-aes256-pbkdf2-inc", "files-v5-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 2, "aes256", nil, false},
-		{"files-v5-aes256-scrypt", "files-v5-aes256-scrypt-password-tibpass.tib", "tibpass", 0, "aes256", nil, false},
-		{"files-v5-gost-pbkdf2", "files-v5-gost-pbkdf2-password-tibpass.tib", "tibpass", 0, "gost", nil, true},
-		{"files-4468-s1", "files-4468.tib", "", 1, "", sourceFilesSHA256, false},
-		{"files-4468-max-comp", "files-4468-maximum-compression.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-4468-pw-only", "files-4468-password-tibpass.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-4468-v2", "files-4468-v2.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-4468-v3", "files-4468-v3.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-4468-ntfs", "files-4468-ntfs.tib", "", 0, "", nil, false},
-		{"files-4468-v3-ntfs", "files-4468-v3-ntfs.tib", "", 0, "", nil, false},
-		{"files-4468-split", "files-4468-split-4kb-volume1.tib", "", 0, "", sourceFilesSHA256, false},
-		{"files-4468-inc-s2", "files-4468-incremental.tib", "", 2, "", changedSHA256, false},
-		{"files-4468-diff-s2", "files-4468-differential.tib", "", 2, "", changedSHA256, false},
-		{"files-4468-v3-aes128", "files-4468-v3-aes128-password-tibpass.tib", "tibpass", 0, "aes128", sourceFilesSHA256, false},
-		{"files-4468-v3-aes192", "files-4468-v3-aes192-password-tibpass.tib", "tibpass", 0, "aes192", sourceFilesSHA256, false},
-		{"files-4468-v3-aes256", "files-4468-v3-aes256-password-tibpass.tib", "tibpass", 0, "aes256", sourceFilesSHA256, false},
+		{"files-base-s1", "files.tib", "", 1, "", sourceFilesSHA256},
+		{"files-base-default", "files.tib", "", 0, "", sourceFilesSHA256},
+		{"files-inc-default", "files-incremental.tib", "", 0, "", changedSHA256},
+		{"files-max-comp", "files-maximum-compression.tib", "", 0, "", sourceFilesSHA256},
+		{"files-split-4kb", "files-split-4kb-volume1.tib", "", 0, "", sourceFilesSHA256},
+		{"files-pw-only", "files-password-tibpass.tib", "", 0, "", sourceFilesSHA256},
+		{"files-aes128", "files-aes128-password-tibpass.tib", "tibpass", 0, "aes128", sourceFilesSHA256},
+		{"files-aes192", "files-aes192-password-tibpass.tib", "tibpass", 0, "aes192", sourceFilesSHA256},
+		{"files-aes256", "files-aes256-password-tibpass.tib", "tibpass", 0, "aes256", sourceFilesSHA256},
+		{"files-inc-s1", "files-incremental.tib", "", 1, "", sourceFilesSHA256},
+		{"files-inc-s2", "files-incremental.tib", "", 2, "", changedSHA256},
+		{"files-diff-s2", "files-differential.tib", "", 2, "", changedSHA256},
+		{"files-v5", "files-v5.tib", "", 1, "", nil},
+		{"files-v5-inc-s2", "files-v5-incremental.tib", "", 2, "", nil},
+		{"files-v5-aes256", "files-v5-aes256-password-tibpass.tib", "tibpass", 0, "aes256", nil},
+		{"files-4468-s1", "files-4468.tib", "", 1, "", sourceFilesSHA256},
+		{"files-4468-max-comp", "files-4468-maximum-compression.tib", "", 0, "", sourceFilesSHA256},
+		{"files-4468-pw-only", "files-4468-password-tibpass.tib", "", 0, "", sourceFilesSHA256},
+		{"files-4468-v2", "files-4468-v2.tib", "", 0, "", sourceFilesSHA256},
+		{"files-4468-v3", "files-4468-v3.tib", "", 0, "", sourceFilesSHA256},
+		{"files-4468-ntfs", "files-4468-ntfs.tib", "", 0, "", nil},
+		{"files-4468-v3-ntfs", "files-4468-v3-ntfs.tib", "", 0, "", nil},
+		{"files-4468-split", "files-4468-split-4kb-volume1.tib", "", 0, "", sourceFilesSHA256},
+		{"files-4468-inc-s2", "files-4468-incremental.tib", "", 2, "", changedSHA256},
+		{"files-4468-diff-s2", "files-4468-differential.tib", "", 2, "", changedSHA256},
+		{"files-4468-v3-aes128", "files-4468-v3-aes128-password-tibpass.tib", "tibpass", 0, "aes128", sourceFilesSHA256},
+		{"files-4468-v3-aes192", "files-4468-v3-aes192-password-tibpass.tib", "tibpass", 0, "aes192", sourceFilesSHA256},
+		{"files-4468-v3-aes256", "files-4468-v3-aes256-password-tibpass.tib", "tibpass", 0, "aes256", sourceFilesSHA256},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.slow && testing.Short() {
-				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
-			}
 			t.Parallel()
 			arch, err := Open(filepath.Join(fix, tc.file))
 			if err != nil {
@@ -148,6 +141,75 @@ func TestRealFileLevelFixtures(t *testing.T) {
 			gotHashes := hashTree(t, dest)
 			if tc.wantHash != nil && !maps.Equal(gotHashes, tc.wantHash) {
 				t.Fatalf("extracted hashes mismatch:\ngot  %v\nwant %v", gotHashes, tc.wantHash)
+			}
+		})
+	}
+}
+
+// Exercise each expensive KDF once. Other fixtures cover List and Verify.
+func TestFileKDFs(t *testing.T) {
+	t.Parallel()
+	fix := fixturesDir(t)
+	base := map[string]string{
+		"ADS/HOST.TXT":                    "41ccf9594a47d0676712f3a996bc162a3debf82c765e99b54b793268b7949003",
+		"ATTRS/HIDDEN.TXT":                "0eab384eb0562f1469b76c3bf5d6ee07151fbc1151152b873dee30efde43f7e3",
+		"ATTRS/READONLY.TXT":              "4d3af4b6237c3830ddb2a18e0d5af5392c752f6a244a592d282fa7ef20175d58",
+		"BIG/LINES.TXT":                   "49c4eb32a7b427b81a79834bf62014041f5ada7029a7e584823c4829965cdd8c",
+		"COMPRESSED/LINES.TXT":            "52c9fcad280e281e193f606a9d548130d0bc72e27d365092275a196e48ac15ff",
+		"DEEP/A/B/C/BOTTOM.TXT":           "682598b17a41d8605da9941839f8e843eab34d5744b495071ca4f9c4e07d16d9",
+		"EMPTY.TXT":                       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		"HELLO.TXT":                       "eb2ab96cd08ffcf1f9e01453312deffcf9f2db4691374658761e288afad5451a",
+		"LINKS/HARDLINK-A.TXT":            "65e0462900aa6df59b07b258fcde5c4ad83f2447ccbda467269cd6007c433b89",
+		"LINKS/HARDLINK-B.TXT":            "65e0462900aa6df59b07b258fcde5c4ad83f2447ccbda467269cd6007c433b89",
+		"SIZES/R4095.TXT":                 "98d5ce208d71130d6a08be390243f52ee1fd99847ebf138c2584a93c4fd0a081",
+		"SIZES/R4097.TXT":                 "fba52890371e74a2b182eca236d6690c52ee4abae7a70df5aef742d9b29de085",
+		"SPARSE/SPARSE.BIN":               "e87c51ce0482beb4af70bf4f957eb6a1d592c4e257c9e2972b254fa9a441c2b9",
+		"names/Long Name With Spaces.txt": "c8ae3af38fc0d2d62ffcad8e1aaacadd822ee82f0ed021850f3266fa2a0f0676",
+		"names/עברית.txt":                 "e32b0a4b614fb2abaac4fd73ac41864465fc31085d5e4e48947f7b201e217715",
+	}
+	changed := maps.Clone(base)
+	delete(changed, "HELLO.TXT")
+	changed["ADDED.TXT"] = "687f6f460eb0addba4ec5a11457626d70128b1088b252d9ffc35957da900a1e2"
+	changed["BIG/LINES.TXT"] = "4f9031b362459eff8f37d0dff830d3928f4349db048c1786c0780c1289af2993"
+	changed["SPARSE/SPARSE.BIN"] = "061bdcce359ce71ed58d127227cc82f4bf293e225e64c08ce1116b23a68c2217"
+
+	for _, tc := range []struct {
+		name, file, method, prefix string
+		slice                      int
+		want                       map[string]string
+	}{
+		{"aes256-pbkdf2-inc", "files-v5-aes256-pbkdf2-password-tibpass-incremental.tib", "aes256", "C/", 2, changed},
+		{"aes256-scrypt", "files-v5-aes256-scrypt-password-tibpass.tib", "aes256", "D/", 0, base},
+		{"gost-pbkdf2", "files-v5-gost-pbkdf2-password-tibpass.tib", "gost", "D/", 0, base},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.method == "gost" && testing.Short() {
+				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
+			}
+			t.Parallel()
+			arch, err := Open(filepath.Join(fix, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer arch.Close()
+
+			info, err := arch.Info(InfoOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(info.Slices) == 0 || info.Slices[0].Encryption != tc.method {
+				t.Fatalf("Info: expected %s encryption, got %+v", tc.method, info.Slices)
+			}
+
+			dest := t.TempDir()
+			_, err = arch.(FileArchive).Extract(t.Context(), ExtractOptions{
+				Dest: dest, Slice: tc.slice, Password: StaticPassword("tibpass"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := collectExtractedHashes(t, dest, tc.prefix); !maps.Equal(got, tc.want) {
+				t.Fatalf("extracted hashes mismatch:\ngot  %v\nwant %v", got, tc.want)
 			}
 		})
 	}

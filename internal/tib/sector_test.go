@@ -3,8 +3,10 @@ package tib
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"math/rand/v2"
 	"os"
@@ -207,40 +209,34 @@ func TestRealDiskImageFixtures(t *testing.T) {
 		partition int
 		wantSize  int64
 		wantGPT   bool
-		slow      bool
 	}{
-		{"4468-whole-disk", "whole-disk.tib", "", 0, 0, 16 << 20, false, false},
-		{"4468-split", "whole-disk-split-64kb-volume1.tib", "", 0, 0, 16 << 20, false, false},
-		{"4468-incremental-s1", "whole-disk-incremental.tib", "", 1, 0, 16 << 20, false, false},
-		{"4468-incremental-s2", "whole-disk-incremental.tib", "", 2, 0, 16 << 20, false, false},
-		{"4468-aes256", "whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0, 16 << 20, false, false},
-		{"win-gpt-disk", "windows-gpt-disk.tib", "", 0, 0, 12 << 20, true, false},
-		{"win-gpt-p1", "windows-gpt-disk.tib", "", 0, 1, 6 << 20, false, false},
-		{"win-gpt-p2", "windows-gpt-disk.tib", "", 0, 2, 4 << 20, false, false},
-		{"win-gpt-diff-s2", "windows-gpt-disk-differential.tib", "", 2, 0, 12 << 20, true, false},
-		{"win-gpt-split", "windows-gpt-disk-split-64kb-volume1.tib", "", 0, 0, 12 << 20, true, false},
-		{"win-gpt-aes256-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 2, 0, 12 << 20, true, false},
-		{"win-gpt-gost", "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", "tibpass", 0, 0, 12 << 20, true, true},
-		{"win-whole-disk", "windows-whole-disk.tib", "", 0, 0, 16 << 20, false, false},
-		{"win-whole-disk-inc-s1", "windows-whole-disk-incremental.tib", "", 1, 0, 16 << 20, false, false},
-		{"win-whole-disk-inc-s2", "windows-whole-disk-incremental.tib", "", 2, 0, 16 << 20, false, false},
-		{"win-whole-disk-aes256", "windows-whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0, 16 << 20, false, false},
-		{"win-wide-map", "windows-whole-disk-wide-map.tib", "", 0, 0, 16 << 20, false, false},
-		{"win-sector-by-sector", "windows-whole-disk-sector-by-sector.tib", "", 0, 0, 16 << 20, false, false},
-		{"win-nonstop-disk-image", filepath.Join("windows-nonstop-disk", "image.data"), "", 0, 0, 16 << 20, false, false},
-		{"fat16-uncompressed", "fat16-partition-no-compression.tib", "", 0, 0, 10240 * 512, false, false},
-		{"fat16-max-compression", "fat16-partition-maximum-compression.tib", "", 0, 0, 10240 * 512, false, false},
-		{"fat16-pw-only", "fat16-partition-password-tibpass.tib", "", 0, 0, 10240 * 512, false, false},
-		{"ntfs-partition", "ntfs-partition.tib", "", 0, 0, 18432 * 512, false, false},
-		{"win-ntfs-partition-disk", "windows-ntfs-partition.tib", "", 0, 0, 16 << 20, false, false},
-		{"win-ntfs-partition-p1", "windows-ntfs-partition.tib", "", 0, 1, 18432 * 512, false, false},
+		{"4468-whole-disk", "whole-disk.tib", "", 0, 0, 16 << 20, false},
+		{"4468-split", "whole-disk-split-64kb-volume1.tib", "", 0, 0, 16 << 20, false},
+		{"4468-incremental-s1", "whole-disk-incremental.tib", "", 1, 0, 16 << 20, false},
+		{"4468-incremental-s2", "whole-disk-incremental.tib", "", 2, 0, 16 << 20, false},
+		{"4468-aes256", "whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0, 16 << 20, false},
+		{"win-gpt-disk", "windows-gpt-disk.tib", "", 0, 0, 12 << 20, true},
+		{"win-gpt-p1", "windows-gpt-disk.tib", "", 0, 1, 6 << 20, false},
+		{"win-gpt-p2", "windows-gpt-disk.tib", "", 0, 2, 4 << 20, false},
+		{"win-gpt-diff-s2", "windows-gpt-disk-differential.tib", "", 2, 0, 12 << 20, true},
+		{"win-gpt-split", "windows-gpt-disk-split-64kb-volume1.tib", "", 0, 0, 12 << 20, true},
+		{"win-whole-disk", "windows-whole-disk.tib", "", 0, 0, 16 << 20, false},
+		{"win-whole-disk-inc-s1", "windows-whole-disk-incremental.tib", "", 1, 0, 16 << 20, false},
+		{"win-whole-disk-inc-s2", "windows-whole-disk-incremental.tib", "", 2, 0, 16 << 20, false},
+		{"win-whole-disk-aes256", "windows-whole-disk-aes256-password-tibpass.tib", "tibpass", 0, 0, 16 << 20, false},
+		{"win-wide-map", "windows-whole-disk-wide-map.tib", "", 0, 0, 16 << 20, false},
+		{"win-sector-by-sector", "windows-whole-disk-sector-by-sector.tib", "", 0, 0, 16 << 20, false},
+		{"win-nonstop-disk-image", filepath.Join("windows-nonstop-disk", "image.data"), "", 0, 0, 16 << 20, false},
+		{"fat16-uncompressed", "fat16-partition-no-compression.tib", "", 0, 0, 10240 * 512, false},
+		{"fat16-max-compression", "fat16-partition-maximum-compression.tib", "", 0, 0, 10240 * 512, false},
+		{"fat16-pw-only", "fat16-partition-password-tibpass.tib", "", 0, 0, 10240 * 512, false},
+		{"ntfs-partition", "ntfs-partition.tib", "", 0, 0, 18432 * 512, false},
+		{"win-ntfs-partition-disk", "windows-ntfs-partition.tib", "", 0, 0, 16 << 20, false},
+		{"win-ntfs-partition-p1", "windows-ntfs-partition.tib", "", 0, 1, 18432 * 512, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.slow && testing.Short() {
-				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
-			}
 			t.Parallel()
 			volPath := filepath.Join(fix, tc.file)
 			var pwFn PasswordFunc
@@ -380,5 +376,51 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "encrypted (aes256)") {
 		t.Fatalf("missing password err = %v", err)
+	}
+}
+
+// Rebuild once per expensive KDF. The hashes cover the rebuilt images,
+// including zero-filled sectors omitted from the backups.
+func TestDiskKDFs(t *testing.T) {
+	t.Parallel()
+	fix := fixturesDir(t)
+	for _, tc := range []struct {
+		name, file string
+		slice      int
+		wantSHA256 string
+	}{
+		{"aes256-pbkdf2-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, "539231da4cbb081acbe217e5fab5738e9392aec5f487e569883d1a01313edefd"},
+		{"gost-pbkdf2", "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, "c4de76aaeabbc1e1a3e2eee3c189564a057504941f72b88aed5ced6cc1742f38"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "gost-pbkdf2" && testing.Short() {
+				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
+			}
+			t.Parallel()
+			arch, err := Open(filepath.Join(fix, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer arch.Close()
+
+			out := filepath.Join(t.TempDir(), "disk.img")
+			sum, err := arch.(DiskArchive).Rebuild(t.Context(), RebuildOptions{
+				Output: out, Slice: tc.slice, Password: StaticPassword("tibpass"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum.Size != 12<<20 {
+				t.Fatalf("size = %d, want %d", sum.Size, 12<<20)
+			}
+
+			data, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != tc.wantSHA256 {
+				t.Fatalf("rebuilt image SHA-256 = %s, want %s", got, tc.wantSHA256)
+			}
+		})
 	}
 }
