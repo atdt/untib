@@ -156,12 +156,14 @@ func wrapSubstream(flag byte, data []byte) []byte {
 
 func encryptUnitStreamForTest(t *testing.T, ct cipherType, key []byte, password string, plaintextUnits []byte, iv []byte) []byte {
 	t.Helper()
-	keyInfo := buildTestEncBlob(t, ct, key, password)
+	bs := cipherSpecs[ct].blockSize
+	salt := bytes.Repeat([]byte{0x33}, len(key))
+	challenge := bytes.Repeat([]byte{0x55}, bs)
+	keyInfo := wrapKeyForTest(t, ct, key, password, salt, challenge, "iterated", 0, 0, 0)
 	var out []byte
 	out = append(out, byte(unitEncPrefixByte), byte(len(keyInfo)), byte(len(keyInfo)>>8), byte(len(keyInfo)>>16))
 	out = append(out, keyInfo...)
 
-	bs := cipherSpecs[ct].blockSize
 	for len(out)%bs != 0 {
 		out = append(out, 0)
 	}
@@ -188,49 +190,6 @@ func encryptUnitStreamForTest(t *testing.T, ct cipherType, key []byte, password 
 	cipher.NewCBCEncrypter(blk, iv).CryptBlocks(ctBuf, padded)
 	out = append(out, ctBuf...)
 	return out
-}
-
-func buildTestEncBlob(t *testing.T, ct cipherType, dataKey []byte, password string) []byte {
-	t.Helper()
-	spec := cipherSpecs[ct]
-	bs := spec.blockSize
-	keyLen := len(dataKey)
-
-	salt := bytes.Repeat([]byte{0x33}, keyLen)
-	kek := iteratedHash(spec.newHash, []byte(password), salt, 1001)[:keyLen]
-	kekBlk, err := spec.newBlock(kek)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapped := make([]byte, keyLen)
-	cipher.NewCBCEncrypter(kekBlk, salt[len(salt)-bs:]).CryptBlocks(wrapped, dataKey)
-
-	challenge := bytes.Repeat([]byte{0x55}, bs)
-	dataBlk, err := spec.newBlock(dataKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	enc := make([]byte, bs)
-	dataBlk.Encrypt(enc, challenge)
-	check := iteratedHash(spec.newHash, enc, challenge, 1001)[:4]
-
-	var blob []byte
-	blob = append(blob, byte(ct))
-	// Tag 0x02 iterated-hash key slot
-	slotPayload := append(bytes.Clone(salt), wrapped...)
-	blob = append(blob, tagIteratedKey, byte(len(slotPayload)/4-1))
-	blob = append(blob, slotPayload...)
-	// Tag 0x04 verify block
-	verifyPayload := append(bytes.Clone(challenge), check...)
-	blob = append(blob, tagVerify, byte(len(verifyPayload)/4-1))
-	blob = append(blob, verifyPayload...)
-	blob = append(blob, tagEnd)
-
-	crc := ^crc32.ChecksumIEEE(blob)
-	var crcBytes [4]byte
-	binary.LittleEndian.PutUint32(crcBytes[:], crc)
-	blob = append(blob, crcBytes[:]...)
-	return blob
 }
 
 func TestDecodeAllocNode(t *testing.T) {
