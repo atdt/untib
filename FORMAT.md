@@ -548,7 +548,8 @@ compression code and *S*. The next unit starts at `q + S + 4`. Padding
 precedes the footer and counts toward *S*.
 
 Plaintext streams usually align units to 128 bytes (alignment can also
-be zero). Encrypted streams align units to 16 bytes.
+be zero). Encrypted streams align units to the cipher block size (16
+bytes for AES, 8 bytes for GOST).
 
 Compression 0 stores bytes verbatim. Compression 8 stores a zlib stream.
 The unpacked payload of a content unit starts with a u32 length *U*,
@@ -561,22 +562,26 @@ the end of the unit.
 |------|--------|---------|
 | 0x10 | Metadata | Rollback marker for the preceding unit |
 | 0x80 | Metadata | Session commands |
-| 0x40, 0x50 | Data | Purpose undecoded |
+| 0x40 | Metadata, Data | Empty alignment padding (metadata); purpose undecoded (data) |
+| 0x50 | Data | Purpose undecoded |
 | 0x60 | Data | Grouped small data payloads |
 | 0x90 | Data | Standalone unit (such as hash blocks or sector payloads) |
 | 0xa0, 0xb0, 0xc0 | Data | First, intermediate and final units of a multi-unit stream |
 
-A `0x40` unit can inflate to zero bytes (with no unpacked length) and be
-omitted from the data unit index.
+A `0x10` or `0x40` unit can unpack to zero bytes with no unpacked length
+prefix; `0x40` units are omitted from the data unit index.
 
 ### Metadata sessions
 
 Metadata units start at offset 0 (unencrypted), at
 `4 + key_info_size` (password-only), or immediately after the IV block
-(encrypted), with optional alignment padding between units. A `0x10`
-unit marks a rolled-back preceding unit. Concatenating the substream
-payloads of the non-reverted `0x80` units in stream order yields a
-sequence of sessions, each containing commands identified by u16 tags.
+(encrypted). Between units, a stream can contain zero alignment padding,
+short-header `0x40` padding units (even when `0x10` and `0x80` units use
+`0x77` extended headers), or—in encrypted streams—a one-block CBC IV
+preceding the next unit. A `0x10` unit marks a rolled-back preceding
+unit. Concatenating the substream payloads of the non-reverted `0x80`
+units in stream order yields a sequence of sessions, each containing
+commands identified by u16 tags.
 
 A *blob* consists of a u32 byte count followed by that many bytes.
 The count excludes its own four bytes. Tags ≥ 0x40 carry a blob
