@@ -12,7 +12,6 @@ import (
 	"os"
 	"slices"
 	"sort"
-	"sync"
 )
 
 const (
@@ -55,11 +54,7 @@ type container struct {
 	volumeBlocks uint32
 	volumes      []containerVolume
 	root         containerRoot
-
-	nodeMu         sync.Mutex
-	nodeCache      map[uint64][]allocExtent
-	nodeOrder      []uint64
-	nodeCacheBytes int64
+	nodeCache    *fifoCache[uint64, []allocExtent]
 }
 
 func openContainer(path string) (*container, error) {
@@ -191,7 +186,9 @@ func newContainer(blockSize, volumeBlocks uint32, vols []containerVolume) (*cont
 		blockSize:    blockSize,
 		volumeBlocks: volumeBlocks,
 		volumes:      vols,
-		nodeCache:    make(map[uint64][]allocExtent),
+		nodeCache: newFIFOCache[uint64](maxAllocNodeCacheBytes, func(extents []allocExtent) int64 {
+			return int64(len(extents))*allocExtentBytes + allocNodeCacheOverhead
+		}),
 	}
 	root, err := c.selectRoot()
 	if err != nil {
@@ -452,12 +449,9 @@ func (c *container) loadAllocNode(phys uint64) ([]allocExtent, error) {
 	if phys < containerFirstDataBlock {
 		return nil, fmt.Errorf("allocation tree node references reserved block %d", phys)
 	}
-	c.nodeMu.Lock()
-	if cached, ok := c.nodeCache[phys]; ok {
-		c.nodeMu.Unlock()
+	if cached, ok := c.nodeCache.get(phys); ok {
 		return cached, nil
 	}
-	c.nodeMu.Unlock()
 
 	blk := make([]byte, c.blockSize)
 	if err := c.readPhysicalBlock(phys, blk); err != nil {
@@ -469,33 +463,8 @@ func (c *container) loadAllocNode(phys uint64) ([]allocExtent, error) {
 	}
 
 	extents = slices.Clip(extents)
-	c.cacheAllocNode(phys, extents)
+	c.nodeCache.put(phys, extents)
 	return extents, nil
-}
-
-func (c *container) cacheAllocNode(phys uint64, extents []allocExtent) {
-	entryBytes := int64(len(extents))*allocExtentBytes + allocNodeCacheOverhead
-	if entryBytes > maxAllocNodeCacheBytes {
-		return
-	}
-	c.nodeMu.Lock()
-	defer c.nodeMu.Unlock()
-	if _, exists := c.nodeCache[phys]; exists {
-		return
-	}
-	for len(c.nodeOrder) > 0 && c.nodeCacheBytes+entryBytes > maxAllocNodeCacheBytes {
-		evict := c.nodeOrder[0]
-		c.nodeOrder = c.nodeOrder[1:]
-		old, ok := c.nodeCache[evict]
-		if !ok {
-			continue
-		}
-		c.nodeCacheBytes -= int64(len(old))*allocExtentBytes + allocNodeCacheOverhead
-		delete(c.nodeCache, evict)
-	}
-	c.nodeCache[phys] = extents
-	c.nodeOrder = append(c.nodeOrder, phys)
-	c.nodeCacheBytes += entryBytes
 }
 
 // lookupRun maps logical block blk to either a contiguous run of physical

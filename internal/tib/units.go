@@ -126,18 +126,16 @@ type unitStream struct {
 	keyInfo         []byte
 	cipherBlockSize int64
 	firstUnitOffset int64
-
-	cacheMu    sync.Mutex
-	cache      map[int64]*decodedUnit
-	cacheKeys  []int64
-	cacheBytes int64
+	cache           *fifoCache[int64, *decodedUnit]
 }
 
 func openUnitStream(r sizedReaderAt) (*unitStream, error) {
 	u := &unitStream{
-		raw:   r,
-		r:     r,
-		cache: make(map[int64]*decodedUnit),
+		raw: r,
+		r:   r,
+		cache: newFIFOCache[int64](maxUnitCacheBytes, func(unit *decodedUnit) int64 {
+			return int64(cap(unit.payload)) + unitCacheOverhead
+		}),
 	}
 	size := r.Size()
 	if size == 0 {
@@ -374,20 +372,62 @@ func (u *unitStream) readUnitBody(hdr unitHeader) (*decodedUnit, error) {
 	}, nil
 }
 
-func unitCacheSize(unit *decodedUnit) int64 {
-	return int64(cap(unit.payload)) + unitCacheOverhead
+type fifoCache[K comparable, V any] struct {
+	mu       sync.Mutex
+	maxBytes int64
+	sizeOf   func(V) int64
+	entries  map[K]V
+	order    []K
+	bytes    int64
+}
+
+func newFIFOCache[K comparable, V any](maxBytes int64, sizeOf func(V) int64) *fifoCache[K, V] {
+	return &fifoCache[K, V]{
+		maxBytes: maxBytes,
+		sizeOf:   sizeOf,
+		entries:  make(map[K]V),
+	}
+}
+
+func (c *fifoCache[K, V]) get(key K) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.entries[key]
+	return v, ok
+}
+
+func (c *fifoCache[K, V]) put(key K, val V) {
+	entryBytes := c.sizeOf(val)
+	if entryBytes > c.maxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; exists {
+		return
+	}
+	for len(c.order) > 0 && c.bytes+entryBytes > c.maxBytes {
+		evict := c.order[0]
+		c.order = c.order[1:]
+		old, ok := c.entries[evict]
+		if !ok {
+			continue
+		}
+		c.bytes -= c.sizeOf(old)
+		delete(c.entries, evict)
+	}
+	c.entries[key] = val
+	c.order = append(c.order, key)
+	c.bytes += entryBytes
 }
 
 func (u *unitStream) readUnit(off int64) (*decodedUnit, error) {
 	if u.r == nil {
 		return nil, errStreamLocked
 	}
-	u.cacheMu.Lock()
-	if cached, ok := u.cache[off]; ok {
-		u.cacheMu.Unlock()
+	if cached, ok := u.cache.get(off); ok {
 		return cached, nil
 	}
-	u.cacheMu.Unlock()
 
 	hdr, err := u.readUnitHeaderAt(off)
 	if err != nil {
@@ -398,33 +438,8 @@ func (u *unitStream) readUnit(off int64) (*decodedUnit, error) {
 		return nil, err
 	}
 
-	u.cacheUnit(off, unit)
+	u.cache.put(off, unit)
 	return unit, nil
-}
-
-func (u *unitStream) cacheUnit(off int64, unit *decodedUnit) {
-	entryBytes := unitCacheSize(unit)
-	if entryBytes > maxUnitCacheBytes {
-		return
-	}
-	u.cacheMu.Lock()
-	defer u.cacheMu.Unlock()
-	if _, exists := u.cache[off]; exists {
-		return
-	}
-	for len(u.cacheKeys) > 0 && u.cacheBytes+entryBytes > maxUnitCacheBytes {
-		evict := u.cacheKeys[0]
-		u.cacheKeys = u.cacheKeys[1:]
-		old, ok := u.cache[evict]
-		if !ok {
-			continue
-		}
-		u.cacheBytes -= unitCacheSize(old)
-		delete(u.cache, evict)
-	}
-	u.cache[off] = unit
-	u.cacheKeys = append(u.cacheKeys, off)
-	u.cacheBytes += entryBytes
 }
 
 // decodeSubstreams splits an unpacked unit payload into its framed substreams.

@@ -915,8 +915,8 @@ func TestCacheByteBudgets(t *testing.T) {
 	if _, err := us.readUnit(int64(len(uA))); err != nil {
 		t.Fatal(err)
 	}
-	if us.cacheBytes > maxUnitCacheBytes || len(us.cache) != 1 {
-		t.Fatalf("unit cache exceeded budget: bytes=%d entries=%d limit=%d", us.cacheBytes, len(us.cache), maxUnitCacheBytes)
+	if us.cache.bytes > maxUnitCacheBytes || len(us.cache.entries) != 1 {
+		t.Fatalf("unit cache exceeded budget: bytes=%d entries=%d limit=%d", us.cache.bytes, len(us.cache.entries), maxUnitCacheBytes)
 	}
 
 	// Verify oversized unit (> maxUnitCacheBytes) is returned without being cached.
@@ -928,8 +928,8 @@ func TestCacheByteBudgets(t *testing.T) {
 	if u, err := usBig.readUnit(0); err != nil || len(u.payload) != int(maxUnitCacheBytes+1024) {
 		t.Fatalf("oversized readUnit: err=%v", err)
 	}
-	if len(usBig.cache) != 0 || usBig.cacheBytes != 0 {
-		t.Fatalf("oversized unit should not be cached: entries=%d bytes=%d", len(usBig.cache), usBig.cacheBytes)
+	if len(usBig.cache.entries) != 0 || usBig.cache.bytes != 0 {
+		t.Fatalf("oversized unit should not be cached: entries=%d bytes=%d", len(usBig.cache.entries), usBig.cache.bytes)
 	}
 }
 

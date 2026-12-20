@@ -193,63 +193,6 @@ Run 'untib <command> -h' for command-specific flags.
 `)
 }
 
-type passwordFlags struct {
-	password     string
-	passwordFile string
-}
-
-func (pf *passwordFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&pf.password, "password", "", "password for an encrypted archive (or set UNTIB_PASSWORD)")
-	fs.StringVar(&pf.passwordFile, "password-file", "", "read password from a file (or '-' for stdin)")
-}
-
-func (pf *passwordFlags) validate(fs *flag.FlagSet) error {
-	if anyFlagSet(fs, "password") && anyFlagSet(fs, "password-file") {
-		return errors.New("pass only one of -password and -password-file")
-	}
-	return nil
-}
-
-func (a *app) explicitPassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, error) {
-	if anyFlagSet(fs, "password") {
-		return tib.StaticPassword(pf.password), nil
-	}
-	if anyFlagSet(fs, "password-file") {
-		var raw string
-		if pf.passwordFile == "-" {
-			br := bufio.NewReader(a.stdin)
-			line, err := br.ReadString('\n')
-			if err != nil && !errors.Is(err, io.EOF) {
-				return nil, err
-			}
-			raw = line
-		} else {
-			b, err := os.ReadFile(pf.passwordFile)
-			if err != nil {
-				return nil, err
-			}
-			raw = string(b)
-		}
-		pw := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-		return tib.StaticPassword(pw), nil
-	}
-	if env := a.getenv("UNTIB_PASSWORD"); env != "" {
-		return tib.StaticPassword(env), nil
-	}
-	return nil, nil
-}
-
-func (a *app) resolvePassword(fs *flag.FlagSet, pf *passwordFlags) (tib.PasswordFunc, error) {
-	pw, err := a.explicitPassword(fs, pf)
-	if err != nil || pw != nil {
-		return pw, err
-	}
-	if a.isTTY != nil && a.isTTY() {
-		return func(string) (string, error) { return a.readPass("Password: ") }, nil
-	}
-	return nil, nil
-}
-
 func anyFlagSet(fs *flag.FlagSet, names ...string) bool {
 	found := false
 	fs.Visit(func(f *flag.Flag) {
@@ -262,10 +205,11 @@ func anyFlagSet(fs *flag.FlagSet, names ...string) bool {
 
 type commandFlags struct {
 	*flag.FlagSet
-	app   *app
-	name  string
-	usage string
-	pf    passwordFlags
+	app          *app
+	name         string
+	usage        string
+	password     string
+	passwordFile string
 }
 
 func (a *app) newFlagSet(name, posUsage string) *commandFlags {
@@ -282,7 +226,8 @@ func (a *app) newFlagSet(name, posUsage string) *commandFlags {
 		name:    name,
 		usage:   usage,
 	}
-	cf.pf.register(fs)
+	fs.StringVar(&cf.password, "password", "", "password for an encrypted archive (or set UNTIB_PASSWORD)")
+	fs.StringVar(&cf.passwordFile, "password-file", "", "read password from a file (or '-' for stdin)")
 	return cf
 }
 
@@ -294,8 +239,8 @@ func (f *commandFlags) parse(args []string, wantPos int) ([]string, error) {
 	if len(pos) != wantPos {
 		return nil, fmt.Errorf("usage: %s", f.usage)
 	}
-	if err := f.pf.validate(f.FlagSet); err != nil {
-		return nil, err
+	if anyFlagSet(f.FlagSet, "password") && anyFlagSet(f.FlagSet, "password-file") {
+		return nil, errors.New("pass only one of -password and -password-file")
 	}
 	return pos, nil
 }
@@ -308,11 +253,43 @@ func (f *commandFlags) checkMin(name string, val, minVal int) error {
 }
 
 func (f *commandFlags) explicitPassword() (tib.PasswordFunc, error) {
-	return f.app.explicitPassword(f.FlagSet, &f.pf)
+	if anyFlagSet(f.FlagSet, "password") {
+		return tib.StaticPassword(f.password), nil
+	}
+	if anyFlagSet(f.FlagSet, "password-file") {
+		var raw string
+		if f.passwordFile == "-" {
+			br := bufio.NewReader(f.app.stdin)
+			line, err := br.ReadString('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			raw = line
+		} else {
+			b, err := os.ReadFile(f.passwordFile)
+			if err != nil {
+				return nil, err
+			}
+			raw = string(b)
+		}
+		pw := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+		return tib.StaticPassword(pw), nil
+	}
+	if env := f.app.getenv("UNTIB_PASSWORD"); env != "" {
+		return tib.StaticPassword(env), nil
+	}
+	return nil, nil
 }
 
 func (f *commandFlags) resolvePassword() (tib.PasswordFunc, error) {
-	return f.app.resolvePassword(f.FlagSet, &f.pf)
+	pw, err := f.explicitPassword()
+	if err != nil || pw != nil {
+		return pw, err
+	}
+	if f.app.isTTY != nil && f.app.isTTY() {
+		return func(string) (string, error) { return f.app.readPass("Password: ") }, nil
+	}
+	return nil, nil
 }
 
 func (f *commandFlags) openArchive(path string) (tib.Archive, error) {

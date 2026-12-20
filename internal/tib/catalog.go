@@ -324,10 +324,7 @@ func (b *catalogBuilder) resolveChildren(nodeID uint64) ([]uint64, error) {
 }
 
 func (b *catalogBuilder) applyChildDelta(nodeID uint64, base []uint64) ([]uint64, error) {
-	node, ok := b.nodes[nodeID]
-	if !ok {
-		return nil, nil
-	}
+	node := b.nodes[nodeID]
 	if len(node.childOrder) == 0 {
 		return base, nil
 	}

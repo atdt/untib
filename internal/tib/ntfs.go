@@ -46,26 +46,26 @@ func decodeWin32StreamHeader(b []byte) (win32StreamHeader, bool) {
 	}, true
 }
 
-func readWin32StreamHeader(c *cursor) (win32StreamHeader, error) {
+func readWin32StreamHeader(c *cursor) (win32StreamHeader, []byte, error) {
 	raw := c.take(win32StreamHeaderSize)
 	if c.err != nil {
-		return win32StreamHeader{}, io.ErrUnexpectedEOF
+		return win32StreamHeader{}, nil, io.ErrUnexpectedEOF
 	}
 	hdr, _ := decodeWin32StreamHeader(raw)
-	return hdr, nil
+	if uint64(hdr.nameSize) > uint64(c.remaining()) {
+		return win32StreamHeader{}, nil, io.ErrUnexpectedEOF
+	}
+	name := c.take(int(hdr.nameSize))
+	return hdr, name, c.err
 }
 
 func parseNTFSStreams(data []byte) (ntfsStreams, error) {
 	var out ntfsStreams
 	c := newCursor(data)
 	for c.remaining() > 0 {
-		hdr, err := readWin32StreamHeader(&c)
-		if err != nil || uint64(hdr.nameSize) > uint64(c.remaining()) {
-			return ntfsStreams{}, io.ErrUnexpectedEOF
-		}
-		name := c.take(int(hdr.nameSize))
-		if c.err != nil {
-			return ntfsStreams{}, c.err
+		hdr, name, err := readWin32StreamHeader(&c)
+		if err != nil {
+			return ntfsStreams{}, err
 		}
 		if (hdr.id == ntfsData || hdr.id == ntfsAlternateData) && (hdr.attrs&ntfsSparseFlag != 0) {
 			if len(name) > 0 {
@@ -78,11 +78,10 @@ func parseNTFSStreams(data []byte) (ntfsStreams, error) {
 				if p.u32() != ntfsSparseBlock || p.err != nil {
 					break
 				}
-				shdr, err := readWin32StreamHeader(&c)
-				if err != nil || uint64(shdr.nameSize) > uint64(c.remaining()) {
-					return ntfsStreams{}, io.ErrUnexpectedEOF
+				shdr, _, err := readWin32StreamHeader(&c)
+				if err != nil {
+					return ntfsStreams{}, err
 				}
-				c.skip(int(shdr.nameSize)) // stream name
 				if shdr.size > uint64(c.remaining()) {
 					return ntfsStreams{}, io.ErrUnexpectedEOF
 				}
