@@ -122,8 +122,8 @@ Run `untib <command> -h` for all command flags.
 
 ```sh
 go build ./cmd/untib
+go test ./...
 go test -race -short ./...
-go test ./...   # full suite including slow KDF tests
 ```
 
 [FORMAT.md](FORMAT.md) documents the on-disk `.tib` formats.
