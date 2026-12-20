@@ -41,7 +41,6 @@ type resolvedEntry struct {
 
 type containerSlice struct {
 	number      int
-	id          uint64
 	kind        string // "full" or "incremental"
 	uuid        []byte
 	timestamp   time.Time
@@ -398,7 +397,6 @@ func (b *catalogBuilder) applyChildDelta(nodeID uint64, base []uint64) ([]uint64
 func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSlice, error) {
 	sl := &containerSlice{
 		number:      number,
-		id:          sNode.item.id,
 		kind:        "full",
 		rootNode:    sNode.item,
 		hardSources: make(map[uint64]*itemNode),

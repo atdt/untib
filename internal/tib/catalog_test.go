@@ -713,7 +713,7 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildContainerCatalog: %v", err)
 	}
-	if len(cat.slices) != 1 || cat.slices[0].id != 20 {
+	if len(cat.slices) != 1 || cat.slices[0].rootNode.id != 20 {
 		t.Fatalf("slices = %+v, want single slice id 20", cat.slices)
 	}
 	if len(cat.slices[0].entries) != 1 || len(cat.slices[0].entries[0].node.nonresAttrs[0].parts) != 1 {

@@ -101,7 +101,7 @@ func FuzzParseContainerMetadata(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _ = decodeAllocNode(data)
 		if us, err := openUnitStream(bytes.NewReader(data)); err == nil && us.unlocked() {
-			_, _ = us.readUnitUncached(us.firstUnitOffset)
+			_, _ = us.readUnit(us.firstUnitOffset)
 			_, _ = us.scanMetadataStream()
 		}
 		_, _ = buildContainerCatalog(metadataScan{data: data})

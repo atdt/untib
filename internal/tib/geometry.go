@@ -81,7 +81,6 @@ type DiskDescriptor struct {
 	Label          string // volume label (tag 0xcb or tag 0x22)
 	Model          string // disk model or name (tag 0x58)
 	Device         string // device identifier (tag 0x81)
-	UUID           []byte
 }
 
 // DisplayLabel joins the non-empty volume label, disk model, and device name
@@ -308,10 +307,6 @@ func decodeDiskDescriptor(tags map[uint16][]byte) (DiskDescriptor, error) {
 	if err != nil {
 		return DiskDescriptor{}, err
 	}
-	var uuid []byte
-	if raw := tags[tagUUID]; len(raw) > 0 {
-		uuid = slices.Clone(raw)
-	}
 
 	return DiskDescriptor{
 		Kind:           kind,
@@ -330,7 +325,6 @@ func decodeDiskDescriptor(tags map[uint16][]byte) (DiskDescriptor, error) {
 		Label:          volumeLabel(tags, fsType),
 		Model:          decodeDiskModel(tags),
 		Device:         device,
-		UUID:           uuid,
 	}, nil
 }
 

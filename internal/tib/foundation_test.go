@@ -868,7 +868,6 @@ func TestForEachTaggedRecord(t *testing.T) {
 func TestParseDiskParameters(t *testing.T) {
 	// Odd-length UTF-16LE label "WIN" (final zero high byte omitted).
 	oddUTF16 := []byte{'W', 0, 'I', 0, 'N'}
-	partUUID := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 	// GUID 00112233-4455-6677-8899-aabbccddeeff in mixed-endian wire order.
 	sliceGUID := []byte{
 		0x33, 0x22, 0x11, 0x00,
@@ -923,14 +922,13 @@ func TestParseDiskParameters(t *testing.T) {
 	p2 = append(p2, encodeTag(tagDevice, []byte{1, 'C'})...)
 	raw = append(raw, buildSliceDirRecord(p2)...)
 
-	// Partition 3: non-Windows FS with UTF-8 label and per-record UUID.
+	// Partition 3: non-Windows FS with UTF-8 label.
 	var p3 []byte
 	p3 = append(p3, encodeUintTag(tagSectorSize, 512)...)
 	p3 = append(p3, encodeUintTag(tagFirstSector, 104136)...)
 	p3 = append(p3, encodeUintTag(tagSectors, 80000)...)
 	p3 = append(p3, encodeTag(tagLabel, []byte("Macintosh HD\x00"))...)
 	p3 = append(p3, encodeTag(tagDevice, []byte{7, 'd', 'i', 's', 'k', '4', 's', '2'})...)
-	p3 = append(p3, encodeTag(tagUUID, partUUID)...)
 	raw = append(raw, buildSliceDirRecord(p3)...)
 
 	// Trailing slice UUID record.
@@ -960,7 +958,7 @@ func TestParseDiskParameters(t *testing.T) {
 		t.Fatalf("partition 2 = %+v", e2)
 	}
 	e3 := got.Entries[3]
-	if e3.Kind != "partition" || e3.Partition != 3 || e3.FSType != "" || e3.Label != "Macintosh HD" || e3.Device != "disk4s2" || e3.DisplayLabel() != "Macintosh HD, disk4s2" || !bytes.Equal(e3.UUID, partUUID) {
+	if e3.Kind != "partition" || e3.Partition != 3 || e3.FSType != "" || e3.Label != "Macintosh HD" || e3.Device != "disk4s2" || e3.DisplayLabel() != "Macintosh HD, disk4s2" {
 		t.Fatalf("partition 3 = %+v", e3)
 	}
 

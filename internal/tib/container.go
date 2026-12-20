@@ -35,7 +35,6 @@ type containerVolume struct {
 }
 
 type containerRoot struct {
-	slot         int // 1 or 2
 	sequence     uint32
 	logicalSize  int64
 	tree0Level   uint8
@@ -254,7 +253,7 @@ func (c *container) selectRoot() (containerRoot, error) {
 			errs = append(errs, fmt.Errorf("root slot %d: %w", slot, err))
 			continue
 		}
-		r, err := parseContainerRoot(blk, slot)
+		r, err := parseContainerRoot(blk)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("root slot %d: %w", slot, err))
 			continue
@@ -273,7 +272,7 @@ func (c *container) selectRoot() (containerRoot, error) {
 	return best, nil
 }
 
-func parseContainerRoot(blk []byte, slot int) (containerRoot, error) {
+func parseContainerRoot(blk []byte) (containerRoot, error) {
 	B := uint32(len(blk))
 	if B < containerMinRootHeader {
 		return containerRoot{}, fmt.Errorf("block size %d too small for root", B)
@@ -311,7 +310,6 @@ func parseContainerRoot(blk []byte, slot int) (containerRoot, error) {
 	}
 
 	return containerRoot{
-		slot:         slot,
 		sequence:     seq,
 		logicalSize:  int64(rawLogicalSize),
 		tree0Level:   level,

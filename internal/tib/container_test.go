@@ -342,8 +342,8 @@ func TestContainerRootSelectionAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("higher seq: %v", err)
 	}
-	if c.root.slot != 2 || c.Size() != 200 {
-		t.Fatalf("got slot=%d size=%d, want slot=2 size=200", c.root.slot, c.Size())
+	if c.Size() != 200 {
+		t.Fatalf("got size=%d, want 200", c.Size())
 	}
 
 	// Tie prefers block 1.
@@ -351,8 +351,8 @@ func TestContainerRootSelectionAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tie: %v", err)
 	}
-	if c.root.slot != 1 || c.Size() != 100 {
-		t.Fatalf("tie got slot=%d size=%d, want slot=1 size=100", c.root.slot, c.Size())
+	if c.Size() != 100 {
+		t.Fatalf("tie got size=%d, want 100", c.Size())
 	}
 
 	// Corrupt slot 1 falls back to valid slot 2.
@@ -360,8 +360,8 @@ func TestContainerRootSelectionAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fallback to slot 2: %v", err)
 	}
-	if c.root.slot != 2 || c.Size() != 100 {
-		t.Fatalf("got slot=%d size=%d, want slot=2 size=100", c.root.slot, c.Size())
+	if c.Size() != 100 {
+		t.Fatalf("got size=%d, want 100", c.Size())
 	}
 
 	// Corrupt slot 2 falls back to valid slot 1.
@@ -369,8 +369,8 @@ func TestContainerRootSelectionAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fallback to slot 1: %v", err)
 	}
-	if c.root.slot != 1 || c.Size() != 100 {
-		t.Fatalf("got slot=%d size=%d, want slot=1 size=100", c.root.slot, c.Size())
+	if c.Size() != 100 {
+		t.Fatalf("got size=%d, want 100", c.Size())
 	}
 
 	// Invalid roots in both slots fail.
@@ -809,8 +809,7 @@ func TestMetadataScanRevertRecovery(t *testing.T) {
 	if len(scan.units) != 2 || string(scan.data) != "ONETHREE" {
 		t.Fatalf("got (%d, %q), want (2, %q)", len(scan.units), scan.data, "ONETHREE")
 	}
-	if scan.units[0].unitOffset != 0 || scan.units[0].dataStart != 0 || scan.units[0].dataEnd != 3 ||
-		scan.units[1].dataStart != 3 || scan.units[1].dataEnd != 8 {
+	if scan.units[0].unitOffset != 0 || scan.units[0].dataStart != 0 || scan.units[1].dataStart != 3 {
 		t.Fatalf("unexpected metadata unit spans: %+v", scan.units)
 	}
 
@@ -1028,7 +1027,7 @@ func TestRealMacFixturesContainerAndUnits(t *testing.T) {
 			pos := dataStream.firstUnitOffset
 			dataUnits := 0
 			for pos+4 <= c.Size() {
-				u, err := dataStream.readUnitUncached(pos)
+				u, err := dataStream.readUnit(pos)
 				if err != nil {
 					// Skip aligned zero padding (plaintext holes/gaps) or a 16-byte
 					// IV block written at the start of an appended encrypted slice.
@@ -1039,7 +1038,7 @@ func TestRealMacFixturesContainerAndUnits(t *testing.T) {
 					}
 					if dataStream.encrypted {
 						nextPos := nextAligned(pos, align)
-						if _, nextErr := dataStream.readUnitUncached(nextPos); nextErr == nil {
+						if _, nextErr := dataStream.readUnit(nextPos); nextErr == nil {
 							pos = nextPos
 							continue
 						}

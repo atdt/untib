@@ -133,11 +133,11 @@ func (a *app) run(ctx context.Context, args []string) int {
 		a.printUsage(a.stderr)
 		return 2
 	}
+	if args[0] == "help" && len(args) > 1 {
+		args = []string{args[1], "-h"}
+	}
 	switch args[0] {
 	case "-h", "-help", "--help", "help":
-		if len(args) > 1 {
-			return a.run(ctx, []string{args[1], "-h"})
-		}
 		a.printUsage(a.stdout)
 		return 0
 	case "-version", "--version", "version":

@@ -108,7 +108,6 @@ func (d *decodedUnit) substreams() ([]unitSubstream, error) {
 type metadataUnitSpan struct {
 	unitOffset int64
 	dataStart  int
-	dataEnd    int
 }
 
 type metadataScan struct {
@@ -375,14 +374,6 @@ func (u *unitStream) readUnitBody(hdr unitHeader) (*decodedUnit, error) {
 	}, nil
 }
 
-func (u *unitStream) readUnitUncached(off int64) (*decodedUnit, error) {
-	hdr, err := u.readUnitHeaderAt(off)
-	if err != nil {
-		return nil, err
-	}
-	return u.readUnitBody(hdr)
-}
-
 func unitCacheSize(unit *decodedUnit) int64 {
 	return int64(cap(unit.payload)) + unitCacheOverhead
 }
@@ -398,7 +389,11 @@ func (u *unitStream) readUnit(off int64) (*decodedUnit, error) {
 	}
 	u.cacheMu.Unlock()
 
-	unit, err := u.readUnitUncached(off)
+	hdr, err := u.readUnitHeaderAt(off)
+	if err != nil {
+		return nil, err
+	}
+	unit, err := u.readUnitBody(hdr)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +785,6 @@ func (u *unitStream) scanMetadataStream() (metadataScan, error) {
 		scan.units = append(scan.units, metadataUnitSpan{
 			unitOffset: hdr.offset,
 			dataStart:  startLen,
-			dataEnd:    len(scan.data),
 		})
 		pos = hdr.nextOff
 	}
