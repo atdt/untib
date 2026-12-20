@@ -18,7 +18,7 @@ func FuzzVolumeHeadersAndTrailers(f *testing.F) {
 		if h, err := readVolumeHeader(r); err == nil {
 			_, _ = readTrailer(r, int64(len(data)), h)
 		}
-		if _, seq, err := read4468Header(r); err == nil {
+		if _, _, seq, err := read4468Header(r); err == nil {
 			_, _ = read4468Trailer(r, int64(len(data)), seq)
 		}
 	})

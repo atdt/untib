@@ -125,13 +125,13 @@ func Open(path string) (Archive, error) {
 				return openTrailerArchive(groups, magicA2B9)
 			}
 			return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
-		case magic4468:
+		case magic4468, magic8F5C:
 			groups, found, err := discover4468(path, true)
 			if err != nil {
 				return nil, err
 			}
 			if groups != nil {
-				return openTrailerArchive(groups, magic4468)
+				return openTrailerArchive(groups, magic)
 			}
 			if !isSequentialStream(found) {
 				seqs := make([]uint32, len(found))

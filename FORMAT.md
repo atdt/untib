@@ -1,17 +1,17 @@
 # Acronis .tib formats
 
-Identify the layout from the volume header and, for `0x44686EB4`,
-the end of the last volume. All integers are little-endian.
+Identify the layout from the volume header and, for `0x44686EB4` and
+`0x8F5C36C6`, the end of the last volume. All integers are little-endian.
 
 | Layout | How to recognize it |
 |--------|---------------------|
-| [Trailer-based](#trailer-based-archives) | `ce 24 b9 a2` with variant 0, or `b4 6e 68 44` with a `b4 31 96 17` volume trailer |
+| [Trailer-based](#trailer-based-archives) | `ce 24 b9 a2` with variant 0, or `b4 6e 68 44` or `c6 36 5c 8f` with a `b4 31 96 17` volume trailer |
 | [Container](#container-archives) | `ce 24 b9 a2` with bit 0 of the variant set |
 | [Sequential file-level](#sequential-file-level) | `b4 6e 68 44` without a `b4 31 96 17` volume trailer |
 
-True Image for Windows and True Image for Mac both support
-container archives. The variant identifies the storage layout. It
-does not identify the operating system that produced the archive.
+Both Windows and Mac backups can be container archives. The variant
+identifies the storage layout. It does not identify the operating
+system that produced the archive.
 
 ## Shared structures
 
@@ -45,7 +45,8 @@ otherwise *V* is at least 3 (blocks 0–2 hold the header and roots).
 
 Volumes with magic `0x44686EB4` have a 12-byte header consisting of
 the magic, a u32 archive key common to all volumes and a u32 volume
-sequence number starting at 1.
+sequence number starting at 1. Volumes with magic `0x8F5C36C6` have the
+same header and are otherwise laid out as `0x44686EB4` volumes.
 
 ### Tagged fields
 
@@ -215,6 +216,11 @@ For `0xA2B924CE` archives, volumes are named
 *NAME*. Match volumes by all eight bytes of the archive identifier
 and order them by sequence number.
 
+For `0x8F5C36C6` archives split into *n* volumes, volumes 1 through
+*n* − 1 are named `NAME1.tib` through `NAME(n-1).tib` and volume *n* is
+`NAME.tib`. Match volumes of `0x44686EB4` and `0x8F5C36C6` archives by
+magic and archive key and order them by sequence number.
+
 The volume trailer of volume *n* lists the data lengths of volumes 1
 through *n* in sequence order. Padding can separate the data from the
 table.
@@ -222,14 +228,14 @@ table.
 | Volume magic | Table entry per volume | Bytes after the table |
 |--------------|------------------------|-----------------------|
 | 0xA2B924CE | u32 volume identifier, u64 data length | This volume's header in reverse byte order |
-| 0x44686EB4 | u64 data length | u32 magic 0x179631B4 (`b4 31 96 17`) |
+| 0x44686EB4, 0x8F5C36C6 | u64 data length | u32 magic 0x179631B4 (`b4 31 96 17`) |
 
 Use the volume trailer with the highest sequence number to concatenate
 the volumes' data. For each volume, take the listed number of bytes from
 its payload start (`0x1c` field for `0xA2B924CE`, byte 12 for
-`0x44686EB4`). Exclude padding and volume trailers. Stream offset 0 is
-the first payload byte of volume 1. Offsets in later slices still count
-from that byte.
+`0x44686EB4` and `0x8F5C36C6`). Exclude padding and volume trailers.
+Stream offset 0 is the first payload byte of volume 1. Offsets in later
+slices still count from that byte.
 
 The last four data bytes of each slice identify its contents.
 
@@ -322,13 +328,13 @@ block)` pairs, where each block's full index is
 as zeros. Images can omit redundant filesystem structures (such as the
 NTFS backup boot sector and secondary FAT copies), free blocks, and
 excluded files like `pagefile.sys`, so those regions read as zeros in
-rebuilt images.
+rebuilt images. Some archives also omit the NTFS `$LogFile` and the
+ext4 block and inode bitmaps.
 
 ### File-level backups
 
-Both `0xA2B924CE` and `0x44686EB4` volumes (including backups from True
-Image Workstation 9.1) use this record format. The version in config
-record 101 describes the file-level record format.
+Both `0xA2B924CE` and `0x44686EB4` volumes use this record format. The
+version in config record 101 describes the file-level record format.
 
 Record sequences begin at the start of the slice and at the metadata
 offset in its trailer. The first byte of each record gives its type.
@@ -427,7 +433,7 @@ at the listing offset is plaintext.
 A container archive stores a logical data stream in a block
 container (`NAME.tib`) and a separate metadata stream
 (`NAME.tib.metadata`) holding the item tree and the data unit index.
-Continuous (Nonstop) backups use numbered `.data` volume files
+Continuous backups use numbered `.data` volume files
 (`cdp1.data`, `cdp2.data`, ...) alongside a single unnumbered metadata
 sidecar (`cdp.metadata`).
 
@@ -730,7 +736,7 @@ until the requested byte count is read; do not bound reads by offset
 
 ### Continuous backup updates
 
-In a continuous (Nonstop) backup, two nonresident attributes together
+In a continuous backup, two nonresident attributes together
 hold the cumulative updates to a file or directory. Attribute `0x70`
 contains the payloads and attribute `0x71` indexes them. Payload offsets
 count from the start of the concatenated parts of `0x70`. Key points

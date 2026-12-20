@@ -233,6 +233,9 @@ func TestRealDiskImageFixtures(t *testing.T) {
 		{"ntfs-partition", "ntfs-partition.tib", "", 0, 0, 18432 * 512, false},
 		{"win-ntfs-partition-disk", "windows-ntfs-partition.tib", "", 0, 0, 16 << 20, false},
 		{"win-ntfs-partition-p1", "windows-ntfs-partition.tib", "", 0, 1, 18432 * 512, false},
+		{"8f5c-partition", "fat16-partition-se.tib", "", 0, 0, 10240 * 512, false},
+		{"8f5c-split-first", "disk-se-split-64kb1.tib", "", 0, 0, 4 << 20, false},
+		{"8f5c-split-last", "disk-se-split-64kb.tib", "", 0, 0, 4 << 20, false},
 	}
 
 	for _, tc := range cases {
@@ -376,6 +379,50 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "encrypted (aes256)") {
 		t.Fatalf("missing password err = %v", err)
+	}
+}
+
+// The 0x8F5C36C6 fixtures report their magic, and in the split archive the
+// unnumbered volume is the last one. TestRebuildMatchesSource checks their
+// contents.
+func Test8F5CFixtures(t *testing.T) {
+	t.Parallel()
+	fix := fixturesDir(t)
+	split := []string{"disk-se-split-64kb1.tib", "disk-se-split-64kb.tib"}
+	cases := []struct {
+		name, file string
+		volumes    []string
+	}{
+		{"partition", "fat16-partition-se.tib", []string{"fat16-partition-se.tib"}},
+		{"split-first", "disk-se-split-64kb1.tib", split},
+		{"split-last", "disk-se-split-64kb.tib", split},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			arch, err := Open(filepath.Join(fix, tc.file))
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer arch.Close()
+			info, err := arch.Info(InfoOptions{})
+			if err != nil {
+				t.Fatalf("Info: %v", err)
+			}
+			if info.Magic != magic8F5C {
+				t.Fatalf("magic = %#x, want %#x", info.Magic, magic8F5C)
+			}
+			if len(info.Slices) != 1 {
+				t.Fatalf("slices = %d, want 1", len(info.Slices))
+			}
+			var vols []string
+			for _, v := range info.Slices[0].Volumes {
+				vols = append(vols, filepath.Base(v))
+			}
+			if fmt.Sprint(vols) != fmt.Sprint(tc.volumes) {
+				t.Fatalf("volumes = %v, want %v", vols, tc.volumes)
+			}
+		})
 	}
 }
 

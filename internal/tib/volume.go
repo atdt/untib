@@ -22,9 +22,17 @@ const (
 	defaultHeaderSize int64  = 0x20
 
 	magic4468        uint32 = 0x44686EB4
+	magic8F5C        uint32 = 0x8F5C36C6
 	header4468Size   int64  = 0x0C
 	trailer4468Magic uint32 = 0x179631B4
 )
+
+// is4468Magic reports whether magic starts a volume with the 12-byte
+// header: 0x44686EB4, or 0x8F5C36C6 from older products, which is
+// otherwise laid out the same.
+func is4468Magic(magic uint32) bool {
+	return magic == magic4468 || magic == magic8F5C
+}
 
 func isContainerVariant(variant uint16) bool {
 	return variant&containerFlag != 0
@@ -191,14 +199,14 @@ func readTrailer(r io.ReaderAt, fileSize int64, h volumeHeader) ([]trailerEntry,
 	return table, nil
 }
 
-func read4468Header(r io.ReaderAt) (archiveKey, sequence uint32, err error) {
+func read4468Header(r io.ReaderAt) (magic, archiveKey, sequence uint32, err error) {
 	var data [header4468Size]byte
 	n, err := r.ReadAt(data[:], 0)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if int64(n) < header4468Size {
-		return 0, 0, errors.New("0x44686eb4 volume header is truncated")
+		return 0, 0, 0, errors.New("12-byte volume header is truncated")
 	}
 	var hdr struct {
 		Magic    uint32
@@ -206,10 +214,10 @@ func read4468Header(r io.ReaderAt) (archiveKey, sequence uint32, err error) {
 		Sequence uint32
 	}
 	_, _ = binary.Decode(data[:], binary.LittleEndian, &hdr)
-	if hdr.Magic != magic4468 {
-		return 0, 0, fmt.Errorf("not a 0x44686EB4 volume (magic 0x%08x)", hdr.Magic)
+	if !is4468Magic(hdr.Magic) {
+		return 0, 0, 0, fmt.Errorf("not a 0x44686EB4 or 0x8F5C36C6 volume (magic 0x%08x)", hdr.Magic)
 	}
-	return hdr.Key, hdr.Sequence, nil
+	return hdr.Magic, hdr.Key, hdr.Sequence, nil
 }
 
 func read4468Trailer(r io.ReaderAt, fileSize int64, seq uint32) ([]uint64, error) {
@@ -418,7 +426,7 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 	if err != nil {
 		return nil, nil, err
 	}
-	key, targetSeq, err := read4468Header(f)
+	magic, key, targetSeq, err := read4468Header(f)
 	f.Close()
 	if err != nil {
 		return nil, nil, err
@@ -439,8 +447,8 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 	var keyMismatch error
 
 	err = forEachSibling(path, func(full string, vf *os.File, fileSize int64) error {
-		vkey, vseq, err := read4468Header(vf)
-		if err != nil {
+		vmagic, vkey, vseq, err := read4468Header(vf)
+		if err != nil || vmagic != magic {
 			return nil
 		}
 		if vkey != key {
@@ -537,7 +545,7 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 func rawPayloadOffset(r io.ReaderAt) int64 {
 	var head [4]byte
 	if n, err := r.ReadAt(head[:], 0); (err == nil || errors.Is(err, io.EOF)) && n == 4 {
-		if binary.LittleEndian.Uint32(head[:]) == magic4468 {
+		if is4468Magic(binary.LittleEndian.Uint32(head[:])) {
 			return header4468Size
 		}
 	}
