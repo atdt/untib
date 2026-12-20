@@ -288,6 +288,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 	defer x.close()
 
 	cr := newContentReader(a.dataStream)
+	cr.ctx = ctx
 
 	type dirTime struct {
 		components []string
@@ -307,9 +308,15 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 
 		onNamed := func(name string) { x.skipNamedStream(e.path, name) }
 		if err := cr.extractFile(sl, e, af.file, onNamed); err != nil {
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return err
+			}
 			return fmt.Errorf("%s: %w", e.path, err)
 		}
 		reportSkippedXattrs(cr, x, e)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return x.commit(af, e.path, e.info.mtime)
 	}
 
@@ -364,6 +371,9 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry) {
 	names, err := cr.xattrNames(e.node)
 	if err != nil {
+		if cr.ctx.Err() != nil && errors.Is(err, cr.ctx.Err()) {
+			return
+		}
 		warnf(x.warn, "%s: cannot read extended attributes: %v", e.path, err)
 		return
 	}
@@ -398,6 +408,7 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 	}
 
 	cr := newContentVerifier(a.dataStream)
+	cr.ctx = ctx
 
 	for _, sl := range selected {
 		if err := ctx.Err(); err != nil {

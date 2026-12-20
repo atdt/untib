@@ -1019,3 +1019,184 @@ func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
 		t.Fatalf("rebuilt slice 1 block 0 mismatch (err=%v)", err)
 	}
 }
+
+func appendWin32Stream(dst []byte, id, attrs uint32, name []byte, payload []byte) []byte {
+	dst = binary.LittleEndian.AppendUint32(dst, id)
+	dst = binary.LittleEndian.AppendUint32(dst, attrs)
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(len(payload)))
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(len(name)))
+	dst = append(dst, name...)
+	return append(dst, payload...)
+}
+
+func TestNTFSStreamDecoderChunked(t *testing.T) {
+	// Security descriptor + sparse default stream with two runs and trailing
+	// EOF marker + named alternate data stream, fed 1 byte at a time.
+	var payload []byte
+	payload = appendWin32Stream(payload, 3, 0, nil, []byte("sec-desc"))
+	payload = appendWin32Stream(payload, ntfsData, ntfsSparseFlag, nil, nil)
+	var run1 []byte
+	run1 = binary.LittleEndian.AppendUint64(run1, 16)
+	run1 = append(run1, []byte("ABCD")...)
+	payload = appendWin32Stream(payload, ntfsSparseBlock, 0, nil, run1)
+	var run2 []byte
+	run2 = binary.LittleEndian.AppendUint64(run2, 64)
+	run2 = append(run2, []byte("EFGH")...)
+	payload = appendWin32Stream(payload, ntfsSparseBlock, 0, nil, run2)
+	var eofBlock []byte
+	eofBlock = binary.LittleEndian.AppendUint64(eofBlock, 128)
+	payload = appendWin32Stream(payload, ntfsSparseBlock, 0, nil, eofBlock)
+	adsName := encodeUTF16LEBytes(":secret:$DATA")
+	payload = appendWin32Stream(payload, ntfsAlternateData, 0, adsName, []byte("hidden"))
+
+	f, err := os.CreateTemp(t.TempDir(), "ntfs-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	dec := &ntfsStreamDecoder{dst: f, collectNamed: true}
+	for i := range payload {
+		if n, err := dec.Write(payload[i : i+1]); err != nil || n != 1 {
+			t.Fatalf("Write byte %d: n=%d err=%v", i, n, err)
+		}
+	}
+	if err := dec.finalize(); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	if !dec.hasDefault || dec.size != 128 || dec.writtenEnd != 68 {
+		t.Fatalf("summary: hasDefault=%v size=%d writtenEnd=%d", dec.hasDefault, dec.size, dec.writtenEnd)
+	}
+	if len(dec.named) != 1 || decodeUTF16LE(dec.named[0]) != ":secret:$DATA" {
+		t.Fatalf("named = %v, want [:secret:$DATA]", dec.named)
+	}
+	if err := f.Truncate(dec.size); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]byte, 128)
+	copy(want[16:], "ABCD")
+	copy(want[64:], "EFGH")
+	if !bytes.Equal(got, want) {
+		t.Fatalf("decoded sparse file mismatch")
+	}
+
+	// Truncated payloads fail at finalize.
+	for _, cut := range []int{1, 19, 25, len(payload) - 1} {
+		var d ntfsStreamDecoder
+		_, werr := d.Write(payload[:cut])
+		ferr := d.finalize()
+		if werr == nil && ferr == nil {
+			t.Fatalf("cut=%d: expected error, got nil", cut)
+		}
+	}
+
+	// Aggregate alternate stream name limit: skipped when collectNamed is false
+	// (verification), enforced when collectNamed is true (extraction).
+	bigName := encodeUTF16LEBytes(strings.Repeat("a", 2048)) // 4 KiB UTF-16LE
+	oneNamed := appendWin32Stream(nil, ntfsAlternateData, 0, bigName, nil)
+	repeats := maxNTFSNamedBytes/len(bigName) + 2
+
+	var verifyDec ntfsStreamDecoder
+	for range repeats {
+		if _, err := verifyDec.Write(oneNamed); err != nil {
+			t.Fatalf("verifyDec.Write: %v", err)
+		}
+	}
+	if err := verifyDec.finalize(); err != nil {
+		t.Fatalf("verifyDec.finalize: %v", err)
+	}
+	if len(verifyDec.named) != 0 {
+		t.Fatalf("verifyDec retained %d names, want 0", len(verifyDec.named))
+	}
+
+	extractDec := &ntfsStreamDecoder{collectNamed: true}
+	var limitErr error
+	for range repeats {
+		if _, err := extractDec.Write(oneNamed); err != nil {
+			limitErr = err
+			break
+		}
+	}
+	if limitErr == nil || !strings.Contains(limitErr.Error(), "exceed") {
+		t.Fatalf("extractDec aggregate name limit err = %v, want limit error", limitErr)
+	}
+}
+
+func TestWinInlineSizeMismatchRejected(t *testing.T) {
+	t.Parallel()
+	attr1File := make([]byte, 4)
+	binary.LittleEndian.PutUint32(attr1File, 0x20)
+
+	cases := []struct {
+		name       string
+		attrType   byte
+		listedSize int64
+		actualSize int
+	}{
+		{"raw-oversize", attrFileDataRaw, 1, 1 << 20},
+		{"raw-undersize", attrFileDataRaw, 100, 10},
+		{"ntfs-oversize", attrFileDataNTFS, 1, 1 << 20},
+		{"ntfs-undersize", attrFileDataNTFS, 100, 10},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stream []byte
+			metaOff := int64(len(stream))
+			stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+			stream = append(stream, packWinRecord(t, attrFileAttributes, attr1File)...)
+			body := bytes.Repeat([]byte("A"), tc.actualSize)
+			if tc.attrType == attrFileDataNTFS {
+				body = appendWin32Stream(nil, ntfsData, 0, nil, body)
+			}
+			stream = append(stream, packWinRecord(t, tc.attrType, body)...)
+			stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+
+			entries := []winEntry{{
+				path:       "C:/BAD.BIN",
+				name:       "BAD.BIN",
+				timeMs:     1700000000000,
+				size:       tc.listedSize,
+				metaOffset: metaOff,
+				state:      1,
+			}}
+			metaStart := uint64(len(stream))
+			stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52(nil))...)
+			stream = append(stream, packWinRecord(t, recListing, buildWinListingV4(entries))...)
+			stream = append(stream, packWinRecord(t, recEnd, nil)...)
+			stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+			stream = append(stream, trailerFile[:]...)
+
+			volPath := filepath.Join(t.TempDir(), tc.name+".tib")
+			if err := os.WriteFile(volPath, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			arch, err := Open(volPath)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer arch.Close()
+
+			if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
+				t.Fatal("Verify succeeded on inline size mismatch, want error")
+			}
+
+			dest := t.TempDir()
+			if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
+				t.Fatal("Extract succeeded on inline size mismatch, want error")
+			}
+			if _, err := os.Stat(filepath.Join(dest, "C", "BAD.BIN")); !os.IsNotExist(err) {
+				t.Fatalf("Extract published BAD.BIN despite size mismatch")
+			}
+			if ents, err := os.ReadDir(filepath.Join(dest, "C")); err == nil && len(ents) > 0 {
+				t.Fatalf("Extract left files in C/: %v", ents)
+			}
+		})
+	}
+}

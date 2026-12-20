@@ -146,6 +146,45 @@ func TestRealFileLevelFixtures(t *testing.T) {
 	}
 }
 
+func TestLargeInlineFixture(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping >256 MiB fixture in -short mode")
+	}
+	t.Parallel()
+
+	arch, err := Open(filepath.Join(fixturesDir(t), "files-large-inline.tib"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+
+	rep, err := arch.Verify(t.Context(), VerifyOptions{})
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if rep.Files != 4 {
+		t.Fatalf("Verify files = %d, want 4", rep.Files)
+	}
+
+	dest := t.TempDir()
+	sum, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{Dest: dest})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if sum.Extracted != 4 || sum.SkippedNamedStreams != 1 {
+		t.Fatalf("Extract summary = %+v, want 4 files and 1 skipped ADS", sum)
+	}
+	want := map[string]string{
+		"C/BIG-NTFS.BIN": "fc53c42d30c1a6e76df139fbda8346c075ead923d910d1d226ebc4dca7257520",
+		"C/Z-AFTER.TXT":  "2d3f260a05db5f12190cdfcbbe0b1734bf5f5eb02837688cf591cd7f446a510c",
+		"D/BIG-FAT.BIN":  "ee65f4031689c0e99219c2cf36e33ee7cebeb7f6f2fa287da8d8d3f3595be2e6",
+		"D/Z-AFTER.TXT":  "c8ae5daddfbe8bbd2dbabee60b8d82941d73287d49c0694ec43a1f90db3b9a26",
+	}
+	if got := hashTree(t, dest); !maps.Equal(got, want) {
+		t.Fatalf("extracted hashes mismatch:\ngot  %v\nwant %v", got, want)
+	}
+}
+
 // Exercise each expensive KDF once. Other fixtures cover List and Verify.
 func TestFileKDFs(t *testing.T) {
 	t.Parallel()

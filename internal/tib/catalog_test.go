@@ -887,7 +887,7 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadBoundHashes: %v", err)
 			}
-			if _, err := streamAndVerifyAttr(us, node.id, &node.nonresAttrs[0], bound[nonresAttrFileData], nil, nil); err != nil {
+			if _, err := streamAndVerifyAttr(context.Background(), us, node.id, &node.nonresAttrs[0], bound[nonresAttrFileData], nil, nil); err != nil {
 				t.Fatalf("streamAndVerifyAttr: %v", err)
 			}
 
@@ -904,7 +904,7 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadBoundHashes(bad): %v", err)
 			}
-			if _, err := streamAndVerifyAttr(usBad, nodeBad.id, &nodeBad.nonresAttrs[0], boundBad[nonresAttrFileData], nil, nil); err == nil {
+			if _, err := streamAndVerifyAttr(context.Background(), usBad, nodeBad.id, &nodeBad.nonresAttrs[0], boundBad[nonresAttrFileData], nil, nil); err == nil {
 				t.Fatal("expected MD5 mismatch error")
 			}
 		})

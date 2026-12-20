@@ -2,9 +2,11 @@ package tib
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"compress/flate"
 	"compress/zlib"
+	"context"
 	"crypto/md5"
 	"encoding/binary"
 	"errors"
@@ -13,6 +15,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,9 +95,28 @@ var winBufReaderPool = sync.Pool{
 	New: func() any { return bufio.NewReaderSize(nil, 64<<10) },
 }
 
-func inflateWinStream(r sizedReaderAt, offset int64, wrapped bool, maxBytes int64) ([]byte, int64, error) {
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+// inflateWinStreamTo inflates the raw DEFLATE or zlib stream starting at offset
+// into dst. When maxBytes >= 0, decompressed output exceeding maxBytes fails
+// with errDecompressedLimit. When maxBytes < 0, decompressed output is
+// unbounded. Returns the decompressed byte count and the end stream offset.
+func inflateWinStreamTo(ctx context.Context, r sizedReaderAt, offset int64, wrapped bool, maxBytes int64, dst io.Writer) (int64, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	if offset >= r.Size() {
-		return nil, 0, fmt.Errorf("archive ends inside the stream at 0x%x: %w", offset, io.ErrUnexpectedEOF)
+		return 0, 0, fmt.Errorf("archive ends inside the stream at 0x%x: %w", offset, io.ErrUnexpectedEOF)
 	}
 	sr := io.NewSectionReader(r, offset, r.Size()-offset)
 	br := winBufReaderPool.Get().(*bufio.Reader)
@@ -109,59 +131,113 @@ func inflateWinStream(r sizedReaderAt, offset int64, wrapped bool, maxBytes int6
 		var err error
 		rc, err = zlib.NewReader(br)
 		if err != nil {
-			return nil, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, err)
+			return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, err)
 		}
 	} else {
 		rc = flate.NewReader(br)
 	}
-	data, readErr := readAllLimited(rc, maxBytes)
+
+	capture := &errCaptureReader{r: rc}
+	csrc := ctxReader{ctx: ctx, r: capture}
+	var src io.Reader = csrc
+	if maxBytes >= 0 {
+		src = io.LimitReader(csrc, maxBytes)
+	}
+	n, copyErr := io.Copy(dst, src)
+	var limitErr error
+	if copyErr == nil && maxBytes >= 0 && n == maxBytes {
+		var extra [1]byte
+		for {
+			m, extraErr := csrc.Read(extra[:])
+			if m > 0 {
+				limitErr = fmt.Errorf("%w (%d bytes)", errDecompressedLimit, maxBytes)
+				break
+			}
+			if extraErr != nil {
+				if !errors.Is(extraErr, io.EOF) && capture.err == nil {
+					copyErr = extraErr
+				}
+				break
+			}
+		}
+	}
 	closeErr := rc.Close()
-	if readErr != nil {
-		return nil, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, readErr)
+
+	if capture.err != nil {
+		return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, capture.err)
+	}
+	if limitErr != nil {
+		return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, limitErr)
+	}
+	if copyErr != nil {
+		return 0, 0, copyErr
 	}
 	if closeErr != nil {
-		return nil, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, closeErr)
+		return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, closeErr)
 	}
 	pos, err := sr.Seek(0, io.SeekCurrent)
 	if err != nil {
-		return nil, 0, err
+		return 0, 0, err
 	}
 	consumed := pos - int64(br.Buffered())
-	return data, offset + consumed, nil
+	return n, offset + consumed, nil
 }
 
-func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
+// streamWinRecord inflates the record at offset into dst (discarding output
+// when dst is nil) and verifies the trailing CRC-32 for raw DEFLATE records.
+// When maxBytes < 0, decompressed length is unbounded.
+func streamWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int64, dst io.Writer) (typ byte, n int64, end int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, 0, err
+	}
 	var head [1]byte
 	if err := readFullAt(r, head[:], offset); err != nil {
-		return winRecord{}, fmt.Errorf("record at 0x%x: %w", offset, err)
+		return 0, 0, 0, fmt.Errorf("record at 0x%x: %w", offset, err)
 	}
-	typ := head[0]
+	typ = head[0]
+	if dst == nil {
+		dst = io.Discard
+	}
 	if isZlibType(typ) {
-		data, end, err := inflateWinStream(r, offset+1, true, maxBytes)
+		n, end, err = inflateWinStreamTo(ctx, r, offset+1, true, maxBytes, dst)
 		if err != nil {
-			return winRecord{}, err
+			return 0, 0, 0, err
 		}
-		return winRecord{typ: typ, start: offset, end: end, data: data}, nil
+		return typ, n, end, nil
 	}
 	if isRawDeflateType(typ) {
 		limit := maxBytes
 		if typ == recEnd {
 			limit = 0
 		}
-		data, end, err := inflateWinStream(r, offset+1, false, limit)
+		crc := crc32.NewIEEE()
+		var w io.Writer = crc
+		if dst != io.Discard {
+			w = io.MultiWriter(crc, dst)
+		}
+		n, end, err = inflateWinStreamTo(ctx, r, offset+1, false, limit, w)
 		if err != nil {
-			return winRecord{}, err
+			return 0, 0, 0, err
 		}
 		var stored [4]byte
 		if err := readFullAt(r, stored[:], end); err != nil {
-			return winRecord{}, fmt.Errorf("record CRC-32 at 0x%x: %w", offset, err)
+			return 0, 0, 0, fmt.Errorf("record CRC-32 at 0x%x: %w", offset, err)
 		}
-		if binary.LittleEndian.Uint32(stored[:]) != crc32.ChecksumIEEE(data) {
-			return winRecord{}, fmt.Errorf("CRC-32 mismatch in the record at 0x%x", offset)
+		if binary.LittleEndian.Uint32(stored[:]) != crc.Sum32() {
+			return 0, 0, 0, fmt.Errorf("CRC-32 mismatch in the record at 0x%x", offset)
 		}
-		return winRecord{typ: typ, start: offset, end: end + 4, data: data}, nil
+		return typ, n, end + 4, nil
 	}
-	return winRecord{}, fmt.Errorf("unknown record type %d at 0x%x", typ, offset)
+	return 0, 0, 0, fmt.Errorf("unknown record type %d at 0x%x", typ, offset)
+}
+
+func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
+	var buf bytes.Buffer
+	typ, _, end, err := streamWinRecord(context.Background(), r, offset, maxBytes, &buf)
+	if err != nil {
+		return winRecord{}, err
+	}
+	return winRecord{typ: typ, start: offset, end: end, data: buf.Bytes()}, nil
 }
 
 func readWinMetadata(r sizedReaderAt, s trailerSlice) ([]winRecord, error) {
@@ -586,49 +662,169 @@ func mergeWinStreams(dst, incoming map[string]winStream) {
 }
 
 type winItem struct {
-	attrs   map[byte][]byte
-	streams map[string]winStream
+	fileAttrs      []byte
+	streams        map[string]winStream
+	hasRaw         bool
+	rawSize        int64
+	hasNTFS        bool
+	ntfsHasDefault bool
+	ntfsSize       int64
+	ntfsNamed      [][]byte
+	wroteInline    bool
 }
 
 func readWinItem(r sizedReaderAt, e winEntry) (winItem, error) {
+	return scanWinItem(context.Background(), r, e, false, nil)
+}
+
+func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed bool, openDst func() (*os.File, error)) (winItem, error) {
+	if err := ctx.Err(); err != nil {
+		return winItem{}, err
+	}
+	wrapItemErr := func(err error) error {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return err
+		}
+		return fmt.Errorf("%s: %w", e.displayPath(), err)
+	}
+
 	first, err := readWinRecord(r, e.metaOffset, defaultMaxRecordSize)
 	if err != nil {
-		return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
+		return winItem{}, wrapItemErr(err)
 	}
 	if first.typ != recFirstMeta {
 		return winItem{}, fmt.Errorf("%s: meta offset 0x%x holds a %s record", e.displayPath(), e.metaOffset, winRecordTypeName(first.typ))
 	}
-	attrs := make(map[byte][]byte)
-	streams := make(map[string]winStream)
+	item := winItem{
+		streams: make(map[string]winStream),
+	}
+	listingDir := e.flags&listingDirectoryFlag != 0
+
+	inlineDst := func(allow bool) (*os.File, error) {
+		if !allow || openDst == nil {
+			return nil, nil
+		}
+		if _, hasBM := item.streams[""]; hasBM {
+			return nil, nil
+		}
+		f, err := openDst()
+		if err != nil {
+			return nil, err
+		}
+		if item.wroteInline {
+			if err := f.Truncate(0); err != nil {
+				return nil, err
+			}
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return nil, err
+			}
+		}
+		item.wroteInline = true
+		return f, nil
+	}
+
 	for p := first.end; p < r.Size(); {
+		if err := ctx.Err(); err != nil {
+			return winItem{}, err
+		}
 		var head [1]byte
 		n, err := r.ReadAt(head[:], p)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
+			return winItem{}, wrapItemErr(err)
 		}
 		if n == 0 || (head[0] != recBlockMap && !isAttrType(head[0])) {
-			return winItem{attrs: attrs, streams: streams}, nil
+			return item, nil
 		}
-		rec, err := readWinRecord(r, p, defaultMaxRecordSize)
-		if err != nil {
-			return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
-		}
-		if rec.typ == recBlockMap {
+
+		switch head[0] {
+		case recBlockMap:
+			rec, err := readWinRecord(r, p, defaultMaxRecordSize)
+			if err != nil {
+				return winItem{}, wrapItemErr(err)
+			}
 			bm, err := parseBlockMap(rec.data)
 			if err != nil {
-				return winItem{}, fmt.Errorf("%s: %w", e.displayPath(), err)
+				return winItem{}, wrapItemErr(err)
 			}
-			mergeWinStreams(streams, bm)
-		} else {
-			attrs[rec.typ] = rec.data
+			mergeWinStreams(item.streams, bm)
+			p = rec.end
+
+		case attrFileAttributes:
+			rec, err := readWinRecord(r, p, defaultMaxRecordSize)
+			if err != nil {
+				return winItem{}, wrapItemErr(err)
+			}
+			item.fileAttrs = rec.data
+			p = rec.end
+
+		case attrFileDataRaw:
+			limit := int64(-1)
+			if !listingDir && e.size >= 0 {
+				limit = e.size
+			}
+			f, err := inlineDst(!listingDir)
+			if err != nil {
+				return winItem{}, err
+			}
+			var dst io.Writer
+			if f != nil {
+				dst = f
+			}
+			_, size, end, err := streamWinRecord(ctx, r, p, limit, dst)
+			if err != nil {
+				if limit >= 0 && errors.Is(err, errDecompressedLimit) {
+					return winItem{}, fmt.Errorf("%s: inline file data exceeds listed size (%d bytes)", e.displayPath(), e.size)
+				}
+				return winItem{}, wrapItemErr(err)
+			}
+			item.hasRaw = true
+			item.rawSize = size
+			p = end
+
+		case attrFileDataNTFS:
+			if listingDir {
+				_, _, end, err := streamWinRecord(ctx, r, p, -1, nil)
+				if err != nil {
+					return winItem{}, wrapItemErr(err)
+				}
+				p = end
+				continue
+			}
+			f, err := inlineDst(!item.hasRaw)
+			if err != nil {
+				return winItem{}, err
+			}
+			dec := &ntfsStreamDecoder{
+				dst:          f,
+				collectNamed: collectNamed,
+				limitDefault: e.size >= 0,
+				maxDefault:   e.size,
+			}
+			_, _, end, err := streamWinRecord(ctx, r, p, -1, dec)
+			if err != nil {
+				return winItem{}, wrapItemErr(err)
+			}
+			if err := dec.finalize(); err != nil {
+				return winItem{}, wrapItemErr(err)
+			}
+			item.hasNTFS = true
+			item.ntfsHasDefault = dec.hasDefault
+			item.ntfsSize = dec.size
+			item.ntfsNamed = dec.named
+			p = end
+
+		default:
+			_, _, end, err := streamWinRecord(ctx, r, p, -1, nil)
+			if err != nil {
+				return winItem{}, wrapItemErr(err)
+			}
+			p = end
 		}
-		p = rec.end
 	}
-	return winItem{attrs: attrs, streams: streams}, nil
+	return item, nil
 }
 
-func isWinDirectory(attrs map[byte][]byte) (bool, error) {
-	data := attrs[attrFileAttributes]
+func isWinDirectory(data []byte) (bool, error) {
 	if len(data) != 4 {
 		return false, errors.New("no file attributes record")
 	}

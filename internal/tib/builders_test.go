@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"hash/adler32"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -52,12 +53,20 @@ func collectExtractedHashes(t *testing.T, dest, stripPrefix string) map[string]s
 			}
 			rel = strings.TrimPrefix(rel, stripPrefix)
 		}
-		data, err := os.ReadFile(p)
+		f, err := os.Open(p)
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(data)
-		got[rel] = hex.EncodeToString(sum[:])
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		got[rel] = hex.EncodeToString(h.Sum(nil))
 		return nil
 	})
 	if err != nil {
