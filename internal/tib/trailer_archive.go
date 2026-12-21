@@ -140,84 +140,94 @@ func (a *trailerArchive) sliceBounds() []sliceBounds {
 	return bounds
 }
 
-func (a *trailerArchive) openFileSlice(s trailerSlice, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
-	records, err := readWinMetadata(a.segs, s)
+var errStopListing = errors.New("stop listing")
+
+type winFileSlice struct {
+	reader           sizedReaderAt
+	listingOffset    int64
+	listingValidated bool
+	cfg              *winConfig
+}
+
+func (fs winFileSlice) validateListing(ctx context.Context) error {
+	if fs.listingValidated {
+		return nil
+	}
+	return streamWinListing(ctx, fs.reader, fs.listingOffset, fs.cfg, nil)
+}
+
+func (fs winFileSlice) forEachEntry(ctx context.Context, fn func(winEntry) error) error {
+	err := streamWinListing(ctx, fs.reader, fs.listingOffset, fs.cfg, func(e winEntry) error {
+		if e.state == winStateDeleted || e.state == winStateDeletedPrior {
+			return nil
+		}
+		return fn(e)
+	})
+	if errors.Is(err, errStopListing) {
+		return nil
+	}
+	return err
+}
+
+func (a *trailerArchive) openFileSlice(ctx context.Context, s trailerSlice, pwFunc PasswordFunc) (winFileSlice, error) {
+	records, err := readWinMetadata(ctx, a.segs, s)
 	if err != nil {
-		return nil, nil, err
+		return winFileSlice{}, err
 	}
 	configs, err := sliceConfigs(records)
 	if err != nil {
-		return nil, nil, err
+		return winFileSlice{}, err
 	}
 	method, cfg := sliceEncryption(records, configs)
-	return a.loadFileEntries(records, method, cfg, pwFunc)
+	return a.resolveFileSlice(records, method, cfg, pwFunc)
 }
 
-func (a *trailerArchive) loadFileEntries(records []winRecord, method string, cfg *winConfig, pwFunc PasswordFunc) (sizedReaderAt, []winEntry, error) {
-	var reader sizedReaderAt = a.segs
-	var listingData []byte
-	var err error
+func (a *trailerArchive) resolveFileSlice(records []winRecord, method string, cfg *winConfig, pwFunc PasswordFunc) (winFileSlice, error) {
 	if method != "" {
 		if cfg == nil || len(cfg.keyBlob) == 0 {
-			return nil, nil, fmt.Errorf("the archive is encrypted (%s), but has no encryption key header", method)
+			return winFileSlice{}, fmt.Errorf("the archive is encrypted (%s), but has no encryption key header", method)
 		}
 		if cfg.listingOffset == 0 {
-			return nil, nil, fmt.Errorf("the archive is encrypted (%s), but has no encrypted listing offset", method)
+			return winFileSlice{}, fmt.Errorf("the archive is encrypted (%s), but has no encrypted listing offset", method)
 		}
 		pw, err := requirePassword(pwFunc, method)
 		if err != nil {
-			return nil, nil, err
+			return winFileSlice{}, err
 		}
 		dk, err := unwrapKey(cfg.keyBlob, pw)
 		if err != nil {
-			return nil, nil, err
+			return winFileSlice{}, err
 		}
 		dr, err := newDecryptReader(a.segs, dk)
 		if err != nil {
-			return nil, nil, err
+			return winFileSlice{}, err
 		}
-		listingData, err = readWinListingData(dr, cfg.listingOffset)
-		if err != nil {
-			return nil, nil, err
-		}
-		reader = dr
-	} else {
-		var listings [][]byte
-		for _, rec := range records {
-			if rec.typ == recListing {
-				listings = append(listings, rec.data)
-			}
-		}
-		if len(listings) == 0 && cfg != nil && cfg.listingOffset != 0 {
-			data, err := readWinListingData(a.segs, cfg.listingOffset)
-			if err != nil {
-				return nil, nil, err
-			}
-			listings = append(listings, data)
-		}
-		if len(listings) != 1 {
-			return nil, nil, fmt.Errorf("slice has %d listing records", len(listings))
-		}
-		listingData = listings[0]
+		return winFileSlice{
+			reader:        dr,
+			listingOffset: cfg.listingOffset,
+			cfg:           cfg,
+		}, nil
 	}
 
-	var rawEntries []winEntry
-	if cfg != nil && cfg.version.cmp(4, 0) < 0 {
-		rawEntries, err = parseWinTreeListing(listingData, cfg.version)
-	} else {
-		rawEntries, err = parseWinListing(listingData)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-
-	active := make([]winEntry, 0, len(rawEntries))
-	for _, e := range rawEntries {
-		if e.state != winStateDeleted && e.state != winStateDeletedPrior {
-			active = append(active, e)
+	var listingOffsets []int64
+	for _, rec := range records {
+		if rec.typ == recListing {
+			listingOffsets = append(listingOffsets, rec.start)
 		}
 	}
-	return reader, active, nil
+	validated := len(listingOffsets) > 0
+	if len(listingOffsets) == 0 && cfg != nil && cfg.listingOffset != 0 {
+		listingOffsets = append(listingOffsets, cfg.listingOffset)
+	}
+	if len(listingOffsets) != 1 {
+		return winFileSlice{}, fmt.Errorf("slice has %d listing records", len(listingOffsets))
+	}
+	return winFileSlice{
+		reader:           a.segs,
+		listingOffset:    listingOffsets[0],
+		listingValidated: validated,
+		cfg:              cfg,
+	}, nil
 }
 
 func buildMapInfos(r io.ReaderAt, sliceMaps []SliceMap, verbose bool) ([]MapInfo, error) {
@@ -286,7 +296,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if hasSector {
 			si.Kind = "file-level"
 		}
-		records, err := readWinMetadata(a.segs, s)
+		records, err := readWinMetadata(context.Background(), a.segs, s)
 		if err != nil {
 			return nil, err
 		}
@@ -319,15 +329,15 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			if pwForSlice != "" {
 				slicePw = StaticPassword(pwForSlice)
 			}
-			_, entries, err := a.loadFileEntries(records, method, cfg, slicePw)
+			fs, err := a.resolveFileSlice(records, method, cfg, slicePw)
 			if err != nil {
 				return nil, err
 			}
 			si.HasEntries = true
-			si.EntryCount = len(entries)
 			var total int64
 			allSized := true
-			for _, e := range entries {
+			err = fs.forEachEntry(context.Background(), func(e winEntry) error {
+				si.EntryCount++
 				if e.flags&listingDirectoryFlag != 0 {
 					si.DirCount++
 				} else {
@@ -338,6 +348,10 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 						total += e.size
 					}
 				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			if si.FileCount > 0 && allSized {
 				si.TotalFileSize = total
@@ -480,47 +494,51 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		}
 
 		rep.HasFiles = true
-		dr, entries, err := a.openFileSlice(s, pwFunc)
+		fs, err := a.openFileSlice(ctx, s, pwFunc)
 		if err != nil {
 			return VerifyReport{}, err
 		}
-		for _, e := range entries {
+		err = fs.forEachEntry(ctx, func(e winEntry) error {
 			if err := ctx.Err(); err != nil {
-				return VerifyReport{}, err
+				return err
 			}
 			path := e.displayPath()
-			item, err := scanWinItem(ctx, dr, e, false, nil)
+			item, err := scanWinItem(ctx, fs.reader, e, false, nil)
 			if err != nil {
-				return VerifyReport{}, err
+				return err
 			}
 			resolved, err := resolveWinItem(e, path, item)
 			if err != nil {
-				return VerifyReport{}, err
+				return err
 			}
 			if resolved.isDir {
 				rep.Dirs++
-				continue
+				return nil
 			}
 			rep.Files++
 			for _, name := range slices.Sorted(maps.Keys(item.streams)) {
 				st := item.streams[name]
 				for _, ob := range orderedWinBlobs(st.blobs) {
 					if err := ctx.Err(); err != nil {
-						return VerifyReport{}, err
+						return err
 					}
 					if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
 						if err := checkWinBlob(path, ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
-							return VerifyReport{}, err
+							return err
 						}
 						continue
 					}
-					data, sum, err := readWinBlob(dr, path, ob.off, ob.blob, st.size)
+					data, sum, err := readWinBlob(fs.reader, path, ob.off, ob.blob, st.size)
 					if err != nil {
-						return VerifyReport{}, err
+						return err
 					}
 					verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
 				}
 			}
+			return nil
+		})
+		if err != nil {
+			return VerifyReport{}, err
 		}
 	}
 	rep.Blobs = len(verifiedBlobs)
@@ -534,12 +552,13 @@ func (a *trailerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 			yield(ListItem{}, err)
 			return
 		}
-		_, entries, err := a.openFileSlice(s, opts.Password)
+		fs, err := a.openFileSlice(context.Background(), s, opts.Password)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		for _, e := range entries {
+		stopped := false
+		err = fs.forEachEntry(context.Background(), func(e winEntry) error {
 			isDir := e.flags&listingDirectoryFlag != 0
 			item := ListItem{
 				Kind: "file",
@@ -552,8 +571,13 @@ func (a *trailerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 				item.Size = -1
 			}
 			if !yield(item, nil) {
-				return
+				stopped = true
+				return errStopListing
 			}
+			return nil
+		})
+		if err != nil && !stopped {
+			yield(ListItem{}, err)
 		}
 	}
 }
@@ -563,8 +587,11 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	dr, entries, err := a.openFileSlice(s, opts.Password)
+	fs, err := a.openFileSlice(ctx, s, opts.Password)
 	if err != nil {
+		return ExtractSummary{}, err
+	}
+	if err := fs.validateListing(ctx); err != nil {
 		return ExtractSummary{}, err
 	}
 	x, err := newExtractor(opts, true)
@@ -573,23 +600,21 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 	}
 	defer x.close()
 
-	for _, e := range entries {
+	err = fs.forEachEntry(ctx, func(e winEntry) error {
 		if err := ctx.Err(); err != nil {
-			return x.summary(), err
+			return err
 		}
 		if x.full() {
-			break
+			return errStopListing
 		}
 		comps := e.components()
 		path := displayPath(comps)
 		if !x.wants(path) {
-			continue
+			return nil
 		}
-		if err := extractWinEntry(ctx, dr, e, comps, path, x); err != nil {
-			return x.summary(), err
-		}
-	}
-	return x.summary(), nil
+		return extractWinEntry(ctx, fs.reader, e, comps, path, x)
+	})
+	return x.summary(), err
 }
 
 type resolvedWinItem struct {
@@ -625,14 +650,11 @@ func resolveWinItem(e winEntry, path string, item winItem) (resolvedWinItem, err
 	if st, ok := item.streams[""]; ok {
 		return resolvedWinItem{
 			defStream:    &st,
-			size:         max(e.size, st.size, 0),
+			size:         st.size,
 			namedStreams: named,
 		}, nil
 	}
 	if item.hasRaw {
-		if e.size >= 0 && item.rawSize != e.size {
-			return resolvedWinItem{}, fmt.Errorf("%s: inline file data is %d bytes, expected %d", path, item.rawSize, e.size)
-		}
 		return resolvedWinItem{
 			size:         item.rawSize,
 			namedStreams: named,
@@ -643,21 +665,15 @@ func resolveWinItem(e winEntry, path string, item winItem) (resolvedWinItem, err
 			named = append(named, decodeUTF16LE(name))
 		}
 		if item.ntfsHasDefault {
-			if e.size >= 0 && item.ntfsSize != e.size {
-				return resolvedWinItem{}, fmt.Errorf("%s: Windows stream data is %d bytes, expected %d", path, item.ntfsSize, e.size)
-			}
 			return resolvedWinItem{
 				size:         item.ntfsSize,
 				namedStreams: named,
 			}, nil
 		}
-		if e.size <= 0 {
-			return resolvedWinItem{
-				size:         0,
-				namedStreams: named,
-			}, nil
-		}
-		return resolvedWinItem{}, fmt.Errorf("%s: no file data found", path)
+		return resolvedWinItem{
+			size:         0,
+			namedStreams: named,
+		}, nil
 	}
 	if e.size == 0 {
 		return resolvedWinItem{

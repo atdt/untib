@@ -413,17 +413,21 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		}
 		fa0 := arch0.(*trailerArchive)
 		hdrLen := volumeHeaderLen(t, vol)
-		_, entries, err := fa0.openFileSlice(fa0.slices[0], nil)
+		fs, err := fa0.openFileSlice(context.Background(), fa0.slices[0], nil)
 		if err != nil {
 			arch0.Close()
 			t.Fatal(err)
 		}
 		var metaOff int64 = -1
-		for _, e := range entries {
+		if err := fs.forEachEntry(context.Background(), func(e winEntry) error {
 			if e.displayPath() == "C:/HELLO.TXT" {
 				metaOff = e.metaOffset
-				break
+				return errStopListing
 			}
+			return nil
+		}); err != nil {
+			arch0.Close()
+			t.Fatal(err)
 		}
 		arch0.Close()
 		if metaOff < 0 {
@@ -500,24 +504,28 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		}
 		fa0 := arch0.(*trailerArchive)
 		hdrLen := volumeHeaderLen(t, vol)
-		dr, entries, err := fa0.openFileSlice(fa0.slices[0], nil)
+		fs, err := fa0.openFileSlice(context.Background(), fa0.slices[0], nil)
 		if err != nil {
 			arch0.Close()
 			t.Fatal(err)
 		}
 		var blobOff int64 = -1
-		for _, e := range entries {
+		if err := fs.forEachEntry(context.Background(), func(e winEntry) error {
 			if e.name == "bad.txt" {
-				item, err := readWinItem(dr, e)
+				item, err := readWinItem(fs.reader, e)
 				if err != nil {
-					arch0.Close()
-					t.Fatal(err)
+					return err
 				}
 				for _, b := range item.streams[""].blobs {
 					blobOff = b.recordOffset
 					break
 				}
+				return errStopListing
 			}
+			return nil
+		}); err != nil {
+			arch0.Close()
+			t.Fatal(err)
 		}
 		arch0.Close()
 		if blobOff < 0 {
@@ -572,7 +580,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 		fa := arch.(*trailerArchive)
 		hdrLen := volumeHeaderLen(t, vol)
-		recs, err := readWinMetadata(fa.segs, fa.slices[0])
+		recs, err := readWinMetadata(context.Background(), fa.segs, fa.slices[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -612,7 +620,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 		fa := arch.(*trailerArchive)
 		s2 := fa.slices[1]
-		recs, err := readWinMetadata(fa.segs, s2)
+		recs, err := readWinMetadata(context.Background(), fa.segs, s2)
 		if err != nil {
 			t.Fatal(err)
 		}

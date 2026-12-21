@@ -11,15 +11,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/crc32"
 	"io"
-	"maps"
 	"math"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -44,6 +43,9 @@ const (
 
 	winStateDeleted      uint32 = 3
 	winStateDeletedPrior uint32 = 4
+
+	maxWinListingFieldUnits uint32 = 1 << 20 // 2 MiB in UTF-16LE bytes
+	maxWinTreeDepth                = 16384
 )
 
 var reMetainfoEnc = regexp.MustCompile(`<encryption value="([^"]*)"`)
@@ -91,10 +93,6 @@ type winRecord struct {
 	data  []byte
 }
 
-var winBufReaderPool = sync.Pool{
-	New: func() any { return bufio.NewReaderSize(nil, 64<<10) },
-}
-
 type ctxReader struct {
 	ctx context.Context
 	r   io.Reader
@@ -107,86 +105,23 @@ func (c ctxReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-// inflateWinStreamTo inflates the raw DEFLATE or zlib stream starting at offset
-// into dst. When maxBytes >= 0, decompressed output exceeding maxBytes fails
-// with errDecompressedLimit. When maxBytes < 0, decompressed output is
-// unbounded. Returns the decompressed byte count and the end stream offset.
-func inflateWinStreamTo(ctx context.Context, r sizedReaderAt, offset int64, wrapped bool, maxBytes int64, dst io.Writer) (int64, int64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, 0, err
-	}
-	if offset >= r.Size() {
-		return 0, 0, fmt.Errorf("archive ends inside the stream at 0x%x: %w", offset, io.ErrUnexpectedEOF)
-	}
-	sr := io.NewSectionReader(r, offset, r.Size()-offset)
-	br := winBufReaderPool.Get().(*bufio.Reader)
-	br.Reset(sr)
-	defer func() {
-		br.Reset(nil)
-		winBufReaderPool.Put(br)
-	}()
-
-	var rc io.ReadCloser
-	if wrapped {
-		var err error
-		rc, err = zlib.NewReader(br)
-		if err != nil {
-			return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, err)
-		}
-	} else {
-		rc = flate.NewReader(br)
-	}
-
-	capture := &errCaptureReader{r: rc}
-	csrc := ctxReader{ctx: ctx, r: capture}
-	var src io.Reader = csrc
-	if maxBytes >= 0 {
-		src = io.LimitReader(csrc, maxBytes)
-	}
-	n, copyErr := io.Copy(dst, src)
-	var limitErr error
-	if copyErr == nil && maxBytes >= 0 && n == maxBytes {
-		var extra [1]byte
-		for {
-			m, extraErr := csrc.Read(extra[:])
-			if m > 0 {
-				limitErr = fmt.Errorf("%w (%d bytes)", errDecompressedLimit, maxBytes)
-				break
-			}
-			if extraErr != nil {
-				if !errors.Is(extraErr, io.EOF) && capture.err == nil {
-					copyErr = extraErr
-				}
-				break
-			}
-		}
-	}
-	closeErr := rc.Close()
-
-	if capture.err != nil {
-		return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, capture.err)
-	}
-	if limitErr != nil {
-		return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, limitErr)
-	}
-	if copyErr != nil {
-		return 0, 0, copyErr
-	}
-	if closeErr != nil {
-		return 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", offset, closeErr)
-	}
-	pos, err := sr.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return 0, 0, err
-	}
-	consumed := pos - int64(br.Buffered())
-	return n, offset + consumed, nil
+type countingReader struct {
+	r io.Reader
+	n int64
 }
 
-// streamWinRecord inflates the record at offset into dst (discarding output
-// when dst is nil) and verifies the trailing CRC-32 for raw DEFLATE records.
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// consumeWinRecord opens the record at offset, streams its decompressed payload
+// to consume (draining any unread bytes when consume is nil or returns nil),
+// and verifies the trailing CRC-32 for raw DEFLATE records. When maxBytes >= 0,
+// decompressed output exceeding maxBytes fails with errDecompressedLimit.
 // When maxBytes < 0, decompressed length is unbounded.
-func streamWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int64, dst io.Writer) (typ byte, n int64, end int64, err error) {
+func consumeWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int64, consume func(io.Reader) error) (typ byte, n int64, end int64, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, 0, err
 	}
@@ -195,30 +130,100 @@ func streamWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int6
 		return 0, 0, 0, fmt.Errorf("record at 0x%x: %w", offset, err)
 	}
 	typ = head[0]
-	if dst == nil {
-		dst = io.Discard
-	}
-	if isZlibType(typ) {
-		n, end, err = inflateWinStreamTo(ctx, r, offset+1, true, maxBytes, dst)
-		if err != nil {
-			return 0, 0, 0, err
-		}
-		return typ, n, end, nil
-	}
-	if isRawDeflateType(typ) {
-		limit := maxBytes
+	var wrapped bool
+	limit := maxBytes
+	switch {
+	case isZlibType(typ):
+		wrapped = true
+	case isRawDeflateType(typ):
 		if typ == recEnd {
 			limit = 0
 		}
-		crc := crc32.NewIEEE()
-		var w io.Writer = crc
-		if dst != io.Discard {
-			w = io.MultiWriter(crc, dst)
-		}
-		n, end, err = inflateWinStreamTo(ctx, r, offset+1, false, limit, w)
+	default:
+		return 0, 0, 0, fmt.Errorf("unknown record type %d at 0x%x", typ, offset)
+	}
+
+	streamOff := offset + 1
+	if streamOff >= r.Size() {
+		return 0, 0, 0, fmt.Errorf("archive ends inside the stream at 0x%x: %w", streamOff, io.ErrUnexpectedEOF)
+	}
+	sr := io.NewSectionReader(r, streamOff, r.Size()-streamOff)
+	br := bufReaderPool.Get().(*bufio.Reader)
+	br.Reset(sr)
+	defer func() {
+		br.Reset(nil)
+		bufReaderPool.Put(br)
+	}()
+
+	var rc io.ReadCloser
+	if wrapped {
+		rc, err = zlib.NewReader(br)
 		if err != nil {
-			return 0, 0, 0, err
+			return 0, 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", streamOff, err)
 		}
+	} else {
+		rc = flate.NewReader(br)
+	}
+
+	capture := &errCaptureReader{r: rc}
+	csrc := ctxReader{ctx: ctx, r: capture}
+	var crc hash.Hash32
+	var base io.Reader = csrc
+	if !wrapped {
+		crc = crc32.NewIEEE()
+		base = io.TeeReader(csrc, crc)
+	}
+	cr := &countingReader{r: base}
+	var src io.Reader = cr
+	if limit >= 0 {
+		src = io.LimitReader(cr, limit)
+	}
+
+	var bodyErr error
+	if consume != nil {
+		bodyErr = consume(src)
+	}
+	if bodyErr == nil && capture.err == nil {
+		_, bodyErr = io.Copy(io.Discard, src)
+	}
+	var limitErr error
+	if bodyErr == nil && capture.err == nil && limit >= 0 && cr.n == limit {
+		var extra [1]byte
+		for {
+			m, extraErr := csrc.Read(extra[:])
+			if m > 0 {
+				limitErr = fmt.Errorf("%w (%d bytes)", errDecompressedLimit, limit)
+				break
+			}
+			if extraErr != nil {
+				if !errors.Is(extraErr, io.EOF) && capture.err == nil {
+					bodyErr = extraErr
+				}
+				break
+			}
+		}
+	}
+	closeErr := rc.Close()
+
+	if capture.err != nil {
+		return 0, 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", streamOff, capture.err)
+	}
+	if limitErr != nil {
+		return 0, 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", streamOff, limitErr)
+	}
+	if bodyErr != nil {
+		return 0, 0, 0, bodyErr
+	}
+	if closeErr != nil {
+		return 0, 0, 0, fmt.Errorf("inflate stream at 0x%x: %w", streamOff, closeErr)
+	}
+
+	pos, err := sr.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	end = streamOff + (pos - int64(br.Buffered()))
+	if !wrapped {
 		var stored [4]byte
 		if err := readFullAt(r, stored[:], end); err != nil {
 			return 0, 0, 0, fmt.Errorf("record CRC-32 at 0x%x: %w", offset, err)
@@ -226,9 +231,22 @@ func streamWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int6
 		if binary.LittleEndian.Uint32(stored[:]) != crc.Sum32() {
 			return 0, 0, 0, fmt.Errorf("CRC-32 mismatch in the record at 0x%x", offset)
 		}
-		return typ, n, end + 4, nil
+		end += 4
 	}
-	return 0, 0, 0, fmt.Errorf("unknown record type %d at 0x%x", typ, offset)
+	return typ, cr.n, end, nil
+}
+
+// streamWinRecord inflates the record at offset into dst (discarding output
+// when dst is nil) and verifies the trailing CRC-32 for raw DEFLATE records.
+// When maxBytes < 0, decompressed length is unbounded.
+func streamWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int64, dst io.Writer) (typ byte, n int64, end int64, err error) {
+	if dst == nil || dst == io.Discard {
+		return consumeWinRecord(ctx, r, offset, maxBytes, nil)
+	}
+	return consumeWinRecord(ctx, r, offset, maxBytes, func(src io.Reader) error {
+		_, err := io.Copy(dst, src)
+		return err
+	})
 }
 
 func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
@@ -240,7 +258,9 @@ func readWinRecord(r sizedReaderAt, offset, maxBytes int64) (winRecord, error) {
 	return winRecord{typ: typ, start: offset, end: end, data: buf.Bytes()}, nil
 }
 
-func readWinMetadata(r sizedReaderAt, s trailerSlice) ([]winRecord, error) {
+// readWinMetadata reads metadata records from s.metaOffset through recEnd.
+// Plaintext listing records (103) are stream-validated with data left nil.
+func readWinMetadata(ctx context.Context, r sizedReaderAt, s trailerSlice) ([]winRecord, error) {
 	metaEnd := s.end - fileTrailerSize
 	if s.metaOffset < s.start || s.metaOffset >= metaEnd {
 		return nil, fmt.Errorf("metadata offset 0x%x is outside slice [0x%x, 0x%x)", s.metaOffset, s.start, metaEnd)
@@ -249,6 +269,22 @@ func readWinMetadata(r sizedReaderAt, s trailerSlice) ([]winRecord, error) {
 	var records []winRecord
 	var sawEnd bool
 	for p := s.metaOffset; p < metaEnd; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var head [1]byte
+		if err := readFullAt(bounded, head[:], p); err != nil {
+			return nil, fmt.Errorf("record at 0x%x: %w", p, err)
+		}
+		if head[0] == recListing {
+			_, _, end, err := streamWinRecord(ctx, bounded, p, -1, nil)
+			if err != nil {
+				return nil, err
+			}
+			records = append(records, winRecord{typ: recListing, start: p, end: end})
+			p = end
+			continue
+		}
 		rec, err := readWinRecord(bounded, p, defaultMaxRecordSize)
 		if err != nil {
 			return nil, err
@@ -439,22 +475,29 @@ func (e winEntry) displayPath() string { return displayPath(e.components()) }
 
 func (e winEntry) timestamp() time.Time { return unixMilliUTC(e.timeMs) }
 
-func parseWinListing(data []byte) ([]winEntry, error) {
-	c := newCursor(data)
-	count := c.u32()
-	if c.err != nil {
-		return nil, errors.New("malformed listing record")
+var errMalformedListing = errors.New("malformed listing record")
+
+func parseWinListingStream(r io.Reader, yield func(winEntry) error) error {
+	s, release := newStreamReader(r)
+	defer release()
+
+	count := s.u32()
+	if s.err != nil {
+		return errMalformedListing
 	}
-	entries := make([]winEntry, 0, min(int(count), 1024))
 	for range count {
-		path := strings.TrimRight(c.utf16U32(), "\x00")
-		subUnits := c.u32()
-		if c.err != nil || uint64(subUnits) > uint64(c.remaining()/2) {
-			return nil, errors.New("malformed listing record")
+		path := strings.TrimRight(s.utf16U32(maxWinListingFieldUnits), "\x00")
+		subUnits := s.u32()
+		if s.err != nil || subUnits > maxWinListingFieldUnits {
+			return errMalformedListing
 		}
-		sub := newCursor(c.take(int(subUnits) * 2))
+		subBytes := s.takeScratch(int(subUnits) * 2)
+		if s.err != nil {
+			return errMalformedListing
+		}
+		sub := newCursor(subBytes)
 		name := sub.utf16U32()
-		_ = sub.utf16U32() // short name
+		sub.skipUTF16U32() // short name
 		tm := sub.u64()
 		sub.skip(4)
 		size := sub.u64()
@@ -464,9 +507,9 @@ func parseWinListing(data []byte) ([]winEntry, error) {
 		sub.skip(8) // duplicate meta offset
 		state := sub.u32()
 		if sub.err != nil || size > math.MaxInt64 || meta > math.MaxInt64 {
-			return nil, errors.New("malformed listing record")
+			return errMalformedListing
 		}
-		entries = append(entries, winEntry{
+		if err := yield(winEntry{
 			path:       path,
 			name:       name,
 			timeMs:     tm,
@@ -474,15 +517,29 @@ func parseWinListing(data []byte) ([]winEntry, error) {
 			metaOffset: int64(meta),
 			flags:      flags,
 			state:      state,
-		})
+		}); err != nil {
+			return err
+		}
 	}
-	if c.err != nil || c.remaining() != 0 {
-		return nil, errors.New("malformed listing record")
+	if err := s.expectEOF(); err != nil {
+		return errMalformedListing
+	}
+	return nil
+}
+
+func parseWinListing(data []byte) ([]winEntry, error) {
+	var entries []winEntry
+	err := parseWinListingStream(bytes.NewReader(data), func(e winEntry) error {
+		entries = append(entries, e)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return entries, nil
 }
 
-func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
+func parseWinTreeListingStream(r io.Reader, ver winVersion, yield func(winEntry) error) error {
 	type treeNode struct {
 		name     string
 		timeMs   uint64
@@ -498,23 +555,25 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 	case ver.cmp(3, 0) <= 0:
 		tailSize = 20
 	}
-	c := newCursor(data)
+	s, release := newStreamReader(r)
+	defer release()
+
 	type frame struct {
 		remaining uint32
 		children  []treeNode
 	}
-	stack := []frame{{remaining: c.u32()}}
-	if c.err != nil {
-		return nil, errors.New("malformed listing record")
+	stack := []frame{{remaining: s.u32()}}
+	if s.err != nil {
+		return errMalformedListing
 	}
 	var roots []treeNode
 	for len(stack) > 0 {
 		top := &stack[len(stack)-1]
 		if top.remaining > 0 {
 			top.remaining--
-			n := c.u32()
-			if c.err != nil {
-				return nil, errors.New("malformed listing record")
+			n := s.u32()
+			if s.err != nil || len(stack) >= maxWinTreeDepth {
+				return errMalformedListing
 			}
 			stack = append(stack, frame{remaining: n})
 			continue
@@ -525,17 +584,17 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 			roots = children
 			break
 		}
-		name := strings.TrimRight(c.utf16U32(), "\x00")
-		_ = c.utf16U32() // short name
-		tm := c.u64()
-		c.skip(4)
-		meta := c.u64()
-		c.skip(8) // allocated size
-		flags := c.u32()
-		state := c.u32() & 0xF
-		c.skip(tailSize)
-		if c.err != nil || meta > math.MaxInt64 {
-			return nil, errors.New("malformed listing record")
+		name := strings.TrimRight(s.utf16U32(maxWinListingFieldUnits), "\x00")
+		s.skipUTF16U32(maxWinListingFieldUnits) // short name
+		tm := s.u64()
+		s.skip(4)
+		meta := s.u64()
+		s.skip(8) // allocated size
+		flags := s.u32()
+		state := s.u32() & 0xF
+		s.skip(tailSize)
+		if s.err != nil || meta > math.MaxInt64 {
+			return errMalformedListing
 		}
 		parent := &stack[len(stack)-1]
 		parent.children = append(parent.children, treeNode{
@@ -547,19 +606,18 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 			children: children,
 		})
 	}
-	if c.remaining() != 0 {
-		return nil, errors.New("malformed listing record")
+	if err := s.expectEOF(); err != nil {
+		return errMalformedListing
 	}
-	var entries []winEntry
-	var walk func(nodes []treeNode, prefix []string)
-	walk = func(nodes []treeNode, prefix []string) {
+	var walk func(nodes []treeNode, prefix []string) error
+	walk = func(nodes []treeNode, prefix []string) error {
 		for _, node := range nodes {
 			part := strings.TrimRight(node.name, `/\`)
 			if part == "" {
 				part = node.name
 			}
 			parts := append(slices.Clone(prefix), part)
-			entries = append(entries, winEntry{
+			if err := yield(winEntry{
 				path:       strings.Join(parts, "/"),
 				name:       part,
 				timeMs:     node.timeMs,
@@ -567,23 +625,55 @@ func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
 				metaOffset: node.meta,
 				flags:      node.flags,
 				state:      node.state,
-			})
-			walk(node.children, parts)
+			}); err != nil {
+				return err
+			}
+			if err := walk(node.children, parts); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
-	walk(roots, nil)
-	return entries, nil
+	return walk(roots, nil)
 }
 
-func readWinListingData(r sizedReaderAt, offset int64) ([]byte, error) {
-	rec, err := readWinRecord(r, offset, defaultMaxRecordSize)
+func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
+	var entries []winEntry
+	err := parseWinTreeListingStream(bytes.NewReader(data), ver, func(e winEntry) error {
+		entries = append(entries, e)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if rec.typ != recListing {
-		return nil, fmt.Errorf("expected listing at 0x%x, found %s", offset, winRecordTypeName(rec.typ))
+	return entries, nil
+}
+
+func streamWinListing(ctx context.Context, r sizedReaderAt, offset int64, cfg *winConfig, yield func(winEntry) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return rec.data, nil
+	var head [1]byte
+	if err := readFullAt(r, head[:], offset); err != nil {
+		return fmt.Errorf("record at 0x%x: %w", offset, err)
+	}
+	if head[0] != recListing {
+		return fmt.Errorf("expected listing at 0x%x, found %s", offset, winRecordTypeName(head[0]))
+	}
+	var consume func(io.Reader) error
+	if yield != nil {
+		consume = func(src io.Reader) error {
+			if cfg != nil && cfg.version.cmp(4, 0) < 0 {
+				return parseWinTreeListingStream(src, cfg.version, yield)
+			}
+			return parseWinListingStream(src, yield)
+		}
+	}
+	_, _, _, err := consumeWinRecord(ctx, r, offset, -1, consume)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 type winBlob struct {
@@ -596,69 +686,67 @@ type winStream struct {
 	blobs map[int64]winBlob
 }
 
-func parseBlockMap(data []byte) (map[string]winStream, error) {
-	c := newCursor(data)
-	ver := c.u8()
-	c.skip(2)
-	hashLen := c.u8()
-	if c.err != nil {
-		return nil, c.err
+func parseBlockMapStream(r io.Reader, dst map[string]winStream) error {
+	s, release := newStreamReader(r)
+	defer release()
+
+	ver := s.u8()
+	s.skip(2)
+	hashLen := s.u8()
+	if s.err != nil {
+		return s.err
 	}
 	if ver != 1 {
-		return nil, fmt.Errorf("block map version %d, expected 1", ver)
+		return fmt.Errorf("block map version %d, expected 1", ver)
 	}
 	if hashLen != 16 {
-		return nil, fmt.Errorf("block map hash length %d; only MD5 is supported", hashLen)
+		return fmt.Errorf("block map hash length %d; only MD5 is supported", hashLen)
 	}
-	streams := make(map[string]winStream)
-	streamCount := c.u16()
+	streamCount := s.u16()
+	if s.err != nil {
+		return s.err
+	}
 	for range streamCount {
-		name := string(c.take(int(c.u16())))
-		rawSize := c.u64()
-		blobCount := c.u32()
-		if c.err != nil {
-			return nil, c.err
+		nameLen := s.u16()
+		name := string(s.takeScratch(int(nameLen)))
+		rawSize := s.u64()
+		blobCount := s.u32()
+		if s.err != nil {
+			return s.err
 		}
 		if rawSize > math.MaxInt64 {
-			return nil, errors.New("block map stream size overflows int64")
+			return errors.New("block map stream size overflows int64")
 		}
 		size := int64(rawSize)
-		blobs := streams[name].blobs
+		blobs := dst[name].blobs
 		if blobs == nil {
 			blobs = make(map[int64]winBlob, min(int(blobCount), 64))
 		}
 		for range blobCount {
-			rawOff := c.u64()
-			rawRecOff := c.u64()
-			digest := c.take(int(hashLen))
-			if c.err != nil {
-				return nil, c.err
+			rawOff := s.u64()
+			rawRecOff := s.u64()
+			digest := s.takeScratch(int(hashLen))
+			if s.err != nil {
+				return s.err
 			}
 			if rawOff > math.MaxInt64 || rawRecOff > math.MaxInt64 {
-				return nil, errors.New("block map offset overflows int64")
+				return errors.New("block map offset overflows int64")
 			}
 			var sum [16]byte
 			copy(sum[:], digest)
 			blobs[int64(rawOff)] = winBlob{recordOffset: int64(rawRecOff), md5: sum}
 		}
-		streams[name] = winStream{size: size, blobs: blobs}
+		dst[name] = winStream{size: size, blobs: blobs}
 	}
-	if c.err != nil {
-		return nil, c.err
-	}
-	return streams, nil
+	return nil
 }
 
-func mergeWinStreams(dst, incoming map[string]winStream) {
-	for name, st := range incoming {
-		if existing, ok := dst[name]; ok {
-			maps.Copy(existing.blobs, st.blobs)
-			existing.size = st.size
-			dst[name] = existing
-		} else {
-			dst[name] = winStream{size: st.size, blobs: maps.Clone(st.blobs)}
-		}
+func parseBlockMap(data []byte) (map[string]winStream, error) {
+	streams := make(map[string]winStream)
+	if err := parseBlockMapStream(bytes.NewReader(data), streams); err != nil {
+		return nil, err
 	}
+	return streams, nil
 }
 
 type winItem struct {
@@ -738,16 +826,13 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 
 		switch head[0] {
 		case recBlockMap:
-			rec, err := readWinRecord(r, p, defaultMaxRecordSize)
+			_, _, end, err := consumeWinRecord(ctx, r, p, -1, func(src io.Reader) error {
+				return parseBlockMapStream(src, item.streams)
+			})
 			if err != nil {
 				return winItem{}, wrapItemErr(err)
 			}
-			bm, err := parseBlockMap(rec.data)
-			if err != nil {
-				return winItem{}, wrapItemErr(err)
-			}
-			mergeWinStreams(item.streams, bm)
-			p = rec.end
+			p = end
 
 		case attrFileAttributes:
 			rec, err := readWinRecord(r, p, defaultMaxRecordSize)
@@ -758,10 +843,6 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 			p = rec.end
 
 		case attrFileDataRaw:
-			limit := int64(-1)
-			if !listingDir && e.size >= 0 {
-				limit = e.size
-			}
 			f, err := inlineDst(!listingDir)
 			if err != nil {
 				return winItem{}, err
@@ -770,11 +851,8 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 			if f != nil {
 				dst = f
 			}
-			_, size, end, err := streamWinRecord(ctx, r, p, limit, dst)
+			_, size, end, err := streamWinRecord(ctx, r, p, -1, dst)
 			if err != nil {
-				if limit >= 0 && errors.Is(err, errDecompressedLimit) {
-					return winItem{}, fmt.Errorf("%s: inline file data exceeds listed size (%d bytes)", e.displayPath(), e.size)
-				}
 				return winItem{}, wrapItemErr(err)
 			}
 			item.hasRaw = true
@@ -797,8 +875,6 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 			dec := &ntfsStreamDecoder{
 				dst:          f,
 				collectNamed: collectNamed,
-				limitDefault: e.size >= 0,
-				maxDefault:   e.size,
 			}
 			_, _, end, err := streamWinRecord(ctx, r, p, -1, dec)
 			if err != nil {

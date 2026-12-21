@@ -377,7 +377,11 @@ trailer. The volume trailer follows the slice trailer and any padding.
   (typically `f4 ff 6d 09`), then three strings, each a u32 length and
   UTF-16 units. In a hard link's first entry, the first of these three
   strings contains the other link's full path. Both links reference the
-  same 102 record.
+  same 102 record. The listing's `size` can differ from a file's stored
+  data length (for example, when a file changes during a backup); the
+  authoritative length comes from the block map's stream `size` or the
+  inline attribute 2 or 4 stream. Each slice stores its listing in a
+  single 103 record with no fixed upper bound on inflated size.
 - **Listing (103), version < 4.0 (e.g. 1.3, 2.0, 3.0, and 3.1):** a
   recursive post-order tree. Each node begins with a u32 child count
   followed by its children, then (for every node other than the implicit
@@ -403,13 +407,15 @@ trailer. The volume trailer follows the slice trailer and any padding.
   length, u16 stream count, then per stream: u16 name length, the name,
   u64 size, u32 blob count, then per blob: u64 offset in the stream, u64
   offset of the 109 record, hash of the blob's inflated data. Undecoded
-  bytes follow the last stream.
+  bytes follow the last stream. A block map has no fixed upper bound on
+  inflated size.
 
 A file's data is written first, as 109 records followed by one 110 record
 per stream. Its 102 record comes next, then its attribute records and
 block maps, up to the first record of any other type. Later block maps
-replace a stream's size and the blobs at the same offsets. The stream
-with the empty name is the file's content. Named streams are NTFS
+replace a stream's size and the blobs at the same offsets. Byte ranges
+within a stream's `size` not covered by any 109 blob read as zeros. The
+stream with the empty name is the file's content. Named streams are NTFS
 alternate data streams, with UTF-16 names such as
 `:Zone.Identifier:$DATA`. When the hash length in record 108 is 16, each
 blob hash is the MD5 digest of the blob's inflated data.

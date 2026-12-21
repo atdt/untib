@@ -2,6 +2,7 @@ package tib
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -371,7 +372,7 @@ func TestReadWinRecordEnd104(t *testing.T) {
 	cfg := packWinRecord(t, recConfig, buildWinConfigV52(nil))
 	noEnd := append(bytes.Clone(cfg), make([]byte, fileTrailerSize)...)
 	s := trailerSlice{start: 0, end: int64(len(noEnd)), metaOffset: 0}
-	if _, err := readWinMetadata(bytes.NewReader(noEnd), s); err == nil || !strings.Contains(err.Error(), "missing end record") {
+	if _, err := readWinMetadata(context.Background(), bytes.NewReader(noEnd), s); err == nil || !strings.Contains(err.Error(), "missing end record") {
 		t.Fatalf("missing end record err = %v", err)
 	}
 }

@@ -2,12 +2,16 @@ package tib
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/zlib"
 	"context"
+	"crypto/md5"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/adler32"
 	"hash/crc32"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -554,16 +558,23 @@ func TestWinParsersAndCorruptionErrors(t *testing.T) {
 		t.Fatal("expected error for truncated tree listing")
 	}
 
-	// Block map merges later maps (overriding offset and size).
-	m1 := map[string]winStream{
-		"": {size: 10, blobs: map[int64]winBlob{0: {recordOffset: 100}, 5: {recordOffset: 200}}},
+	// Later block maps merge into existing streams (overriding offset and size).
+	type bmEntry = struct {
+		streamOff uint64
+		recOff    uint64
+		digest    [16]byte
 	}
-	m2 := map[string]winStream{
-		"": {size: 20, blobs: map[int64]winBlob{5: {recordOffset: 300}, 10: {recordOffset: 400}}},
+	streams := make(map[string]winStream)
+	bm1 := buildWinBlockMap("", 10, []bmEntry{{streamOff: 0, recOff: 100}, {streamOff: 5, recOff: 200}})
+	bm2 := buildWinBlockMap("", 20, []bmEntry{{streamOff: 5, recOff: 300}, {streamOff: 10, recOff: 400}})
+	if err := parseBlockMapStream(bytes.NewReader(bm1), streams); err != nil {
+		t.Fatalf("parseBlockMapStream(bm1): %v", err)
 	}
-	mergeWinStreams(m1, m2)
-	if m1[""].size != 20 || m1[""].blobs[0].recordOffset != 100 || m1[""].blobs[5].recordOffset != 300 || m1[""].blobs[10].recordOffset != 400 {
-		t.Fatalf("merged block map mismatch: %+v", m1[""])
+	if err := parseBlockMapStream(bytes.NewReader(bm2), streams); err != nil {
+		t.Fatalf("parseBlockMapStream(bm2): %v", err)
+	}
+	if streams[""].size != 20 || streams[""].blobs[0].recordOffset != 100 || streams[""].blobs[5].recordOffset != 300 || streams[""].blobs[10].recordOffset != 400 {
+		t.Fatalf("merged block map mismatch: %+v", streams[""])
 	}
 
 	// Bad volume header checksum detected by Verify.
@@ -1126,40 +1137,63 @@ func TestNTFSStreamDecoderChunked(t *testing.T) {
 	}
 }
 
-func TestWinInlineSizeMismatchRejected(t *testing.T) {
+func TestWinListingSizeDriftAccepted(t *testing.T) {
 	t.Parallel()
 	attr1File := make([]byte, 4)
 	binary.LittleEndian.PutUint32(attr1File, 0x20)
 
 	cases := []struct {
 		name       string
-		attrType   byte
+		kind       string // "raw", "ntfs", "ntfs-nodata", "blockmap"
 		listedSize int64
 		actualSize int
 	}{
-		{"raw-oversize", attrFileDataRaw, 1, 1 << 20},
-		{"raw-undersize", attrFileDataRaw, 100, 10},
-		{"ntfs-oversize", attrFileDataNTFS, 1, 1 << 20},
-		{"ntfs-undersize", attrFileDataNTFS, 100, 10},
+		{"raw-oversize", "raw", 1, 1024},
+		{"raw-undersize", "raw", 100, 10},
+		{"ntfs-oversize", "ntfs", 0, 114},
+		{"ntfs-undersize", "ntfs", 100, 10},
+		{"ntfs-truncated-empty", "ntfs-nodata", 100, 0},
+		{"blockmap-oversize", "blockmap", 10, 100},
+		{"blockmap-undersize", "blockmap", 100, 10},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			want := bytes.Repeat([]byte("A"), tc.actualSize)
 			var stream []byte
+			var blobOff uint64
+			if tc.kind == "blockmap" {
+				blobOff = uint64(len(stream))
+				stream = append(stream, packWinRecord(t, recBlob, want)...)
+				stream = append(stream, packWinRecord(t, recBlobSuffix, nil)...)
+			}
+
 			metaOff := int64(len(stream))
 			stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
 			stream = append(stream, packWinRecord(t, attrFileAttributes, attr1File)...)
-			body := bytes.Repeat([]byte("A"), tc.actualSize)
-			if tc.attrType == attrFileDataNTFS {
-				body = appendWin32Stream(nil, ntfsData, 0, nil, body)
+			switch tc.kind {
+			case "raw":
+				stream = append(stream, packWinRecord(t, attrFileDataRaw, want)...)
+			case "ntfs":
+				body := appendWin32Stream(nil, ntfsData, 0, nil, want)
+				stream = append(stream, packWinRecord(t, attrFileDataNTFS, body)...)
+			case "ntfs-nodata":
+				body := appendWin32Stream(nil, 3, 0, nil, []byte("sec-desc"))
+				stream = append(stream, packWinRecord(t, attrFileDataNTFS, body)...)
+			case "blockmap":
+				bm := buildWinBlockMap("", uint64(len(want)), []struct {
+					streamOff uint64
+					recOff    uint64
+					digest    [16]byte
+				}{{streamOff: 0, recOff: blobOff, digest: md5.Sum(want)}})
+				stream = append(stream, packWinRecord(t, recBlockMap, bm)...)
 			}
-			stream = append(stream, packWinRecord(t, tc.attrType, body)...)
 			stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
 
 			entries := []winEntry{{
-				path:       "C:/BAD.BIN",
-				name:       "BAD.BIN",
+				path:       "C:/LIVE.LOG",
+				name:       "LIVE.LOG",
 				timeMs:     1700000000000,
 				size:       tc.listedSize,
 				metaOffset: metaOff,
@@ -1183,20 +1217,314 @@ func TestWinInlineSizeMismatchRejected(t *testing.T) {
 			}
 			defer arch.Close()
 
-			if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
-				t.Fatal("Verify succeeded on inline size mismatch, want error")
+			rep, err := arch.Verify(context.Background(), VerifyOptions{})
+			if err != nil || rep.Files != 1 {
+				t.Fatalf("Verify = %+v, err = %v; want 1 file, nil err", rep, err)
 			}
 
 			dest := t.TempDir()
-			if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
-				t.Fatal("Extract succeeded on inline size mismatch, want error")
+			sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+			if err != nil || sum.Extracted != 1 {
+				t.Fatalf("Extract = %+v, err = %v; want 1 extracted, nil err", sum, err)
 			}
-			if _, err := os.Stat(filepath.Join(dest, "C", "BAD.BIN")); !os.IsNotExist(err) {
-				t.Fatalf("Extract published BAD.BIN despite size mismatch")
+			got, err := os.ReadFile(filepath.Join(dest, "C", "LIVE.LOG"))
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
 			}
-			if ents, err := os.ReadDir(filepath.Join(dest, "C")); err == nil && len(ents) > 0 {
-				t.Fatalf("Extract left files in C/: %v", ents)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("extracted len = %d, want %d", len(got), len(want))
 			}
 		})
 	}
+}
+
+func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping >256 MiB streaming test in -short mode")
+	}
+	t.Parallel()
+	attr1File := make([]byte, 4)
+	binary.LittleEndian.PutUint32(attr1File, 0x20)
+	want := []byte("hello-large-streaming")
+
+	var stream []byte
+	blobOff := uint64(len(stream))
+	stream = append(stream, packWinRecord(t, recBlob, want)...)
+	stream = append(stream, packWinRecord(t, recBlobSuffix, nil)...)
+
+	metaOff := int64(len(stream))
+	stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+	stream = append(stream, packWinRecord(t, attrFileAttributes, attr1File)...)
+
+	// Pack a >256 MiB recBlockMap (108) with trailing bytes.
+	bmHeader := buildWinBlockMap("", uint64(len(want)), []struct {
+		streamOff uint64
+		recOff    uint64
+		digest    [16]byte
+	}{{streamOff: 0, recOff: blobOff, digest: md5.Sum(want)}})
+	var bmBuf bytes.Buffer
+	bmBuf.WriteByte(recBlockMap)
+	zw, err := zlib.NewWriterLevel(&bmBuf, zlib.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(bmHeader); err != nil {
+		t.Fatal(err)
+	}
+	zeros := make([]byte, 1<<20)
+	for rem := int(defaultMaxRecordSize) + (64 << 10); rem > 0; {
+		chunk := min(rem, len(zeros))
+		if _, err := zw.Write(zeros[:chunk]); err != nil {
+			t.Fatal(err)
+		}
+		rem -= chunk
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stream = append(stream, bmBuf.Bytes()...)
+	stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+
+	// Pack a >256 MiB recListing (103) using 1040 entries of ~256 KiB each.
+	const totalEntries = 1040
+	padShortName := strings.Repeat("A", 128<<10) // 256 KiB in UTF-16LE
+	var listingBuf bytes.Buffer
+	listingBuf.WriteByte(recListing)
+	fw, err := flate.NewWriter(&listingBuf, flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crc := crc32.NewIEEE()
+	lw := io.MultiWriter(fw, crc)
+	var countBytes [4]byte
+	binary.LittleEndian.PutUint32(countBytes[:], totalEntries)
+	if _, err := lw.Write(countBytes[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	writeEntry := func(e winEntry, shortName string) {
+		if _, err := lw.Write(appendWinListingV4Entry(nil, e, shortName)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeEntry(winEntry{
+		path:       "C:/first.txt",
+		name:       "first.txt",
+		timeMs:     1700000000000,
+		size:       int64(len(want)),
+		metaOffset: metaOff,
+		state:      1,
+	}, padShortName)
+	for i := 1; i < totalEntries-1; i++ {
+		writeEntry(winEntry{
+			path:       fmt.Sprintf("C:/del%04d.txt", i),
+			name:       fmt.Sprintf("del%04d.txt", i),
+			timeMs:     1700000000000,
+			size:       0,
+			metaOffset: 0,
+			state:      winStateDeleted,
+		}, padShortName)
+	}
+	writeEntry(winEntry{
+		path:       "C:/last.txt",
+		name:       "last.txt",
+		timeMs:     1700000000000,
+		size:       int64(len(want)),
+		metaOffset: metaOff,
+		state:      1,
+	}, padShortName)
+
+	if err := fw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var crcBytes [4]byte
+	binary.LittleEndian.PutUint32(crcBytes[:], crc.Sum32())
+	listingBuf.Write(crcBytes[:])
+
+	metaStart := uint64(len(stream))
+	stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52(nil))...)
+	stream = append(stream, listingBuf.Bytes()...)
+	stream = append(stream, packWinRecord(t, recEnd, nil)...)
+	stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+	stream = append(stream, trailerFile[:]...)
+
+	volPath := filepath.Join(t.TempDir(), "large-meta.tib")
+	if err := os.WriteFile(volPath, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	arch, err := Open(volPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer arch.Close()
+
+	info, err := arch.Info(InfoOptions{})
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if len(info.Slices) != 1 || info.Slices[0].FileCount != 2 || info.Slices[0].TotalFileSize != int64(2*len(want)) {
+		t.Fatalf("Info slice = %+v, want 2 files totaling %d", info.Slices, 2*len(want))
+	}
+
+	// Early stop in List succeeds cleanly.
+	var firstItem ListItem
+	for item, err := range arch.(FileArchive).List(ListOptions{}) {
+		if err != nil {
+			t.Fatalf("List early break: %v", err)
+		}
+		firstItem = item
+		break
+	}
+	if firstItem.Path != "C:/first.txt" {
+		t.Fatalf("List first item = %q, want C:/first.txt", firstItem.Path)
+	}
+
+	// Full List yields both active entries.
+	var paths []string
+	for item, err := range arch.(FileArchive).List(ListOptions{}) {
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		paths = append(paths, item.Path)
+	}
+	if !slices.Equal(paths, []string{"C:/first.txt", "C:/last.txt"}) {
+		t.Fatalf("List paths = %v, want [C:/first.txt C:/last.txt]", paths)
+	}
+
+	rep, err := arch.Verify(context.Background(), VerifyOptions{})
+	if err != nil || rep.Files != 2 || rep.Blobs != 1 {
+		t.Fatalf("Verify = %+v, err = %v; want 2 files, 1 blob", rep, err)
+	}
+
+	dest := t.TempDir()
+	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	if err != nil || sum.Extracted != 1 {
+		t.Fatalf("Extract(Limit:1) = %+v, err = %v", sum, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "C", "first.txt"))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("extracted first.txt = %q, err = %v; want %q", got, err, want)
+	}
+}
+
+func TestWinListingParserBounds(t *testing.T) {
+	t.Parallel()
+	// Oversized UTF-16 path length rejected without huge allocation.
+	var badPath []byte
+	badPath = binary.LittleEndian.AppendUint32(badPath, 1)
+	badPath = binary.LittleEndian.AppendUint32(badPath, maxWinListingFieldUnits+1)
+	if _, err := parseWinListing(badPath); err == nil {
+		t.Fatal("expected error for oversized listing path length")
+	}
+
+	// Oversized subUnits length rejected.
+	var badSub []byte
+	badSub = binary.LittleEndian.AppendUint32(badSub, 1)
+	badSub = append(badSub, encodeUTF16U32("C:/a")...)
+	badSub = binary.LittleEndian.AppendUint32(badSub, maxWinListingFieldUnits+1)
+	if _, err := parseWinListing(badSub); err == nil {
+		t.Fatal("expected error for oversized listing subUnits")
+	}
+
+	// Trailing bytes rejected in v4 listing.
+	valid := buildWinListingV4(nil)
+	if _, err := parseWinListing(append(valid, 0x00)); err == nil {
+		t.Fatal("expected error for trailing bytes in v4 listing")
+	}
+
+	// Excessively deep tree listing rejected.
+	var deep []byte
+	for range maxWinTreeDepth + 2 {
+		deep = binary.LittleEndian.AppendUint32(deep, 1)
+	}
+	if _, err := parseWinTreeListing(deep, winVersion{3, 1}); err == nil {
+		t.Fatal("expected error for excessively deep tree listing")
+	}
+}
+
+func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
+	t.Parallel()
+	attr1 := binary.LittleEndian.AppendUint32(nil, 0x20)
+
+	writeArchive := func(t *testing.T, packListing func([]winEntry) []byte) Archive {
+		t.Helper()
+		var stream []byte
+		var entries []winEntry
+		for _, name := range []string{"a.txt", "b.txt"} {
+			metaOff := int64(len(stream))
+			data := []byte("data-" + name)
+			stream = append(stream, packWinRecord(t, recFirstMeta, []byte{0})...)
+			stream = append(stream, packWinRecord(t, attrFileAttributes, attr1)...)
+			stream = append(stream, packWinRecord(t, attrFileDataRaw, data)...)
+			entries = append(entries, winEntry{
+				path: "C:/" + name, name: name, timeMs: 1700000000000,
+				size: int64(len(data)), metaOffset: metaOff, state: 1,
+			})
+		}
+		stream = append(stream, packWinRecord(t, recDataEnd, nil)...)
+		listingOff := uint64(len(stream))
+		stream = append(stream, packListing(entries)...)
+		metaStart := uint64(len(stream))
+		stream = append(stream, packWinRecord(t, recConfig, buildWinConfigV52At(listingOff, nil))...)
+		stream = append(stream, packWinRecord(t, recEnd, nil)...)
+		stream = binary.LittleEndian.AppendUint64(stream, metaStart)
+		stream = append(stream, trailerFile[:]...)
+
+		p := filepath.Join(t.TempDir(), "ext.tib")
+		if err := os.WriteFile(p, wrapSingleWinVolume(stream, false), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arch, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { arch.Close() })
+		return arch
+	}
+
+	t.Run("corrupt-crc-extract-publishes-nothing", func(t *testing.T) {
+		t.Parallel()
+		arch := writeArchive(t, func(entries []winEntry) []byte {
+			rec := packWinRecord(t, recListing, buildWinListingV4(entries))
+			rec[len(rec)-1] ^= 0xFF
+			return rec
+		})
+		for _, limit := range []int{0, 1} {
+			dest := t.TempDir()
+			sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: limit})
+			if err == nil || !strings.Contains(err.Error(), "CRC-32") || sum.Extracted != 0 {
+				t.Fatalf("Extract(Limit:%d) = %+v, err = %v; want CRC-32 error and 0 extracted", limit, sum, err)
+			}
+			if ents, err := os.ReadDir(dest); err != nil || len(ents) != 0 {
+				t.Fatalf("Extract(Limit:%d) left entries in dest: %v (err=%v)", limit, ents, err)
+			}
+		}
+	})
+
+	t.Run("list-early-stop-on-corrupt-deflate-no-panic", func(t *testing.T) {
+		t.Parallel()
+		arch := writeArchive(t, func(entries []winEntry) []byte {
+			// Stored block with entry 1 followed by invalid BTYPE=11 (0x06).
+			payload := binary.LittleEndian.AppendUint32(nil, uint32(len(entries)))
+			payload = appendWinListingV4Entry(payload, entries[0], "")
+			n := uint16(len(payload))
+			rec := []byte{recListing, 0x00}
+			rec = binary.LittleEndian.AppendUint16(rec, n)
+			rec = binary.LittleEndian.AppendUint16(rec, ^n)
+			return append(append(rec, payload...), 0x06)
+		})
+		var first string
+		for item, err := range arch.(FileArchive).List(ListOptions{}) {
+			if err != nil {
+				t.Fatalf("unexpected error on first entry: %v", err)
+			}
+			first = item.Path
+			break
+		}
+		if first != "C:/a.txt" {
+			t.Fatalf("first listed path = %q, want C:/a.txt", first)
+		}
+	})
 }

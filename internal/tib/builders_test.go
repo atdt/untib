@@ -399,6 +399,10 @@ func encodeUTF16U32(s string) []byte {
 }
 
 func buildWinConfigV52(attrs []ConfigAttr) []byte {
+	return buildWinConfigV52At(0, attrs)
+}
+
+func buildWinConfigV52At(listingOff uint64, attrs []ConfigAttr) []byte {
 	var b []byte
 	b = binary.LittleEndian.AppendUint32(b, 5) // major
 	b = binary.LittleEndian.AppendUint32(b, 2) // minor
@@ -410,11 +414,16 @@ func buildWinConfigV52(attrs []ConfigAttr) []byte {
 	b = binary.LittleEndian.AppendUint32(b, 2)             // compression level
 	b = binary.LittleEndian.AppendUint64(b, 0)             // meta offset
 	b = binary.LittleEndian.AppendUint64(b, 0)             // enc data start
-	b = binary.LittleEndian.AppendUint64(b, 0)             // enc listing offset
-	b = append(b, 0)                                       // not encrypted
-	b = append(b, make([]byte, 16)...)                     // v5.0
-	b = append(b, make([]byte, 8)...)                      // v5.1
-	b = append(b, make([]byte, 24)...)                     // v5.2
+	b = binary.LittleEndian.AppendUint64(b, listingOff)    // enc listing offset
+	if listingOff != 0 {
+		b = append(b, 1)
+		b = binary.LittleEndian.AppendUint32(b, 0) // keyLen = 0 (unencrypted)
+	} else {
+		b = append(b, 0)
+	}
+	b = append(b, make([]byte, 16)...) // v5.0
+	b = append(b, make([]byte, 8)...)  // v5.1
+	b = append(b, make([]byte, 24)...) // v5.2
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(attrs)))
 	for _, a := range attrs {
 		b = append(b, encodeUTF16U32(a.Key)...)
@@ -444,24 +453,28 @@ func buildWinBlockMap(streamName string, streamSize uint64, blobs []struct {
 	return b
 }
 
+func appendWinListingV4Entry(dst []byte, e winEntry, shortName string) []byte {
+	dst = append(dst, encodeUTF16U32(e.path+"\x00")...)
+	var sub []byte
+	sub = append(sub, encodeUTF16U32(e.name)...)
+	sub = append(sub, encodeUTF16U32(shortName)...)
+	sub = binary.LittleEndian.AppendUint64(sub, e.timeMs)
+	sub = append(sub, make([]byte, 4)...)
+	sub = binary.LittleEndian.AppendUint64(sub, uint64(e.size))
+	sub = binary.LittleEndian.AppendUint64(sub, uint64(e.size)) // allocated
+	sub = binary.LittleEndian.AppendUint64(sub, uint64(e.metaOffset))
+	sub = binary.LittleEndian.AppendUint32(sub, e.flags)
+	sub = binary.LittleEndian.AppendUint64(sub, uint64(e.metaOffset))
+	sub = binary.LittleEndian.AppendUint32(sub, e.state)
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(len(sub)/2))
+	return append(dst, sub...)
+}
+
 func buildWinListingV4(entries []winEntry) []byte {
 	var b []byte
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(entries)))
 	for _, e := range entries {
-		b = append(b, encodeUTF16U32(e.path+"\x00")...)
-		var sub []byte
-		sub = append(sub, encodeUTF16U32(e.name)...)
-		sub = append(sub, encodeUTF16U32("")...) // short name
-		sub = binary.LittleEndian.AppendUint64(sub, e.timeMs)
-		sub = append(sub, make([]byte, 4)...)
-		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.size))
-		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.size)) // allocated
-		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.metaOffset))
-		sub = binary.LittleEndian.AppendUint32(sub, e.flags)
-		sub = binary.LittleEndian.AppendUint64(sub, uint64(e.metaOffset))
-		sub = binary.LittleEndian.AppendUint32(sub, e.state)
-		b = binary.LittleEndian.AppendUint32(b, uint32(len(sub)/2))
-		b = append(b, sub...)
+		b = appendWinListingV4Entry(b, e, "")
 	}
 	return b
 }
