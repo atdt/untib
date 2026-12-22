@@ -378,8 +378,8 @@ func (a *app) cmdInfo(args []string) error {
 	var verbose bool
 	var mapOff, mapEnd numFlag
 	fs.BoolVar(&verbose, "v", false, "show detailed metadata, config XML, and chunk map geometry")
-	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see FORMAT.md)")
-	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see FORMAT.md)")
+	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
+	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
@@ -614,8 +614,8 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	var mapOff, mapEnd, sizeFlag numFlag
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.IntVar(&partNum, "partition", 0, "rebuild only partition N from 'untib info'")
-	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see FORMAT.md)")
-	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see FORMAT.md)")
+	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
+	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
 	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for raw-map recovery or archives without size metadata; disables GPT reconstruction)")
 	fs.IntVar(&jobs, "jobs", runtime.GOMAXPROCS(0), "parallel workers for chunk decoding")
 

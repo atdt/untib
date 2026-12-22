@@ -126,7 +126,7 @@ go test ./...
 go test -race -short ./...
 ```
 
-[FORMAT.md](FORMAT.md) documents the on-disk `.tib` formats.
+[TIB_FORMAT.md](TIB_FORMAT.md) documents the on-disk `.tib` formats.
 
 ## License
 
