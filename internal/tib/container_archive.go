@@ -360,8 +360,8 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 	// Apply directory timestamps bottom-up so child writes do not overwrite them.
 	for i := len(dirTimes) - 1; i >= 0; i-- {
 		dt := dirTimes[i]
-		if err := x.chtimes(dt.components, dt.mtime, dt.mtime); err != nil {
-			warnf(opts.Warn, "%s: cannot set directory timestamp: %v", displayPath(dt.components), err)
+		if err := x.setModTime(dt.components, dt.mtime); err != nil {
+			warnf(opts.Warn, "%s: modification time not set: %v", displayPath(dt.components), err)
 		}
 	}
 

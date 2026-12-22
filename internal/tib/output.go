@@ -290,12 +290,21 @@ func (x *extractor) mkdirAll(components []string) error {
 	return x.root.MkdirAll(rel, 0o700)
 }
 
-func (x *extractor) chtimes(components []string, atime, mtime time.Time) error {
+// setModTime rejects times that overflow int64 nanoseconds, because
+// Root.Chtimes would silently set a different date.
+func setModTime(root *os.Root, rel string, mtime time.Time) error {
+	if !time.Unix(0, mtime.UnixNano()).Equal(mtime) {
+		return fmt.Errorf("%s is outside the supported range (1677 to 2262)", mtime.UTC().Format(time.RFC3339))
+	}
+	return root.Chtimes(rel, mtime, mtime)
+}
+
+func (x *extractor) setModTime(components []string, mtime time.Time) error {
 	rel, err := safeRelPath(components, x.windows)
 	if err != nil {
 		return err
 	}
-	return x.root.Chtimes(rel, atime, mtime)
+	return setModTime(x.root, rel, mtime)
 }
 
 func (x *extractor) skipIfExists(components []string, dispPath string) (bool, error) {
@@ -328,8 +337,8 @@ func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) err
 		return err
 	}
 	if !mtime.IsZero() {
-		if err := af.root.Chtimes(af.rel, mtime, mtime); err != nil {
-			warnf(x.warn, "%s: cannot set timestamps: %v", af.rel, err)
+		if err := setModTime(af.root, af.rel, mtime); err != nil {
+			warnf(x.warn, "%s: modification time not set: %v", af.rel, err)
 		}
 	}
 	x.totals.Extracted++

@@ -133,6 +133,11 @@ are separate from the DOS file attributes.
 | 4 | File contents |
 | 5 | Two i64 Unix millisecond timestamps. The first is the modification time. The second is often zero |
 
+Item modification times before 1970 can be stored 2^64 ticks of 100 ns
+too large. Values from 1833029933770955 (1601-01-01) through
+1844674407370955 (1970-01-01) have this offset. Subtract
+1844674407370955 to recover the signed Unix millisecond time.
+
 In trailer-based file backups the attribute ID is the record type.
 In container archives these IDs identify
 [nonresident attributes](#nonresident-attributes).

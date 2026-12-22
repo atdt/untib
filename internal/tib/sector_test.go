@@ -120,6 +120,48 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 	}
 }
 
+func TestExtractModTimeOutOfRange(t *testing.T) {
+	dest := t.TempDir()
+	var warnings []string
+	x, err := newExtractor(ExtractOptions{
+		Dest: dest,
+		Warn: func(msg string) { warnings = append(warnings, msg) },
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.root.Close()
+
+	for i, year := range []int{1601, 3427} {
+		comps := []string{"C:", fmt.Sprintf("%d.txt", year)}
+		mtime := time.Date(year, 1, 4, 0, 0, 0, 0, time.UTC)
+		before := time.Now().Add(-time.Minute)
+		af, err := x.createFile(comps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = x.commit(af, displayPath(comps), mtime)
+		af.close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(warnings) != i+1 || !strings.Contains(warnings[i], fmt.Sprintf("%d-01-04", year)) {
+			t.Fatalf("year %d: warnings = %q", year, warnings)
+		}
+		path := filepath.Join(dest, "C", comps[1])
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.ModTime(); got.Before(before) || got.After(time.Now().Add(time.Minute)) {
+			t.Errorf("year %d: file mtime = %v, want extraction time", year, got)
+		}
+		if err := x.setModTime([]string{"C:"}, mtime); err == nil {
+			t.Errorf("year %d: directory time accepted", year)
+		}
+	}
+}
+
 func TestRestoreBackupGPT(t *testing.T) {
 	const sectorSize = 512
 	const totalSectors = 100

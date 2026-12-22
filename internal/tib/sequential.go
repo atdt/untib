@@ -690,8 +690,8 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		})
 		for _, e := range dirs {
 			t := unixMilliUTC(e.timestampMs)
-			if err := x.chtimes(e.components, t, t); err != nil {
-				return err
+			if err := x.setModTime(e.components, t); err != nil {
+				warnf(x.warn, "%s: modification time not set: %v", displayPath(e.components), err)
 			}
 		}
 	}

@@ -36,9 +36,19 @@ func warnf(fn WarnFunc, format string, args ...any) {
 	}
 }
 
+// Stored times before 1970 can be too large by 2^64 ticks of 100 ns, which is
+// wrappedMilli in milliseconds.
+const (
+	wrappedMilli    = (1 << 64) / 10_000
+	wrappedMilliMin = wrappedMilli - 11_644_473_600_000 // 1601-01-01, FILETIME 0
+)
+
 func unixMilliUTC(ms uint64) time.Time {
 	if ms == 0 {
 		return time.Time{}
+	}
+	if ms >= wrappedMilliMin && ms <= wrappedMilli {
+		ms -= wrappedMilli
 	}
 	return time.UnixMilli(int64(ms)).UTC()
 }

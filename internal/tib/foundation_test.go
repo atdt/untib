@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/atdt/untib/internal/gost"
 )
@@ -1021,5 +1022,38 @@ func TestParseDiskParameters(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestUnixMilliUTC(t *testing.T) {
+	wrapped := func(tm time.Time) uint64 {
+		return uint64(tm.UnixMilli()*10_000) / 10_000
+	}
+	date := func(y int, m time.Month, d int) time.Time {
+		return time.Date(y, m, d, 18, 26, 37, 0, time.UTC)
+	}
+	epoch1601 := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name string
+		ms   uint64
+		want time.Time
+	}{
+		{"unset", 0, time.Time{}},
+		{"ordinary", uint64(date(2016, 7, 22).UnixMilli()), date(2016, 7, 22)},
+		{"far future", uint64(date(3427, 9, 25).UnixMilli()), date(3427, 9, 25)},
+		{"signed before 1970", uint64(date(1960, 1, 1).UnixMilli()), date(1960, 1, 1)},
+		{"wrapped FILETIME zero", wrapped(epoch1601), epoch1601},
+		{"wrapped 1601", wrapped(date(1601, 1, 4)), date(1601, 1, 4)},
+		{"wrapped 1617", wrapped(date(1617, 9, 12)), date(1617, 9, 12)},
+		{"wrapped 1969", wrapped(date(1969, 12, 31)), date(1969, 12, 31)},
+		{"below wrapped range", wrappedMilliMin - 1, time.UnixMilli(wrappedMilliMin - 1).UTC()},
+		{"above wrapped range", wrappedMilli + 1, time.UnixMilli(wrappedMilli + 1).UTC()},
+	} {
+		if got := unixMilliUTC(tt.ms); !got.Equal(tt.want) {
+			t.Errorf("%s: unixMilliUTC(%d) = %v, want %v", tt.name, tt.ms, got, tt.want)
+		}
+	}
+	if got := unixMilliUTC(uint64(time.Date(60056, 6, 1, 0, 2, 48, 0, time.UTC).UnixMilli())); !got.Truncate(time.Second).Equal(date(1601, 1, 4)) {
+		t.Errorf("60056-06-01T00:02:48Z decoded as %v, want %v", got, date(1601, 1, 4))
 	}
 }
