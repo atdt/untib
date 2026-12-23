@@ -65,6 +65,7 @@ var fsTypes = []struct {
 // tagged record.
 type DiskDescriptor struct {
 	Kind           string // "disk" or "partition"
+	Disk           int    // 1-based disk number within its slice (0 if unnumbered)
 	Partition      int    // 1-based partition number within its slice (0 for disk)
 	SectorSize     int64
 	HasSectorSize  bool
@@ -256,7 +257,7 @@ func hasDiskDescriptorTags(tags map[uint16][]byte) bool {
 	return false
 }
 
-func decodeDiskDescriptor(tags map[uint16][]byte) (DiskDescriptor, error) {
+func decodeDiskDescriptor(tags map[uint16][]byte, kind string) (DiskDescriptor, error) {
 	sectorSize, hasSectorSize, err := tagUint(tags, tagSectorSize)
 	if err != nil {
 		return DiskDescriptor{}, err
@@ -278,9 +279,11 @@ func decodeDiskDescriptor(tags map[uint16][]byte) (DiskDescriptor, error) {
 		}
 	}
 
-	kind := "partition"
-	if _, ok := tags[tagDisk]; ok {
-		kind = "disk"
+	if kind == "" {
+		kind = "partition"
+		if _, ok := tags[tagDisk]; ok {
+			kind = "disk"
+		}
 	}
 	var drive string
 	var used int64
@@ -340,7 +343,7 @@ func parseDiskParameters(data []byte) (DiskParameters, error) {
 			return nil
 		}
 		if hasDiskDescriptorTags(tags) {
-			desc, err := decodeDiskDescriptor(tags)
+			desc, err := decodeDiskDescriptor(tags, "")
 			if err != nil {
 				return err
 			}

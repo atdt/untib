@@ -1,0 +1,57 @@
+{
+ "slice": 1,
+ "root": "/mnt/src/tree",
+ "entries": [
+  {
+   "path": "",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 12,
+   "nlink": 2,
+   "mtime_ns": 1700000120000000000,
+   "ctime_ns": 1797969693053287023
+  },
+  {
+   "path": "hello.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 13,
+   "nlink": 1,
+   "mtime_ns": 1700000060000000000,
+   "ctime_ns": 1797969693053287023,
+   "size": 43,
+   "sha256": "0aac303ca44bba6ce027cce90b330e573e0b63c208e1a756b42a634bac084309",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     43
+    ]
+   ]
+  },
+  {
+   "path": "keep.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 14,
+   "nlink": 1,
+   "mtime_ns": 1700000000000000000,
+   "ctime_ns": 1797969693053287023,
+   "size": 3988,
+   "sha256": "c5f7cc772983ab79523be46dfb63d4061683a15ed45100cf855f92dd56983cdf",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     3988
+    ]
+   ]
+  }
+ ]
+}

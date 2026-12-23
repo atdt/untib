@@ -1,12 +1,12 @@
 # untib
 
-Read, extract, and mount Acronis True Image `.tib` backups without
-Acronis software. `untib` opens archives read-only and never modifies
-`.tib` files.
+Read, extract, and mount Acronis True Image `.tib` and `.tibx` backups
+without Acronis software. `untib` opens archives read-only and never
+modifies archive files.
 
-Supports disk and partition images, file-level backups (Windows and
-macOS), split multi-volume archives, incremental and differential
-chains, and encrypted archives. `.tibx` archives are not supported.
+Supports disk and partition images, file-level backups (Windows, Linux,
+and macOS), split multi-volume archives, incremental and differential
+chains, and encrypted archives.
 
 ## Install
 
@@ -30,12 +30,12 @@ go install github.com/atdt/untib/cmd/untib@latest
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 | `untib version` | Print the version string |
 
-Start with `untib info backup.tib` to check whether an archive is a disk
-image or a file-level backup and to find slice and partition numbers (a
-*slice* is one point-in-time backup in a full/incremental chain). Pass
-the `.tib` file for the backup you want (or volume 1 of a split backup);
-`untib` discovers the remaining volumes of a split archive or earlier
-slices in the chain automatically.
+Start with `untib info backup.tib` (or `backup.tibx`) to check whether
+an archive is a disk image or a file-level backup and to find slice,
+disk, and partition numbers (a *slice* is one point-in-time backup in a
+full/incremental chain). Pass any volume of a split archive or the
+backup you want; `untib` discovers the remaining volumes of a split
+archive or earlier slices in the chain automatically.
 
 For disk images, use `rebuild` with `7z` if you have disk space for the
 used data; use `serve` if you are on Linux (or a Linux VM / WSL2) and
@@ -48,10 +48,15 @@ Write a sparse raw image of a disk or a single partition:
 ```sh
 untib rebuild backup.tib disk.img
 untib rebuild -partition 2 backup.tib data.img
+untib rebuild -disk 2 backup.tibx disk2.img
 ```
 
-Without `-partition`, `rebuild` writes the whole disk (or the sole
-partition in a single-partition backup). On a filesystem that supports
+Without `-disk` or `-partition`, `rebuild` writes the whole disk (or the
+sole partition when no disk image is present). For a partial disk backup
+that stores only selected partitions, pass `-partition N` to write just
+that partition instead of the whole disk with omitted partitions zeroed.
+For a multi-disk `.tibx` backup, pass `-disk N` (from `untib info`) to
+choose which disk to rebuild or serve. On a filesystem that supports
 sparse files (such as ext4, APFS, or NTFS; not FAT32 or exFAT), the
 image occupies roughly the `used` size shown by `untib info`.
 
@@ -126,7 +131,8 @@ go test ./...
 go test -race -short ./...
 ```
 
-[TIB_FORMAT.md](TIB_FORMAT.md) documents the on-disk `.tib` formats.
+[TIB_FORMAT.md](TIB_FORMAT.md) documents the on-disk `.tib` formats and
+[TIBX_FORMAT.md](TIBX_FORMAT.md) documents the `.tibx` format.
 
 ## License
 

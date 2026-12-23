@@ -1,4 +1,4 @@
-// Package tib reads Acronis True Image .tib archives.
+// Package tib reads Acronis True Image .tib and .tibx archives.
 package tib
 
 import (
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"slices"
 	"time"
 )
 
@@ -60,6 +59,26 @@ func requirePassword(fn PasswordFunc, method string) (string, error) {
 	return fn(method)
 }
 
+// resolvePassword requests a password for an encrypted archive or stream.
+// When required is false, a nil PasswordFunc or empty password returns skipped=true.
+func resolvePassword(fn PasswordFunc, method string, required bool) (pw string, skipped bool, err error) {
+	if required {
+		pw, err = requirePassword(fn, method)
+		return pw, false, err
+	}
+	if fn == nil {
+		return "", true, nil
+	}
+	pw, err = fn(method)
+	if err != nil {
+		return "", false, err
+	}
+	if pw == "" {
+		return "", true, nil
+	}
+	return pw, false, nil
+}
+
 // cachePassword wraps fn so a prompt or password lookup happens at most once
 // across slices in a chain.
 func cachePassword(fn PasswordFunc) PasswordFunc {
@@ -106,7 +125,7 @@ type DiskArchive interface {
 // SupportsEncryption reports whether a is a format that supports Acronis encryption.
 func SupportsEncryption(a Archive) bool {
 	switch a.(type) {
-	case *trailerArchive, *containerArchive:
+	case *trailerArchive, *containerArchive, *tibxArchive:
 		return true
 	default:
 		return false
@@ -152,8 +171,11 @@ func Open(path string) (Archive, error) {
 			}
 			return openSequentialArchive(found)
 		}
+		if head[0] == tibxPageMagic && head[2] == 0 && head[3] == 0 && isTibxVolume(path) {
+			return openTibxArchive(path)
+		}
 	}
-	return nil, fmt.Errorf("%s: not a .tib volume this tool reads (first bytes %x)", path, head)
+	return nil, fmt.Errorf("%s: not a .tib or .tibx volume this tool reads (first bytes %x)", path, head)
 }
 
 // MapRange identifies an explicit byte range [Offset, End) of a raw chunk map.
@@ -204,6 +226,7 @@ type ExtractSummary struct {
 // DiskOptions controls random-access reads over a disk or partition image.
 type DiskOptions struct {
 	Slice     int
+	Disk      int
 	Partition int
 	Password  PasswordFunc
 	Warn      WarnFunc
@@ -213,6 +236,7 @@ type DiskOptions struct {
 type RebuildOptions struct {
 	Output    string
 	Slice     int
+	Disk      int
 	Partition int
 	Size      *int64 // non-nil to supply a missing image size (disables GPT reconstruction)
 	Jobs      int    // <= 1 runs sequentially
@@ -286,6 +310,17 @@ const (
 	LayoutTrailer InfoLayout = iota
 	LayoutContainer
 	LayoutSequential
+	LayoutTibx
+)
+
+// ArchiveKind identifies whether an archive holds files, disk images, or
+// another (or mixed) backup type.
+type ArchiveKind uint8
+
+const (
+	KindUnknown ArchiveKind = iota
+	KindFile
+	KindDisk
 )
 
 // MapInfo pairs a slice-directory map entry with its decoded chunk map when verbose.
@@ -324,30 +359,26 @@ type SliceInfo struct {
 
 // InfoReport is the structured result of Archive.Info.
 type InfoReport struct {
-	Layout           InfoLayout
-	Format           string
-	Magic            uint32
-	BlockSize        uint32
-	HasHeaderCheck   bool
-	HeaderChecksumOK bool
-	Volumes          []VolumeInfo
-	UnmatchedVolumes []string
-	Encryption       string
-	PasswordOnly     bool
-	Slices           []SliceInfo
+	Layout            InfoLayout
+	Kind              ArchiveKind
+	Format            string
+	Magic             uint32
+	BlockSize         uint32
+	HasHeaderCheck    bool
+	HeaderChecksumOK  bool
+	Volumes           []VolumeInfo
+	UnmatchedVolumes  []string
+	Encryption        string
+	EncryptionSkipped bool
+	PasswordOnly      bool
+	Slices            []SliceInfo
 }
 
 // SkippedEncryption returns the encryption method if Info skipped decrypting at
-// least one slice.
+// least one slice or catalog.
 func (r *InfoReport) SkippedEncryption() string {
-	if r.Encryption != "" {
-		if r.Layout == LayoutContainer {
-			if len(r.Slices) == 0 {
-				return r.Encryption
-			}
-		} else if !slices.ContainsFunc(r.Slices, func(s SliceInfo) bool { return len(s.Maps) > 0 }) {
-			return r.Encryption
-		}
+	if r.EncryptionSkipped && r.Encryption != "" {
+		return r.Encryption
 	}
 	for _, s := range r.Slices {
 		if s.EncryptionSkipped && s.Encryption != "" {

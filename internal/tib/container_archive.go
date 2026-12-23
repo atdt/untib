@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 func findContainerMetadataPath(vol1Path string) (string, error) {
@@ -129,18 +128,9 @@ func (a *containerArchive) loadCatalog(pwFn PasswordFunc, needData, optional boo
 		if !us.encrypted || us.unlocked() {
 			return false, nil
 		}
-		if optional && cached == nil {
-			return true, nil
-		}
-		pw, err := requirePassword(cached, us.method)
-		if err != nil {
-			return false, err
-		}
-		if pw == "" {
-			if optional {
-				return true, nil
-			}
-			return false, ErrWrongPassword
+		pw, skipped, err := resolvePassword(cached, us.method, !optional)
+		if err != nil || skipped {
+			return skipped, err
 		}
 		if err := us.unlock(pw); err != nil {
 			return false, err
@@ -185,6 +175,7 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	}
 	rep := &InfoReport{
 		Layout:           LayoutContainer,
+		Kind:             KindFile,
 		Format:           "container",
 		Magic:            magicA2B9,
 		BlockSize:        a.cont.blockSize,
@@ -200,6 +191,7 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		return nil, err
 	}
 	if skipped {
+		rep.EncryptionSkipped = true
 		return rep, nil
 	}
 
@@ -290,82 +282,36 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 	cr := newContentReader(a.dataStream)
 	cr.ctx = ctx
 
-	type dirTime struct {
-		components []string
-		mtime      time.Time
-	}
-	var dirTimes []dirTime
-
-	extractFile := func(e resolvedEntry) error {
-		if skip, err := x.skipIfExists(e.components, e.path); err != nil || skip {
-			return err
+	entries := make([]extractEntry, len(sl.entries))
+	for i, e := range sl.entries {
+		ee := extractEntry{
+			components: e.components,
+			path:       e.path,
+			mtime:      e.info.mtime,
 		}
-		af, err := x.createFile(e.components)
-		if err != nil {
-			return err
-		}
-		defer af.close()
-
-		onNamed := func(name string) { x.skipNamedStream(e.path, name) }
-		if err := cr.extractFile(sl, e, af.file, onNamed); err != nil {
-			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return err
-			}
-			return fmt.Errorf("%s: %w", e.path, err)
-		}
-		reportSkippedXattrs(cr, x, e)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return x.commit(af, e.path, e.info.mtime)
-	}
-
-	for _, e := range sl.entries {
-		if err := ctx.Err(); err != nil {
-			return x.summary(), err
-		}
-		if x.full() {
-			break
-		}
-		if !x.wants(e.path) {
-			continue
-		}
-
 		switch e.info.itemType {
 		case itemTypeDir:
-			if err := x.mkdirAll(e.components); err != nil {
-				return x.summary(), err
-			}
-			reportSkippedXattrs(cr, x, e)
-			if !e.info.mtime.IsZero() {
-				dirTimes = append(dirTimes, dirTime{components: e.components, mtime: e.info.mtime})
-			}
-
+			ee.kind = "dir"
+			ee.afterMeta = func() { reportSkippedXattrs(cr, x, e) }
 		case itemTypeRegular, itemTypeRegularAlt:
-			if err := extractFile(e); err != nil {
-				return x.summary(), err
+			ee.kind = "file"
+			ee.write = func(f *os.File) error {
+				onNamed := func(name string) { x.skipNamedStream(e.path, name) }
+				return cr.extractFile(sl, e, f, onNamed)
 			}
-
+			ee.afterMeta = func() { reportSkippedXattrs(cr, x, e) }
 		case itemTypeSymlink:
-			x.skip(e.path, "symbolic links are not extracted")
+			ee.skipReason = "symbolic links are not extracted"
 		case itemTypeBlockDev, itemTypeCharDev:
-			x.skip(e.path, "device nodes are not extracted")
+			ee.skipReason = "device nodes are not extracted"
 		case itemTypeFIFO, itemTypeSocket:
-			x.skip(e.path, "special files are not extracted")
+			ee.skipReason = "special files are not extracted"
 		default:
-			x.skip(e.path, fmt.Sprintf("unsupported item type %d", e.info.itemType))
+			ee.skipReason = fmt.Sprintf("unsupported item type %d", e.info.itemType)
 		}
+		entries[i] = ee
 	}
-
-	// Apply directory timestamps bottom-up so child writes do not overwrite them.
-	for i := len(dirTimes) - 1; i >= 0; i-- {
-		dt := dirTimes[i]
-		if err := x.setModTime(dt.components, dt.mtime); err != nil {
-			warnf(opts.Warn, "%s: modification time not set: %v", displayPath(dt.components), err)
-		}
-	}
-
-	return x.summary(), nil
+	return x.extractEntries(ctx, entries)
 }
 
 func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry) {

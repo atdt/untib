@@ -750,3 +750,66 @@ func TestCLIListLimitStopsBeforeNextEntry(t *testing.T) {
 		t.Fatalf("expected list -slice 1 -limit 2 to fail on bad second entry")
 	}
 }
+
+func TestCLITibxCommands(t *testing.T) {
+	fix := fixturesDir(t)
+
+	// Info without password on encrypted .tibx shows cipher name, slices, and hint.
+	encDisk := filepath.Join(fix, "tibx-gpt-disk-aes256-gcm-password-tibpass.tibx")
+	code, out, errOut := runCLI("", nil, "info", encDisk)
+	if code != 0 {
+		t.Fatalf("info locked failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(out, "encryption: aes256-gcm (pass -password to list partitions)") || !strings.Contains(out, "slice 1: full") {
+		t.Fatalf("unexpected locked info:\n%s", out)
+	}
+
+	// Info with password unlocks and shows numbered disks and partitions.
+	code, out, errOut = runCLI("", nil, "info", "-password", "tibpass", encDisk)
+	if code != 0 {
+		t.Fatalf("info unlocked failed (%d): %s", code, errOut)
+	}
+	if !strings.Contains(out, "disk 1:") || !strings.Contains(out, "partition 1:") {
+		t.Fatalf("unexpected unlocked info:\n%s", out)
+	}
+
+	// Verify prints chunk count for disk .tibx.
+	code, out, errOut = runCLI("", nil, "verify", "-password", "tibpass", encDisk)
+	if code != 0 || !strings.Contains(out, "archive: valid") || !strings.Contains(out, "chunks: 47") {
+		t.Fatalf("verify disk .tibx: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Multi-disk rebuild requires -disk or -partition, rejects combining both, succeeds with -disk 2.
+	twoDisks := filepath.Join(fix, "tibx-two-disks.tibx")
+	code, _, errOut = runCLI("", nil, "rebuild", twoDisks, filepath.Join(t.TempDir(), "a.img"))
+	if code == 0 || !strings.Contains(errOut, "-disk") {
+		t.Fatalf("expected multi-disk error, got code=%d err=%q", code, errOut)
+	}
+	code, _, errOut = runCLI("", nil, "rebuild", "-disk", "1", "-partition", "1", twoDisks, filepath.Join(t.TempDir(), "b.img"))
+	if code == 0 || !strings.Contains(errOut, "cannot combine") {
+		t.Fatalf("expected combine error, got code=%d err=%q", code, errOut)
+	}
+	outImg := filepath.Join(t.TempDir(), "disk2.img")
+	code, out, errOut = runCLI("", nil, "rebuild", "-disk", "2", twoDisks, outImg)
+	if code != 0 || !strings.Contains(out, "wrote ") {
+		t.Fatalf("rebuild -disk 2 failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// -map-offset/-map-end rejected cleanly on .tibx.
+	code, _, errOut = runCLI("", nil, "info", "-map-offset", "0", "-map-end", "16", twoDisks)
+	if code == 0 || !strings.Contains(errOut, ".tibx") {
+		t.Fatalf("expected -map-offset error on .tibx, got code=%d err=%q", code, errOut)
+	}
+
+	// File-level list and extract on .tibx.
+	linuxFiles := filepath.Join(fix, "tibx-linux-files.tibx")
+	code, out, errOut = runCLI("", nil, "list", "-slice", "1", "-match", "back\\slash", linuxFiles)
+	if code != 0 || !strings.Contains(out, `sda1/tree/back\slash.txt`) {
+		t.Fatalf("list .tibx failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	dest := t.TempDir()
+	code, out, errOut = runCLI("", nil, "extract", "-slice", "1", "-match", "hello.txt", linuxFiles, dest)
+	if code != 0 || !strings.Contains(out, "extracted files: 1") {
+		t.Fatalf("extract .tibx failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}

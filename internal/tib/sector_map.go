@@ -104,7 +104,7 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool, error) {
 	if !ok {
 		return SliceMap{}, false, fmt.Errorf("map range 0x%x+0x%x overflows", offset, length)
 	}
-	desc, err := decodeDiskDescriptor(tags)
+	desc, err := decodeDiskDescriptor(tags, "")
 	if err != nil {
 		return SliceMap{}, false, err
 	}

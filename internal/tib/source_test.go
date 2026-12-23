@@ -3,7 +3,6 @@ package tib
 import (
 	"bytes"
 	"compress/bzip2"
-	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -56,6 +55,16 @@ var (
 		{14372, 14373, "ext4 block bitmap"},
 		{14404, 14405, "ext4 inode bitmap"},
 	}
+	tibxGPTOmitted = []omitted{
+		{12936, 13039, "free NTFS clusters 1361-1373 holding stale data"},
+		{14335, 14335, "NTFS backup boot sector"},
+		{14372, 14373, "ext4 block bitmap"},
+		{14404, 14405, "ext4 inode bitmap"},
+	}
+	mbrNoPart2Omitted = []omitted{
+		{18494, 18494, "NTFS backup boot sector"},
+		{18495, 28734, "FAT16 partition, removed from partition table"},
+	}
 )
 
 // TestRebuildMatchesSource rebuilds each disk-image fixture and compares it
@@ -69,49 +78,102 @@ func TestRebuildMatchesSource(t *testing.T) {
 		gptChanged = "source-gpt-disk-changed.img.bz2"
 		seSplit    = "source-se-split-disk.img.bz2"
 	)
+
+	// Derived source disks for multi-slice .tibx fixtures.
+	mbrDiff2 := func(t *testing.T) []byte {
+		base := sourceDisk(t, mbr)
+		changed := bytes.Clone(sourceDisk(t, mbrChanged))
+		copy(changed[3531*512:3539*512], base[3531*512:3539*512])
+		return changed
+	}
+	mbrNoPart2 := func(t *testing.T) []byte {
+		changed := bytes.Clone(sourceDisk(t, mbrChanged))
+		clear(changed[462:478])
+		return changed
+	}
+
 	cases := []struct {
 		name, file, pw string
 		slice          int
+		disk           int
+		partition      int
 		source         string
+		sourceFn       func(t *testing.T) []byte
 		// Sector range of the source that the rebuild covers; sectors 0
 		// means the whole disk.
 		start, sectors int
 		omitted        []omitted
 	}{
-		{"4468-whole-disk", "whole-disk.tib", "", 0, mbr, 0, 0, mbrOmitted},
-		{"4468-split", "whole-disk-split-64kb-volume1.tib", "", 0, mbr, 0, 0, mbrOmitted},
-		{"4468-incremental-s1", "whole-disk-incremental.tib", "", 1, mbr, 0, 0, mbrOmitted},
-		{"4468-incremental-s2", "whole-disk-incremental.tib", "", 2, mbrChanged, 0, 0, mbrOmitted},
-		{"4468-aes256", "whole-disk-aes256-password-tibpass.tib", "tibpass", 0, mbr, 0, 0, mbrOmitted},
-		{"fat16-uncompressed", "fat16-partition-no-compression.tib", "", 0, mbr, 18495, 10240, fat16PartitionOmitted},
-		{"fat16-max-compression", "fat16-partition-maximum-compression.tib", "", 0, mbr, 18495, 10240, fat16PartitionOmitted},
-		{"fat16-pw-only", "fat16-partition-password-tibpass.tib", "", 0, mbr, 18495, 10240, fat16PartitionOmitted},
-		{"ntfs-partition", "ntfs-partition.tib", "", 0, mbr, 63, 18432, []omitted{{18431, 18431, "NTFS backup boot sector"}}},
-		{"8f5c-partition", "fat16-partition-se.tib", "", 0, mbr, 18495, 10240, fat16PartitionOmitted},
-		{"8f5c-split", "disk-se-split-64kb1.tib", "", 0, seSplit, 0, 0, []omitted{{96, 96, "second FAT, used part"}}},
-		{"win-whole-disk", "windows-whole-disk.tib", "", 0, mbr, 0, 0, mbrOmitted},
-		{"win-whole-disk-inc-s1", "windows-whole-disk-incremental.tib", "", 1, mbr, 0, 0, mbrOmitted},
-		{"win-whole-disk-inc-s2", "windows-whole-disk-incremental.tib", "", 2, mbrChanged, 0, 0, mbrOmitted},
-		{"win-whole-disk-aes256", "windows-whole-disk-aes256-password-tibpass.tib", "tibpass", 0, mbr, 0, 0, mbrOmitted},
-		{"win-wide-map", "windows-whole-disk-wide-map.tib", "", 0, mbr, 0, 0, mbrOmitted},
-		{"win-sector-by-sector", "windows-whole-disk-sector-by-sector.tib", "", 0, mbr, 0, 0, nil},
-		{"win-ntfs-partition", "windows-ntfs-partition.tib", "", 0, mbr, 0, 0, []omitted{
+		{name: "4468-whole-disk", file: "whole-disk.tib", source: mbr, omitted: mbrOmitted},
+		{name: "4468-split", file: "whole-disk-split-64kb-volume1.tib", source: mbr, omitted: mbrOmitted},
+		{name: "4468-incremental-s1", file: "whole-disk-incremental.tib", slice: 1, source: mbr, omitted: mbrOmitted},
+		{name: "4468-incremental-s2", file: "whole-disk-incremental.tib", slice: 2, source: mbrChanged, omitted: mbrOmitted},
+		{name: "4468-aes256", file: "whole-disk-aes256-password-tibpass.tib", pw: "tibpass", source: mbr, omitted: mbrOmitted},
+		{name: "fat16-uncompressed", file: "fat16-partition-no-compression.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "fat16-max-compression", file: "fat16-partition-maximum-compression.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "fat16-pw-only", file: "fat16-partition-password-tibpass.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "ntfs-partition", file: "ntfs-partition.tib", source: mbr, start: 63, sectors: 18432, omitted: []omitted{{18431, 18431, "NTFS backup boot sector"}}},
+		{name: "8f5c-partition", file: "fat16-partition-se.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "8f5c-split", file: "disk-se-split-64kb1.tib", source: seSplit, omitted: []omitted{{96, 96, "second FAT, used part"}}},
+		{name: "win-whole-disk", file: "windows-whole-disk.tib", source: mbr, omitted: mbrOmitted},
+		{name: "win-whole-disk-inc-s1", file: "windows-whole-disk-incremental.tib", slice: 1, source: mbr, omitted: mbrOmitted},
+		{name: "win-whole-disk-inc-s2", file: "windows-whole-disk-incremental.tib", slice: 2, source: mbrChanged, omitted: mbrOmitted},
+		{name: "win-whole-disk-aes256", file: "windows-whole-disk-aes256-password-tibpass.tib", pw: "tibpass", source: mbr, omitted: mbrOmitted},
+		{name: "win-wide-map", file: "windows-whole-disk-wide-map.tib", source: mbr, omitted: mbrOmitted},
+		{name: "win-sector-by-sector", file: "windows-whole-disk-sector-by-sector.tib", source: mbr},
+		{name: "win-ntfs-partition", file: "windows-ntfs-partition.tib", source: mbr, omitted: []omitted{
 			{18494, 18494, "NTFS backup boot sector"},
 			{18495, 28734, "FAT16 partition, not in the backup"},
 		}},
-		{"win-gpt-disk", "windows-gpt-disk.tib", "", 0, gpt, 0, 0, gpt2014Omitted},
-		{"win-gpt-diff-s1", "windows-gpt-disk-differential.tib", "", 1, gpt, 0, 0, gpt2014Omitted},
-		{"win-gpt-diff-s2", "windows-gpt-disk-differential.tib", "", 2, gptChanged, 0, 0, gpt2014Omitted},
-		{"win-gpt-split", "windows-gpt-disk-split-64kb-volume1.tib", "", 0, gpt, 0, 0, gpt2018Omitted},
-		{"win-gpt-aes256", "windows-gpt-disk-aes256-pbkdf2-password-tibpass.tib", "tibpass", 0, gpt, 0, 0, gpt2018Omitted},
-		{"win-gpt-aes256-inc-s1", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 1, gpt, 0, 0, gpt2018Omitted},
-		{"win-gpt-aes256-inc-s2", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", "tibpass", 2, gptChanged, 0, 0, gpt2018Omitted},
-		{"win-gpt-gost", "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", "tibpass", 0, gpt, 0, 0, gpt2018Omitted},
+		{name: "win-gpt-disk", file: "windows-gpt-disk.tib", source: gpt, omitted: gpt2014Omitted},
+		{name: "win-gpt-diff-s1", file: "windows-gpt-disk-differential.tib", slice: 1, source: gpt, omitted: gpt2014Omitted},
+		{name: "win-gpt-diff-s2", file: "windows-gpt-disk-differential.tib", slice: 2, source: gptChanged, omitted: gpt2014Omitted},
+		{name: "win-gpt-split", file: "windows-gpt-disk-split-64kb-volume1.tib", source: gpt, omitted: gpt2018Omitted},
+		{name: "win-gpt-aes256", file: "windows-gpt-disk-aes256-pbkdf2-password-tibpass.tib", pw: "tibpass", source: gpt, omitted: gpt2018Omitted},
+		{name: "win-gpt-aes256-inc-s1", file: "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", pw: "tibpass", slice: 1, source: gpt, omitted: gpt2018Omitted},
+		{name: "win-gpt-aes256-inc-s2", file: "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", pw: "tibpass", slice: 2, source: gptChanged, omitted: gpt2018Omitted},
+		{name: "win-gpt-gost", file: "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", pw: "tibpass", source: gpt, omitted: gpt2018Omitted},
+
+		// .tibx disk and partition fixtures.
+		{name: "tibx-gpt-split-raw", file: "tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass.tibx", pw: "tibpass", source: gpt, omitted: tibxGPTOmitted},
+		{name: "tibx-gpt-split-raw-from-vol2", file: "tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass-0002.tibx", pw: "tibpass", source: gpt, omitted: tibxGPTOmitted},
+		{name: "tibx-gpt-aes192-lz4", file: "tibx-gpt-disk-aes192-lz4-password-tibpass.tibx", pw: "tibpass", source: gpt, omitted: tibxGPTOmitted},
+		{name: "tibx-gpt-aes256-gcm", file: "tibx-gpt-disk-aes256-gcm-password-tibpass.tibx", pw: "tibpass", source: gpt, omitted: tibxGPTOmitted},
+		{name: "tibx-gpt-aes128-lsm", file: "tibx-gpt-disk-aes128-lsm-password-tibpass.tibx", pw: "tibpass", source: gpt, omitted: tibxGPTOmitted},
+		{name: "tibx-gpt-sector-by-sector", file: "tibx-gpt-disk-sector-by-sector.tibx", source: gpt},
+		{name: "tibx-two-disks-d1", file: "tibx-two-disks.tibx", disk: 1, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-two-disks-d2", file: "tibx-two-disks.tibx", disk: 2, source: gpt, omitted: tibxGPTOmitted},
+		{name: "tibx-two-disks-part2", file: "tibx-two-disks.tibx", partition: 2, source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "tibx-mbr-arch-v7", file: "tibx-mbr-disk-arch-v7.tibx", source: mbr, omitted: mbrOmitted},
+		{name: "tibx-fat16-disk", file: "tibx-fat16-partition.tibx", source: mbr, omitted: []omitted{
+			{63, 18494, "NTFS partition, not in the backup"},
+			{18536, 18539, "second FAT, used part"},
+		}},
+		{name: "tibx-fat16-part", file: "tibx-fat16-partition.tibx", partition: 1, source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "tibx-mbr-inc-s1", file: "tibx-mbr-disk-incremental.tibx", slice: 1, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-mbr-inc-s2", file: "tibx-mbr-disk-incremental.tibx", slice: 2, source: mbrChanged, omitted: mbrOmitted},
+		{name: "tibx-mbr-inc-s3", file: "tibx-mbr-disk-incremental.tibx", slice: 3, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-mbr-chain-s1", file: "tibx-mbr-disk-full-diff-diff-full.tibx", slice: 1, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-mbr-chain-s2", file: "tibx-mbr-disk-full-diff-diff-full.tibx", slice: 2, source: mbrChanged, omitted: mbrOmitted},
+		{name: "tibx-mbr-chain-s3", file: "tibx-mbr-disk-full-diff-diff-full.tibx", slice: 3, sourceFn: mbrDiff2, omitted: mbrOmitted},
+		{name: "tibx-mbr-chain-s4", file: "tibx-mbr-disk-full-diff-diff-full.tibx", slice: 4, source: mbrChanged, omitted: mbrOmitted},
+		{name: "tibx-mbr-deleted-s1", file: "tibx-mbr-disk-full-diff-diff-full-diff1-deleted.tibx", slice: 1, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-mbr-deleted-s2", file: "tibx-mbr-disk-full-diff-diff-full-diff1-deleted-0003.tibx", slice: 2, sourceFn: mbrDiff2, omitted: mbrOmitted},
+		{name: "tibx-mbr-deleted-s3", file: "tibx-mbr-disk-full-diff-diff-full-diff1-deleted.tibx", slice: 3, source: mbrChanged, omitted: mbrOmitted},
+		{name: "tibx-mbr-combo-s1", file: "tibx-mbr-disk-aes192-gcm-combo-password-tibpass.tibx", pw: "tibpass", slice: 1, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-mbr-combo-s2", file: "tibx-mbr-disk-aes192-gcm-combo-password-tibpass.tibx", pw: "tibpass", slice: 2, sourceFn: mbrNoPart2, omitted: mbrNoPart2Omitted},
+		{name: "tibx-mbr-combo-s3", file: "tibx-mbr-disk-aes192-gcm-combo-password-tibpass.tibx", pw: "tibpass", slice: 3, source: mbr, omitted: mbrOmitted},
+		{name: "tibx-mbr-combo-s4", file: "tibx-mbr-disk-aes192-gcm-combo-password-tibpass.tibx", pw: "tibpass", slice: 4, sourceFn: mbrNoPart2, omitted: mbrNoPart2Omitted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			want := sourceDisk(t, tc.source)
+			var want []byte
+			if tc.sourceFn != nil {
+				want = tc.sourceFn(t)
+			} else {
+				want = sourceDisk(t, tc.source)
+			}
 			if tc.sectors != 0 {
 				want = want[tc.start*512 : (tc.start+tc.sectors)*512]
 			}
@@ -121,11 +183,16 @@ func TestRebuildMatchesSource(t *testing.T) {
 				t.Fatalf("Open: %v", err)
 			}
 			defer arch.Close()
-			opts := RebuildOptions{Output: filepath.Join(t.TempDir(), "disk.img"), Slice: tc.slice}
+			opts := RebuildOptions{
+				Output:    filepath.Join(t.TempDir(), "disk.img"),
+				Slice:     tc.slice,
+				Disk:      tc.disk,
+				Partition: tc.partition,
+			}
 			if tc.pw != "" {
 				opts.Password = StaticPassword(tc.pw)
 			}
-			if _, err := arch.(DiskArchive).Rebuild(context.Background(), opts); err != nil {
+			if _, err := arch.(DiskArchive).Rebuild(t.Context(), opts); err != nil {
 				t.Fatalf("Rebuild: %v", err)
 			}
 			got, err := os.ReadFile(opts.Output)

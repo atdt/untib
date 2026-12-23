@@ -2,12 +2,15 @@ package tib
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -45,12 +48,72 @@ func safeRelPath(components []string, windows bool) (string, error) {
 	if windows && isDrive(parts[0]) {
 		parts[0] = parts[0][:1]
 	}
+	bad := "/\x00"
+	if windows {
+		bad = `/\` + "\x00"
+	}
 	for _, p := range parts {
-		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\\x00") {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, bad) {
 			return "", fmt.Errorf("unsafe archive path component %q in %q", p, components)
 		}
 	}
 	return strings.Join(parts, "/"), nil
+}
+
+func percentByte(s string) (byte, bool) {
+	if len(s) < 3 || s[0] != '%' {
+		return 0, false
+	}
+	var b [1]byte
+	_, err := hex.Decode(b[:], []byte(s[1:3]))
+	return b[0], err == nil
+}
+
+// Escape literal %XX sequences too, so they cannot collide with encoded names.
+func encodeWindowsComponent(s string) (string, bool) {
+	var b strings.Builder
+	start := 0
+	for i := range len(s) {
+		c := s[i]
+		_, escape := percentByte(s[i:])
+		trailing := i == len(s)-1 && (c == '.' || c == ' ')
+		if escape || trailing || c < 0x20 || strings.IndexByte(`\<>:"|?*`, c) >= 0 {
+			b.WriteString(s[start:i])
+			fmt.Fprintf(&b, "%%%02X", c)
+			start = i + 1
+		}
+	}
+	if start != 0 {
+		b.WriteString(s[start:])
+		s = b.String()
+	}
+	// Once separators and colons are escaped, IsLocal checks for device names.
+	if len(s) > 0 && !filepath.IsLocal(s) {
+		return fmt.Sprintf("%%%02X%s", s[0], s[1:]), true
+	}
+	return s, start != 0
+}
+
+func hostSafeRelPath(components []string, windowsBackup bool) (string, bool, error) {
+	rel, err := safeRelPath(components, windowsBackup)
+	if err != nil {
+		return "", false, err
+	}
+	if runtime.GOOS != "windows" {
+		return rel, false, nil
+	}
+	parts := strings.Split(rel, "/")
+	renamed := false
+	for i, p := range parts {
+		if enc, ok := encodeWindowsComponent(p); ok {
+			parts[i] = enc
+			renamed = true
+		}
+	}
+	if !renamed {
+		return rel, false, nil
+	}
+	return strings.Join(parts, "/"), true, nil
 }
 
 // atomicFile writes to a uniquely named temporary sibling file inside root and
@@ -282,12 +345,27 @@ func (x *extractor) skipXattr(p, name string) {
 	}
 }
 
+func (x *extractor) checkPath(components []string, dispPath string) (string, bool, bool) {
+	rel, renamed, err := hostSafeRelPath(components, x.windows)
+	if err != nil {
+		x.skip(dispPath, err.Error())
+		return "", false, false
+	}
+	return rel, renamed, true
+}
+
 func (x *extractor) mkdirAll(components []string) error {
-	rel, err := safeRelPath(components, x.windows)
+	rel, renamed, err := hostSafeRelPath(components, x.windows)
 	if err != nil {
 		return err
 	}
-	return x.root.MkdirAll(rel, 0o700)
+	if err := x.root.MkdirAll(rel, 0o700); err != nil {
+		return err
+	}
+	if renamed {
+		warnf(x.warn, "%s: extracted as %s", displayPath(components), rel)
+	}
+	return nil
 }
 
 // setModTime rejects times that overflow int64 nanoseconds, because
@@ -300,7 +378,7 @@ func setModTime(root *os.Root, rel string, mtime time.Time) error {
 }
 
 func (x *extractor) setModTime(components []string, mtime time.Time) error {
-	rel, err := safeRelPath(components, x.windows)
+	rel, _, err := hostSafeRelPath(components, x.windows)
 	if err != nil {
 		return err
 	}
@@ -308,7 +386,7 @@ func (x *extractor) setModTime(components []string, mtime time.Time) error {
 }
 
 func (x *extractor) skipIfExists(components []string, dispPath string) (bool, error) {
-	rel, err := safeRelPath(components, x.windows)
+	rel, _, err := hostSafeRelPath(components, x.windows)
 	if err != nil {
 		return false, err
 	}
@@ -322,7 +400,7 @@ func (x *extractor) skipIfExists(components []string, dispPath string) (bool, er
 }
 
 func (x *extractor) createFile(components []string) (*atomicFile, error) {
-	rel, err := safeRelPath(components, x.windows)
+	rel, _, err := hostSafeRelPath(components, x.windows)
 	if err != nil {
 		return nil, err
 	}
@@ -346,4 +424,107 @@ func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) err
 		x.onExtract(dispPath)
 	}
 	return nil
+}
+
+type extractEntry struct {
+	components []string
+	path       string
+	kind       string // "dir", "file", or another kind (requires skipReason)
+	mtime      time.Time
+	skipReason string
+	write      func(f *os.File) error
+	afterMeta  func()
+}
+
+func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) (ExtractSummary, error) {
+	type dirTime struct {
+		rel   string
+		path  string
+		mtime time.Time
+	}
+	var dirTimes []dirTime
+
+	extractFile := func(e extractEntry, rel string, renamed bool) error {
+		if _, err := x.root.Lstat(rel); err == nil {
+			x.skip(e.path, fmt.Sprintf("%s already exists", rel))
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		af, err := createAtomicFileIn(x.root, rel)
+		if err != nil {
+			return err
+		}
+		defer af.close()
+
+		if err := e.write(af.file); err != nil {
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return err
+			}
+			return fmt.Errorf("%s: %w", e.path, err)
+		}
+		if e.afterMeta != nil {
+			e.afterMeta()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := x.commit(af, e.path, e.mtime); err != nil {
+			return err
+		}
+		if renamed {
+			warnf(x.warn, "%s: extracted as %s", e.path, rel)
+		}
+		return nil
+	}
+
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return x.summary(), err
+		}
+		if x.full() {
+			break
+		}
+		if !x.wants(e.path) {
+			continue
+		}
+		if e.skipReason != "" {
+			x.skip(e.path, e.skipReason)
+			continue
+		}
+		rel, renamed, ok := x.checkPath(e.components, e.path)
+		if !ok {
+			continue
+		}
+		switch e.kind {
+		case "dir":
+			if err := x.root.MkdirAll(rel, 0o700); err != nil {
+				return x.summary(), err
+			}
+			if renamed {
+				warnf(x.warn, "%s: extracted as %s", e.path, rel)
+			}
+			if e.afterMeta != nil {
+				e.afterMeta()
+			}
+			if !e.mtime.IsZero() {
+				dirTimes = append(dirTimes, dirTime{rel: rel, path: e.path, mtime: e.mtime})
+			}
+		case "file":
+			if err := extractFile(e, rel, renamed); err != nil {
+				return x.summary(), err
+			}
+		default:
+			x.skip(e.path, fmt.Sprintf("unsupported item kind %q", e.kind))
+		}
+	}
+
+	// Apply directory timestamps bottom-up so child writes do not overwrite them.
+	for i := len(dirTimes) - 1; i >= 0; i-- {
+		dt := dirTimes[i]
+		if err := setModTime(x.root, dt.rel, dt.mtime); err != nil {
+			warnf(x.warn, "%s: modification time not set: %v", dt.path, err)
+		}
+	}
+	return x.summary(), nil
 }

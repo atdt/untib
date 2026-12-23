@@ -36,14 +36,14 @@ type trailerSlice struct {
 // trailerArchive reads trailer-based .tib archives (0xA2B924CE variant 0 and
 // 0x44686EB4 with a 0x179631B4 volume trailer): file-level, disk-image, and mixed.
 type trailerArchive struct {
-	segs          *segments
+	segs          *fileRanges
 	slices        []trailerSlice
 	magic         uint32
 	invalidHeader string // first volume path with an invalid header checksum, if any
 }
 
 func openTrailerArchive(groups [][]volume, headerMagic uint32) (*trailerArchive, error) {
-	segs := newSegments()
+	segs := newFileRanges()
 	ok := false
 	defer func() {
 		if !ok {
@@ -254,12 +254,15 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		return s.form == formSector
 	})
 	format := "file-level"
+	kind := KindFile
 	if hasSector {
 		format = "file-level and disk image"
+		kind = KindUnknown
 	}
 
 	report := &InfoReport{
 		Layout: LayoutTrailer,
+		Kind:   kind,
 		Format: format,
 		Magic:  a.magic,
 	}
@@ -314,15 +317,12 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		}
 		var pwForSlice string
 		if method != "" {
-			if pwFunc != nil {
-				pwForSlice, err = pwFunc(method)
-				if err != nil {
-					return nil, err
-				}
+			var skipped bool
+			pwForSlice, skipped, err = resolvePassword(pwFunc, method, false)
+			if err != nil {
+				return nil, err
 			}
-			if pwForSlice == "" {
-				si.EncryptionSkipped = true
-			}
+			si.EncryptionSkipped = skipped
 		}
 		if method == "" || pwForSlice != "" {
 			var slicePw PasswordFunc
@@ -376,6 +376,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 	report := &InfoReport{
 		Layout: LayoutTrailer,
+		Kind:   KindDisk,
 		Format: "disk image",
 		Magic:  a.magic,
 	}
@@ -392,6 +393,7 @@ func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 			})
 		}
 		report.Encryption = loaded.method
+		report.EncryptionSkipped = loaded.method != ""
 		report.PasswordOnly = loaded.protected
 		return report, nil
 	}
@@ -707,6 +709,9 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if _, _, ok := x.checkPath(comps, path); !ok {
+		return nil
+	}
 	listingDir := e.flags&listingDirectoryFlag != 0
 	if !listingDir {
 		if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
@@ -781,7 +786,13 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 	return x.commit(af, path, e.timestamp())
 }
 
-func (a *trailerArchive) loadDiskSlicesFor(sliceNum int, pw PasswordFunc) (loadedSectorArchive, int, error) {
+func (a *trailerArchive) loadDiskSlicesFor(sliceNum, diskNum, partNum int, pw PasswordFunc) (loadedSectorArchive, int, error) {
+	if diskNum != 0 {
+		if partNum != 0 {
+			return loadedSectorArchive{}, 0, errors.New("cannot combine -disk and -partition")
+		}
+		return loadedSectorArchive{}, 0, errors.New("-disk is only supported for .tibx archives")
+	}
 	if a.isDiskOnly() {
 		loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), pw, true)
 		return loaded, sliceNum, err
@@ -798,7 +809,7 @@ func (a *trailerArchive) loadDiskSlicesFor(sliceNum int, pw PasswordFunc) (loade
 }
 
 func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Password)
+	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
@@ -807,7 +818,7 @@ func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (Rebu
 }
 
 func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
-	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Password)
+	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password)
 	if err != nil {
 		return nil, err
 	}

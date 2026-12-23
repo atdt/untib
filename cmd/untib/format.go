@@ -109,7 +109,9 @@ func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
 
 func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 	head := "disk"
-	if d.Kind == "partition" {
+	if d.Kind == "disk" && d.Disk > 0 {
+		head = fmt.Sprintf("disk %d", d.Disk)
+	} else if d.Kind == "partition" {
 		head = fmt.Sprintf("partition %d", d.Partition)
 	}
 	var parts []string
@@ -231,10 +233,13 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	} else if rep.Encryption != "" || rep.PasswordOnly {
 		hint := ""
 		if showPassHint && rep.SkippedEncryption() != "" {
-			if rep.Layout == tib.LayoutContainer {
+			switch rep.Kind {
+			case tib.KindFile:
 				hint = "entries"
-			} else {
+			case tib.KindDisk:
 				hint = "partitions"
+			default:
+				hint = "contents"
 			}
 		}
 		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, hint)
@@ -312,5 +317,7 @@ func printVerifyReport(w io.Writer, rep tib.VerifyReport) {
 		} else {
 			fmt.Fprintf(w, "maps: %d, chunks: %d, blocks: %d\n", rep.Maps, rep.Chunks, rep.Blocks)
 		}
+	} else if !rep.HasFiles && rep.Chunks > 0 {
+		fmt.Fprintf(w, "chunks: %d\n", rep.Chunks)
 	}
 }

@@ -806,7 +806,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 			if err := os.WriteFile(p, tc.data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Open(p); err == nil || !strings.Contains(err.Error(), "not a .tib volume") {
+			if _, err := Open(p); err == nil || !strings.Contains(err.Error(), "not a .tib or .tibx volume") {
 				t.Fatalf("Open(%s) err = %v", tc.name, err)
 			}
 		}

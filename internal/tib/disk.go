@@ -1,6 +1,7 @@
 package tib
 
 import (
+	"context"
 	"errors"
 	"io"
 	"slices"
@@ -11,15 +12,132 @@ type blockRun struct {
 	data  []byte
 }
 
+// diskLayerSource supplies random-access reads and parallel rebuild writes for
+// one layer of a virtual disk or partition image.
+type diskLayerSource interface {
+	// readInto overlays bytes from [layOff, layOff+len(dst)) onto dst.
+	readInto(dst []byte, layOff int64) error
+	// rebuildStats returns the unit count and stored byte count for progress.
+	rebuildStats() (units int, storedBytes int64)
+	// writeTo writes the layer's data to dst using up to jobs workers.
+	writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress) error
+}
+
+type chunkMapLayer struct {
+	r       io.ReaderAt
+	m       *ChunkMap
+	size    int64
+	indexed []blockRun // pre-decoded runs for indexed maps
+}
+
+func newChunkMapLayer(r io.ReaderAt, m *ChunkMap, size int64) *chunkMapLayer {
+	return &chunkMapLayer{r: r, m: m, size: size}
+}
+
+func (l *chunkMapLayer) prepareForRead() error {
+	if !l.m.Indexed || l.indexed != nil {
+		return nil
+	}
+	var runs []blockRun
+	for _, c := range l.m.Chunks {
+		_, err := decodeChunk(l.r, c, l.m, func(absBlock uint64, data []byte) error {
+			runs = append(runs, blockRun{start: absBlock, data: data})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	l.indexed = runs
+	return nil
+}
+
+func (l *chunkMapLayer) readInto(dst []byte, layOff int64) error {
+	layLo := layOff
+	layHi := layOff + int64(len(dst))
+	sw := &sliceWriterAt{dst: dst, base: layLo}
+	target := layerWriteTarget{w: sw, outOffset: 0, size: l.size}
+	bs := int64(l.m.BlockSize)
+	if l.m.Indexed {
+		for _, run := range l.indexed {
+			blkPos, ok := checkedMulInt64(run.start, uint64(bs))
+			if !ok {
+				continue
+			}
+			runPos := blkPos - l.m.ByteOffset
+			if runPos >= layHi || runPos <= layLo-int64(len(run.data)) {
+				continue
+			}
+			if err := writeBlockRun(target, l.m, run.start, run.data); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	loBlock := (uint64(layLo) + uint64(l.m.ByteOffset)) / uint64(bs)
+	hiBlock := (uint64(layHi)-1+uint64(l.m.ByteOffset))/uint64(bs) + 1
+	per := uint64(l.m.PerChunk)
+	chunks := l.m.Chunks
+	first, _ := slices.BinarySearchFunc(chunks, loBlock, func(c Chunk, want uint64) int {
+		if c.Block <= want && want-c.Block >= per {
+			return -1
+		}
+		return 1
+	})
+	for _, c := range chunks[first:] {
+		if c.Block >= hiBlock {
+			break
+		}
+		_, err := decodeChunk(l.r, c, l.m, func(absBlock uint64, data []byte) error {
+			return writeBlockRun(target, l.m, absBlock, data)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *chunkMapLayer) rebuildStats() (int, int64) {
+	var totalBytes int64
+	for _, c := range l.m.Chunks {
+		totalBytes += int64(c.Size)
+	}
+	return len(l.m.Chunks), totalBytes
+}
+
+func (l *chunkMapLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress) error {
+	return writeChunks(ctx, l.r, l.m, dst, jobs, progress)
+}
+
 // Disk provides concurrent random-access reads over a disk or partition image.
-// It borrows the underlying Archive's volume segments and remains valid until
+// It borrows the underlying Archive's volume files and remains valid until
 // the Archive is closed.
 type Disk struct {
-	r         io.ReaderAt
 	layout    diskLayout
-	indexed   [][]blockRun // pre-decoded runs for indexed layers, parallel to layout.layers
 	gptOffset int64
 	gptPatch  []byte
+}
+
+func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
+	for _, l := range layout.layers {
+		if cml, ok := l.src.(*chunkMapLayer); ok {
+			if err := cml.prepareForRead(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	d := &Disk{layout: layout}
+	if layout.wantGPT {
+		off, patch, err := backupGPT(d, layout.sectorSize, layout.size, warn)
+		if err != nil {
+			return nil, err
+		}
+		d.gptOffset = off
+		d.gptPatch = patch
+	}
+	return d, nil
 }
 
 func openDisk(
@@ -34,39 +152,7 @@ func openDisk(
 	if err != nil {
 		return nil, err
 	}
-
-	indexed := make([][]blockRun, len(layout.layers))
-	for i, l := range layout.layers {
-		if !l.m.Indexed {
-			continue
-		}
-		var runs []blockRun
-		for _, c := range l.m.Chunks {
-			_, err := decodeChunk(r, c, l.m, func(absBlock uint64, data []byte) error {
-				runs = append(runs, blockRun{start: absBlock, data: data})
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
-		indexed[i] = runs
-	}
-
-	d := &Disk{
-		r:       r,
-		layout:  layout,
-		indexed: indexed,
-	}
-	if layout.wantGPT {
-		off, patch, err := backupGPT(d, layout.sectorSize, layout.size, opts.Warn)
-		if err != nil {
-			return nil, err
-		}
-		d.gptOffset = off
-		d.gptPatch = patch
-	}
-	return d, nil
+	return openDiskFromLayout(layout, opts.Warn)
 }
 
 // Size returns the virtual disk or partition size in bytes.
@@ -107,58 +193,21 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 
 	dstBuf := p[:n]
 	clear(dstBuf)
-	sw := &sliceWriterAt{dst: dstBuf, base: off}
 	reqLo, reqHi := off, off+int64(n)
 
-	for i, l := range d.layout.layers {
-		layLo := max(reqLo, l.offset) - l.offset
-		layHi := min(reqHi, l.offset+l.size) - l.offset
-		if layLo >= layHi {
+	for _, l := range d.layout.layers {
+		diskLo := max(reqLo, l.offset)
+		diskHi := min(reqHi, l.offset+l.size)
+		if diskLo >= diskHi {
 			continue
 		}
-		target := chunkWriteTarget{w: sw, outOffset: l.offset, size: l.size}
-		bs := int64(l.m.BlockSize)
-		if l.m.Indexed {
-			for _, run := range d.indexed[i] {
-				blkPos, ok := checkedMulInt64(run.start, uint64(bs))
-				if !ok {
-					continue
-				}
-				runPos := blkPos - l.m.ByteOffset
-				if runPos >= layHi || runPos <= layLo-int64(len(run.data)) {
-					continue
-				}
-				if err := writeBlockRun(target, l.m, run.start, run.data); err != nil {
-					return 0, err
-				}
-			}
-			continue
-		}
-
-		loBlock := (uint64(layLo) + uint64(l.m.ByteOffset)) / uint64(bs)
-		hiBlock := (uint64(layHi)-1+uint64(l.m.ByteOffset))/uint64(bs) + 1
-		per := uint64(l.m.PerChunk)
-		chunks := l.m.Chunks
-		first, _ := slices.BinarySearchFunc(chunks, loBlock, func(c Chunk, want uint64) int {
-			if c.Block <= want && want-c.Block >= per {
-				return -1
-			}
-			return 1
-		})
-		for _, c := range chunks[first:] {
-			if c.Block >= hiBlock {
-				break
-			}
-			_, err := decodeChunk(d.r, c, l.m, func(absBlock uint64, data []byte) error {
-				return writeBlockRun(target, l.m, absBlock, data)
-			})
-			if err != nil {
-				return 0, err
-			}
+		if err := l.src.readInto(dstBuf[diskLo-off:diskHi-off], diskLo-l.offset); err != nil {
+			return 0, err
 		}
 	}
 
 	if len(d.gptPatch) > 0 {
+		sw := &sliceWriterAt{dst: dstBuf, base: off}
 		_, _ = sw.WriteAt(d.gptPatch, d.gptOffset)
 	}
 	return n, eofErr

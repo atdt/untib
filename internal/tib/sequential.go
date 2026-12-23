@@ -78,6 +78,10 @@ func (e seqEntry) kindName() string {
 
 func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time.Time) error {
 	disp := entry.displayPath()
+	if _, _, ok := x.checkPath(entry.components, disp); !ok {
+		_, err := readSeqField(chain, seqDefaultMaxOutput, nil, true)
+		return err
+	}
 	if skipped, err := x.skipIfExists(entry.components, disp); err != nil {
 		return err
 	} else if skipped {
@@ -428,6 +432,7 @@ func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, warnIncomplet
 func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	rep := &InfoReport{
 		Layout: LayoutSequential,
+		Kind:   KindFile,
 		Format: "file-level",
 		Magic:  magic4468,
 	}
@@ -621,6 +626,9 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		}
 		if e.kind == seqKindDir {
 			if allEntries {
+				if _, _, ok := x.checkPath(e.components, e.displayPath()); !ok {
+					continue
+				}
 				if err := x.mkdirAll(e.components); err != nil {
 					return err
 				}
@@ -631,6 +639,9 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 			continue
 		}
 		if e.kind != seqKindFile || !x.wants(e.displayPath()) {
+			continue
+		}
+		if _, _, ok := x.checkPath(e.components, e.displayPath()); !ok {
 			continue
 		}
 		if skipped, err := x.skipIfExists(e.components, e.displayPath()); err != nil {

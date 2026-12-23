@@ -900,4 +900,4 @@ corresponds to the [file-level record type](#file-level-backups).
 ## Not covered
 
 - The undecoded fields named above.
-- The newer `.tibx` format.
+- The `.tibx` format (see [TIBX_FORMAT.md](TIBX_FORMAT.md)).

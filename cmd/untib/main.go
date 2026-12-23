@@ -175,7 +175,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 }
 
 func (a *app) printUsage(w io.Writer) {
-	fmt.Fprint(w, `Read and extract Acronis True Image .tib archives without Acronis software.
+	fmt.Fprint(w, `Read and extract Acronis True Image .tib and .tibx archives without Acronis software.
 
 Usage:
   untib <command> [flags] <archive> [...]
@@ -610,9 +610,10 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <image>")
-	var sliceNum, partNum, jobs int
+	var sliceNum, diskNum, partNum, jobs int
 	var mapOff, mapEnd, sizeFlag numFlag
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&diskNum, "disk", 0, "rebuild only disk N from 'untib info' (.tibx only)")
 	fs.IntVar(&partNum, "partition", 0, "rebuild only partition N from 'untib info'")
 	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
 	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
@@ -625,21 +626,26 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	}
 	if err := errors.Join(
 		fs.checkMin("slice", sliceNum, 1),
+		fs.checkMin("disk", diskNum, 1),
 		fs.checkMin("partition", partNum, 1),
 		fs.checkMin("jobs", jobs, 1),
 	); err != nil {
 		return err
 	}
+	if diskNum != 0 && partNum != 0 {
+		return errors.New("cannot combine -disk and -partition")
+	}
 	if mapOff.set != mapEnd.set {
 		return errors.New("pass both -map-offset and -map-end")
 	}
-	if mapOff.set && (sliceNum != 0 || partNum != 0) {
-		return errors.New("cannot combine -map-offset/-map-end with -slice or -partition")
+	if mapOff.set && (sliceNum != 0 || diskNum != 0 || partNum != 0) {
+		return errors.New("cannot combine -map-offset/-map-end with -slice, -disk, or -partition")
 	}
 
 	opts := tib.RebuildOptions{
 		Output:    pos[1],
 		Slice:     sliceNum,
+		Disk:      diskNum,
 		Partition: partNum,
 		Jobs:      jobs,
 		Warn:      a.warnFunc(),
@@ -680,17 +686,25 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 func (a *app) cmdServe(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("serve", "<archive>")
 	var listenAddr string
-	var sliceNum, partNum int
+	var sliceNum, diskNum, partNum int
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&diskNum, "disk", 0, "serve only disk N from 'untib info' (.tibx only)")
 	fs.IntVar(&partNum, "partition", 0, "serve only partition N from 'untib info'")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(fs.checkMin("slice", sliceNum, 1), fs.checkMin("partition", partNum, 1)); err != nil {
+	if err := errors.Join(
+		fs.checkMin("slice", sliceNum, 1),
+		fs.checkMin("disk", diskNum, 1),
+		fs.checkMin("partition", partNum, 1),
+	); err != nil {
 		return err
+	}
+	if diskNum != 0 && partNum != 0 {
+		return errors.New("cannot combine -disk and -partition")
 	}
 
 	da, pwFunc, err := openArchiveAs[tib.DiskArchive](fs, pos[0])
@@ -701,6 +715,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 
 	disk, err := da.OpenDisk(tib.DiskOptions{
 		Slice:     sliceNum,
+		Disk:      diskNum,
 		Partition: partNum,
 		Password:  pwFunc,
 		Warn:      a.warnFunc(),

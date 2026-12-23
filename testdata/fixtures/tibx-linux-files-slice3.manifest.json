@@ -1,0 +1,746 @@
+{
+ "slice": 3,
+ "root": "/mnt/src/tree",
+ "entries": [
+  {
+   "path": "",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 12,
+   "nlink": 7,
+   "mtime_ns": 1700100300000000000,
+   "ctime_ns": 1797958371863158809
+  },
+  {
+   "path": ".hidden",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 23,
+   "nlink": 1,
+   "mtime_ns": 1700000060111111111,
+   "ctime_ns": 1797958371462876923,
+   "size": 8,
+   "sha256": "5c9f9cd83cd20bc6b154521d6c687594713c5621fca27706b428aff14f97909d",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     8
+    ]
+   ]
+  },
+  {
+   "path": "back\\slash.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 28,
+   "nlink": 1,
+   "mtime_ns": 1700000120000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 30,
+   "sha256": "ce5ca946a1a4c422a0ecbd4d305ec1590ff6faab28d58c6bc8fa6b5da708510c",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     30
+    ]
+   ]
+  },
+  {
+   "path": "blob.bin",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 16,
+   "nlink": 1,
+   "mtime_ns": 1700200060000000000,
+   "ctime_ns": 1797958372042875669,
+   "size": 32768,
+   "sha256": "d339936eae3f7265822f76ddcba62e470874c88aaeb2564bd1da4528e7eac01b",
+   "blocks_512": 64,
+   "data_extents": [
+    [
+     0,
+     32768
+    ]
+   ]
+  },
+  {
+   "path": "café.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 33,
+   "nlink": 1,
+   "mtime_ns": 1700000240000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 24,
+   "sha256": "fe163b61bf9bfea3eae833981521ec1d219d946c088a28a2878701d90be318df",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     24
+    ]
+   ]
+  },
+  {
+   "path": "case",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 24,
+   "nlink": 2,
+   "mtime_ns": 1700000300555555555,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "case/CASE.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 27,
+   "nlink": 1,
+   "mtime_ns": 1700000360000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 21,
+   "sha256": "60bf263eeec81e2c0ee115554d6b0df59cc1074dabfd02e1bab0347ee9444618",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     21
+    ]
+   ]
+  },
+  {
+   "path": "case/Case.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 25,
+   "nlink": 1,
+   "mtime_ns": 1700000420777777777,
+   "ctime_ns": 1797958371462876923,
+   "size": 21,
+   "sha256": "dc1f5db6bb4616de9158919e82ff4ce463bcbe8a2a28f5b0ee1cb7250a763553",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     21
+    ]
+   ]
+  },
+  {
+   "path": "case/case.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 26,
+   "nlink": 1,
+   "mtime_ns": 1700000480000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 21,
+   "sha256": "32995177fcfce3c4e4930de9a0ba47d6e6035bee3d8326940f5ca20ffbf92424",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     21
+    ]
+   ]
+  },
+  {
+   "path": "dir with spaces",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 21,
+   "nlink": 2,
+   "mtime_ns": 1700000540999999999,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "dir with spaces/file name.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 22,
+   "nlink": 1,
+   "mtime_ns": 1700000600000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 21,
+   "sha256": "6343eb3cfa9ab7749091cf19fd0c41b9d4d2483f63c0211569e0b37e1fb51199",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     21
+    ]
+   ]
+  },
+  {
+   "path": "empty-dir",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 20,
+   "nlink": 2,
+   "mtime_ns": 1700000840000000000,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "empty.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 13,
+   "nlink": 1,
+   "mtime_ns": 1700000900666666665,
+   "ctime_ns": 1797958371462876923,
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "blocks_512": 0,
+   "data_extents": []
+  },
+  {
+   "path": "evolving.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 15,
+   "nlink": 1,
+   "mtime_ns": 1700200000000000000,
+   "ctime_ns": 1797958372042875669,
+   "size": 12,
+   "sha256": "9a6b919dd7cb7ff4596ce09d0a4787111c3ac8f93afa1578a70cafc71f9b69a9",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     12
+    ]
+   ]
+  },
+  {
+   "path": "fresh",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 17,
+   "nlink": 2,
+   "mtime_ns": 1700100240000000000,
+   "ctime_ns": 1797958371863158809
+  },
+  {
+   "path": "fresh/new.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 18,
+   "nlink": 1,
+   "mtime_ns": 1700100180000000000,
+   "ctime_ns": 1797958371863158809,
+   "size": 17,
+   "sha256": "773e0fc276465229fdf52971672a6f3691e815a60a6735203bedf37509b1fd25",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     17
+    ]
+   ]
+  },
+  {
+   "path": "hardlink-a.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 35,
+   "nlink": 2,
+   "mtime_ns": 1700100120000000000,
+   "ctime_ns": 1797958371863158809,
+   "size": 36,
+   "sha256": "08c2065679b83ed03c34a9dd13f4997c3240ca419f8211eb3bd0e4afb1c360bb",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     36
+    ]
+   ]
+  },
+  {
+   "path": "hardlink-b.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 35,
+   "nlink": 2,
+   "mtime_ns": 1700100120000000000,
+   "ctime_ns": 1797958371863158809,
+   "size": 36,
+   "sha256": "08c2065679b83ed03c34a9dd13f4997c3240ca419f8211eb3bd0e4afb1c360bb",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     36
+    ]
+   ]
+  },
+  {
+   "path": "hello.txt",
+   "type": "file",
+   "mode": "0640",
+   "uid": 0,
+   "gid": 0,
+   "inode": 14,
+   "nlink": 1,
+   "mtime_ns": 1700001140111111109,
+   "ctime_ns": 1797958371863158809,
+   "size": 41,
+   "sha256": "62bd1ba0edbe7ab65da7cc0e28087ef67c65b1904125d06b8cca95e70c73d7e6",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     41
+    ]
+   ],
+   "xattrs_hex": {
+    "user.test": "616464656420696e20736c6963652032"
+   }
+  },
+  {
+   "path": "long-abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij-.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 34,
+   "nlink": 1,
+   "mtime_ns": 1700001200000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 14,
+   "sha256": "c84050b4d252ee7fb9bca91dec8a501f53537293b7e31c6446374f7e4aff1c4e",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     14
+    ]
+   ]
+  },
+  {
+   "path": "percent%5C.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 29,
+   "nlink": 1,
+   "mtime_ns": 1700001260333333331,
+   "ctime_ns": 1797958371462876923,
+   "size": 31,
+   "sha256": "19f888cd8e0ab6aad3f96d9ce7311c371ad692e27063166fc456148e6e59f747",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     31
+    ]
+   ]
+  },
+  {
+   "path": "percent%raw.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 30,
+   "nlink": 1,
+   "mtime_ns": 1700001320000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 25,
+   "sha256": "0e0df701ac5c11d9408f6bec1168ce413643ab7fb9c5ed09ad4c9cefe6f8998e",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     25
+    ]
+   ]
+  },
+  {
+   "path": "posix",
+   "type": "dir",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 40,
+   "nlink": 4,
+   "mtime_ns": 1700001380555555553,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "posix/acl.txt",
+   "type": "file",
+   "mode": "0664",
+   "uid": 0,
+   "gid": 0,
+   "inode": 53,
+   "nlink": 1,
+   "mtime_ns": 1700001440000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 21,
+   "sha256": "73875829c27e3bbb5f4fb102e326a5116321bc378c8a04d2258a70dff7861bac",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     21
+    ]
+   ],
+   "xattrs_hex": {
+    "system.posix_acl_access": "0200000001000600ffffffff02000600e803000004000400ffffffff10000600ffffffff20000400ffffffff"
+   }
+  },
+  {
+   "path": "posix/block-8-0",
+   "type": "block",
+   "mode": "0660",
+   "uid": 0,
+   "gid": 0,
+   "inode": 50,
+   "nlink": 1,
+   "mtime_ns": 1700001500777777775,
+   "ctime_ns": 1797958371462876923,
+   "rdev": [
+    8,
+    0
+   ]
+  },
+  {
+   "path": "posix/char-1-3",
+   "type": "char",
+   "mode": "0666",
+   "uid": 0,
+   "gid": 0,
+   "inode": 49,
+   "nlink": 1,
+   "mtime_ns": 1700001560000000000,
+   "ctime_ns": 1797958371462876923,
+   "rdev": [
+    1,
+    3
+   ]
+  },
+  {
+   "path": "posix/fifo",
+   "type": "fifo",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 48,
+   "nlink": 1,
+   "mtime_ns": 1700001620999999997,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "posix/mode-0444.txt",
+   "type": "file",
+   "mode": "0444",
+   "uid": 0,
+   "gid": 0,
+   "inode": 42,
+   "nlink": 1,
+   "mtime_ns": 1700001680000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 10,
+   "sha256": "ef5898422bbd4916c0bbb5885c9185dafc38154bed8a40029300766674eb77de",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     10
+    ]
+   ]
+  },
+  {
+   "path": "posix/mode-0755.sh",
+   "type": "file",
+   "mode": "0755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 41,
+   "nlink": 1,
+   "mtime_ns": 1700001740222222219,
+   "ctime_ns": 1797958371462876923,
+   "size": 17,
+   "sha256": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     17
+    ]
+   ]
+  },
+  {
+   "path": "posix/owner-1000-dir",
+   "type": "dir",
+   "mode": "0750",
+   "uid": 1000,
+   "gid": 1000,
+   "inode": 47,
+   "nlink": 2,
+   "mtime_ns": 1700001800000000000,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "posix/owner-1000.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 1000,
+   "gid": 1000,
+   "inode": 46,
+   "nlink": 1,
+   "mtime_ns": 1700001860444444441,
+   "ctime_ns": 1797958371462876923,
+   "size": 19,
+   "sha256": "5799142d8deff6a6b757d3f213de40efa6c69e3bf85937e8ed04c2e88edc3b6b",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     19
+    ]
+   ]
+  },
+  {
+   "path": "posix/setgid-02755",
+   "type": "file",
+   "mode": "2755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 44,
+   "nlink": 1,
+   "mtime_ns": 1700001920000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 7,
+   "sha256": "e0947ce357ca1cdf6cce7c3a71b4d24601b06e31ce2a577d76249f03caf11a9a",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     7
+    ]
+   ]
+  },
+  {
+   "path": "posix/setuid-04755",
+   "type": "file",
+   "mode": "4755",
+   "uid": 0,
+   "gid": 0,
+   "inode": 43,
+   "nlink": 1,
+   "mtime_ns": 1700001980666666663,
+   "ctime_ns": 1797958371462876923,
+   "size": 7,
+   "sha256": "fcd249947a42433f3ca96fd828ace5d07193ea0d7023210bfffd1453f1860a75",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     7
+    ]
+   ]
+  },
+  {
+   "path": "posix/sticky-01777",
+   "type": "dir",
+   "mode": "1777",
+   "uid": 0,
+   "gid": 0,
+   "inode": 45,
+   "nlink": 2,
+   "mtime_ns": 1700002040000000000,
+   "ctime_ns": 1797958371462876923
+  },
+  {
+   "path": "posix/xattr-big.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 52,
+   "nlink": 1,
+   "mtime_ns": 1700002100888888885,
+   "ctime_ns": 1797958371462876923,
+   "size": 12,
+   "sha256": "190db88b3bd65d93fb022bd33aac7ef0312f41dda7705637f30cf50958372743",
+   "blocks_512": 16,
+   "data_extents": [
+    [
+     0,
+     12
+    ]
+   ],
+   "xattrs_hex": {
+    "user.big": "f06bc3b403218c72fa059ca67565c40bf2a97cc24519e60fa9103fc172dd3e9e54ff8c72eda86c7f2417569ff2d775f5c5e0a1234262f57e4d2310f7db11c1a075575de58c9f53976e67a7faaf261acfb05de5d5d43eff894dc6133d3e5f44272198868b2ef7b1b7e8527d3ab1453c5f27095de2d6d30d198bfa73536fd62f8f145c6ed2ddf1f2bb651e662e44a95de55b987a27df0238cd0ebffdc4f210f85e341ff6422417477a071830b632eb03e6d1c286bb0975f15b651a0ceb405c53cdf0cdfee6c0019e044c9c7b5a95a9b389fcb10cb7ae065f68753f3fab51ba69d46c6f891b9d787788ef7d04f5d71d63129afaca12d0ca60f8bec2ed9b6e5df08758efec1f4fce1765b2cc4092de19fa911a6d678936cb8f02c1dfe68c9498374ccd55440354412ceda6179ef7c5f4a6b2de9599a98cceb08a25cd0d787bae0926d4ef7a86c9757303987a8e60cdb1916b3f0dc4592207441210777f00705c673eef1f51304fe30a878d227fc4e98b04634212ea0d1a99e67309d0625595140f55d47926781ec0723b51231b33a5ea281ecdf14c9e79cbc901c4c0b28c124421e874eac77e1218e8fbc57e1d1c32dc4c82dbe5a326fd927f400b3ba65c8858536f020796a2e19163b04ae0bd44c51593a61aa2bfe7fa3de460e3e07ab5739745eb6c6b48ca6ef99796d79a4e27ddb93a3fc025419ab4d82198a34285271d615e632094048c102b2ff57e03f649d9bee07d1b3fe643f618a48e2065d7b008e740e884e9ac55309f1608a89a4bd305de73ee68194008b6079035265750090b44c05e03917c8661d9539b433a26079f1303432c3aae0df90793aabd779016eb14628313058f99127d68f6a42cdaddf05d8016467cb2418872242e414aed59a01e5cff8b19af944d7ad4008926bbb7841dc684a5c530346e1bf7cfafe3bb88bc2eef6ae5b677e7c724cfd9e8403712fd1e970c75ba61b585b8dbb56c727f1184aa4853f72f1aa631146afe8b0b2b4a2ea8e58455e7725ea59b7e5084989cabdb33d4f5b070f1ca38816aa7ba138fc56dd1f342f8afc35fad5554d83edfc7a3c50612d15ab933fac168d5c2ae35b4cf56673f55539947ca78aac3f3c8523e4381b7d55f239cc1d1a3f719c746c83dfea5b723a1bc65405411b828d569aa8ed6b20b5952739d650e959c332c5ef108233579d771e2cdc4c7d816cc0782c46bae761a6d1d455155471ade31b55973c67cb28ea2ea06e0cfd42a9e7a537ced265c0b37ac801c187ce7f29ea02c84d9e6935bc03ff332ca379019dff9ca0f945f760937ec532d2876d2591f930e3eb695f32487ab5b6a0f022ede70362bd60fbad70ddf10cd737032de6187c71030135193d454befa0a0a2c3cad7d96cc231802ab46a4352cacf97040c55a6c25aa1dbf409138f1fcd35166f5f3740006afc6b1e0af622467379cda56258bf089f556a14cf70e12864e24d2ca2c7276b6d6d174a82e99735c18e423dd5af6e8285dc18fa2ccb57402ace1a3db8e7171f53ad56f1b86c4b300687b8769a7c57e344ebbdea1a0408445aa4009e3584bdc25bfdadbb0c04614d798d67ce2b5f67e6311dee083ee37ccabd5d61c02d91026061e7f1f1ad21e4427bcf87dadab931cf0acdcf09ffd7fdf3b56b454452fe348f124adff1d7b6f57f40b67bcb35d92f7df861aedb911d91da4230dfac3b58f9f2aad9f6d2d4333cc949e7447752539353ca23471eeba7d77bf08d426ca25e1e5b6885ec98c775bf0b6c07276f630562348af526f5c8ea9f7b1286fb6f25aec50412549bf0696e6c2b669a4b5df8f3681e1ed164d52adf14271b8381e2916472f9bab271c3666221ec30f6c9b05c720db64fc09641fec9d00cdae007cefec11aa462b848735198d261253f922526d2219205d5824a6eefe7343109a78321b9b8c90fdc77da5e8b5e7e4e1df98215b1941e376eaa68f1a2385431c44d450de9f921cbfa0773c71bd5dc485dc2b4c58c7d722b7c095874af1cae30e624df50702b9fdd6ddfa26f372caa98da11f2e50ff52169cf44858ed75681bb23fc82979a2658bd75c262886bc6f5f62f83628a8e4d80445b7ff7d0d2d2881a2066d35d08f7d883b057026c35facd454ad4fc604b3095e9edcecac36099d936f698931677421b3d454b27fe06354b053d9a6919a2ca4d7fed443cdc75bbe4d4bd03ab5797f2b5177a52d22c776b6e84f9a9a11f5bae66848f655a58ff5f362c70524316327b9bcc17e3ac927c5a76805b9d851743f764f272b90d6d78f9cf53b19747d91dfd1a4eec974e0685cecbbcc9f46c292ac7cc33b063524868c9bf3dbd79bbf42a4988b305400d05cb86b8d93501891710ced4afd15ee4a69dcba89251bc6f8f49cd8565d2ca757b105f423f8df94113f8457e2b316fe10acc0e13f932617b0bea3f14dd17ba8128776b0088b3740cb6e6af8f15bc19f95aded1a10b3f7e26ebb6f3de6bcf914c5ab34cb3458f07fdf173d198f52c6c7e1928da101574edab40bcaea98fde21365dd7772868df2949bcdb3d99a5e683b17379e15c10f98f019e876797e8f6ea65a3884c97c622ff347630157c86eb420d8f38071dce477986d64bf87fc7cc44226de5301d6360ff6362bf3bb8bed2217107dc6615bc7002b4eafa6ad71cf359eb1f95c6f348259b011399ccc52fbce23379f59886a2fc1aa0c122c039aa5e9846f4596352b970e0b6b41a4bcf4410c2ca4fb2684555ce82e0d32a33e898424d23a88b3a2e0a11b1df2221469168766eed469c1b32a1f8b95747a517ebcf44fcebd94078e0af6ce8fd11c3b21934bcfeee08abb2b421ea12cdce899dc897c3aa1dac631c0201ea709bac5850f3b062ca0def738be2cf1c5b827a63088cdf075e64b6da67950f7852cb0793770e6d34bf847e36155664140778c4360607fa6ebfbd20f5bd6ef93c7f98996ef8f1c76419e936cf39cd0f0ab61383d34c7f5e0d5b60b42de62077a067208b12083492a8f05d173a7510cf304d6823217459cb4c48c8368de272a48e75e7f73a121faa61471c1cad0c23bef110533977cefd7f62e348e26c4bf93942ddaeb24b44dcbead76f169d7ef8459bcc221eabb0905996e88297ecf2131bbfc38269e072eb07c2d28b1e175adfd814f46a828c78d252aead65a2c83a37fc4b8ed81939f2133bbefabf02471f0c65a8de6a062c8a90330f19a605e89815d5540be2abd4a5a046717dbe69814b4027d0ba1981ea23bc88c6e87b8185c0795a30660a4059ccec4a6155894a793ca1996601d0767f3114c6b3d6916517d90897e6817c5accfd87703b8344cf04a798d6d3163f06332f45d87a099b1a786f49d83ad5d49045085be3cf44ec82bfdb40a29a498520ee254497bb216305c9557dc328ff41fe922a7110db1ede28efa8e87396167f3f042a390fd15ad2570db9ec65b0494c5a33cbdd81cddb030afb3cd7d66eaa7a63905cfd752fbf0e9703f0c76baf6fe92d14b9fcd44d72d5144315f1458fef72c3d4f3ffc87401d12f1786e5736c50c5bb3b796b5bd5b964d09e704af5d7d5a53163746959a73683c586326f63d20295dc3b35e45687890d1e6441bdcdae6c714fbbe800f7b34499c3f7576f41ad7a97d415673fbd4103e9ff45fad0aa218bf84db1abcda0c637feb8916297ab3375428614614978fe3c3714260d8e895331cc8921343fc495b368e9a72fdb429671354f4e022e2b3a83626d2ae8ebc6c82040a9fffc489bfa61f83e01903bee4291b13ba5bb64a5ed1791fbf1419da4323c436c501ea733575d9f885708448351c54cc3c0e167fb9a2abac0eea66545b13c58afb55cc708adf6cceba3445f3ee0357f128ea3da1c4bbfbc3183682484cb616763b955f752737670389c2e3cfa7d15f4f8799810a433d6d14fa73910e43b90f4d0028e7dff78996374cabc0355169574dcfa1ecb8819e3104a68c16abd5f0f31b2354c54bc23de884afb956d8197f83fb796fb3fd16f1ccff45867aabca5386de639fdd208412498cc5cdbfdc033e2220dbde811bf749700750d99fbbf73c1cd7e6a70fbd432ca568718cb33ee69dd92860b7f3b631c24f1f9e16b4bea145c304f2714a8fff8c1f2106ee3412eafac10f184fdc5f41950fc7f4a4dbe384d46e8d25dc0ae40ba01154ee46b87b2b7ac3fb7b13a0e24ab34a28275ddebc5f2bbfd89474bd2eba22232c780ecab2f2e4566454b3062ca70ea28801ed54ac04d3c981a5d659182f644466a0258cc6d2e7c1b7f698995d8022905ed25b2ec315d518e2fb5ab7611f8a94f9cc993c415471cf93ed931cf7821a115587da87805f78197bfcea312913e69411deb7f2e7e80d2d9a5ab5c55b230f87ce77459d68d3d5b93f8d905b47e9f7f959af12b69b5ea8a84b1574b06a8bd04d277461816a96605f3aa374a2bf7523424d47f4787966d48a6155c7d6310e30bf374b31e4dbff57906568f627ae0afafa249b37477802025ca1e357ca3a9f96ce0ee60b36bc089d5168af4fbcd2c9a2e8399225817a2086a63db2504f48121b6e350d0fb3cc2101f9affd3fba02226e6a71e96522eecfbb3e42a057ffad7aa807a76b2413f2b13b589243edbe9528c92b964a55a6cbbd69538f7d5cb868ade35c592c98bba2b9fdc221d75932d8adae31822784d8ce59b3a7ed6de8d651a9503f095bec2404d45299bd6190443bef649c7ed150880cf6dbdac6cff5c51281fa600c674e25fcb0ba56bb4a35788f5aa2eed550703fcd700cb109b658ff7eea390729385db2be20802418c1a3d6128046eafa6776133ad940c6c99f1e31aff9b40fd04ceaf312e21e04cc359f44230453ec07b8036bf60c81a18fa4724909d0c54fc49f5f1fbaea73fb11ba16ac183a82a1f7b2a129d4d0caa58fe258d086eae44fe2bc2cc0ed3a968de9ea81388baf860b05d587e59aec8ce1604173e95d4bf455148ce80845fd0d19af75116aa150b92d030e82723c192e2664862570da4696c04e0cc7ca8a5b55aa3c6c5b60a0e463c3cb9e9b8653f1eaf0e4c27d570c8e8b23dde383ed16cd5fa25be3a4129332e70931d0a34975a8e8f89009f40cc688973be8e6ea2459abcdcc82d0d3ad03be01071ab49af92ee110e82fce38426be3dfc3926d75c054883e54d7685a592edfe0bd6a46d201ef4286bea536a64b6d638319c31c811262349740c0af2ea476e407f7568b4d001a1ca041e3f9ce22fd21f7278986ecf2e9bd9a5607c1803fb1566089790aef869f9a5eb466ee324f78996311753b7a1bc1f29f0dda75e0b5ab411a43d4a88844608444f5779fddc0211c4a35d0f0bacc8978e9dc2959e03bd353a9a69036d9599d8990fcf04b9b1a24ea9d30d22ccc8f8c2eda0198a65c66b557a6764dc738e7f3d6df0636c2c22cc731c82d25251062f8840d759191a13427663733b437fbcb0e7bf69f05033aabd826cabc05e6be0522f9beaf17f2b32c1b2621016b9d68d60f99c578d8d42d1a9d9541d0dfc625f042d9365f55ef5b35e4e3e0507fe"
+   }
+  },
+  {
+   "path": "posix/xattr-small.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 51,
+   "nlink": 1,
+   "mtime_ns": 1700002160000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 12,
+   "sha256": "19ba1507d9b3b4af533b3736c66b73bc1c15b1b07f1b3aa3e86562de03dadc8e",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     12
+    ]
+   ],
+   "xattrs_hex": {
+    "user.test": "736d616c6c2076616c7565"
+   }
+  },
+  {
+   "path": "punch.bin",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 32,
+   "nlink": 1,
+   "mtime_ns": 1700200120000000000,
+   "ctime_ns": 1797958372042875669,
+   "size": 65536,
+   "sha256": "80d54f03f5e975307657fb902b998a7e78d3f8b801a8a6a86b5f82345e9c8190",
+   "blocks_512": 96,
+   "data_extents": [
+    [
+     0,
+     16384
+    ],
+    [
+     32768,
+     32768
+    ]
+   ]
+  },
+  {
+   "path": "sparse.bin",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 39,
+   "nlink": 1,
+   "mtime_ns": 1700002280000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 1048576,
+   "sha256": "1fe1b914e4414e3874facbcfe0785c741fd4026f0fdf5d0a4b19e2bf4019e879",
+   "blocks_512": 16,
+   "data_extents": [
+    [
+     0,
+     4096
+    ],
+    [
+     1044480,
+     4096
+    ]
+   ]
+  },
+  {
+   "path": "sym-abs",
+   "type": "symlink",
+   "mode": "0777",
+   "uid": 0,
+   "gid": 0,
+   "inode": 37,
+   "nlink": 1,
+   "mtime_ns": 1700002340333333329,
+   "ctime_ns": 1797958371462876923,
+   "target": "/etc/hosts"
+  },
+  {
+   "path": "sym-dangling",
+   "type": "symlink",
+   "mode": "0777",
+   "uid": 0,
+   "gid": 0,
+   "inode": 38,
+   "nlink": 1,
+   "mtime_ns": 1700002400000000000,
+   "ctime_ns": 1797958371462876923,
+   "target": "nonexistent"
+  },
+  {
+   "path": "sym-rel",
+   "type": "symlink",
+   "mode": "0777",
+   "uid": 0,
+   "gid": 0,
+   "inode": 36,
+   "nlink": 1,
+   "mtime_ns": 1700002460555555551,
+   "ctime_ns": 1797958371462876923,
+   "target": "hello.txt"
+  },
+  {
+   "path": "winchars:<>|?*.txt",
+   "type": "file",
+   "mode": "0644",
+   "uid": 0,
+   "gid": 0,
+   "inode": 31,
+   "nlink": 1,
+   "mtime_ns": 1700002520000000000,
+   "ctime_ns": 1797958371462876923,
+   "size": 41,
+   "sha256": "643c9af95c7afc229046f5ea4d1536eca3092b3a787d7d88e17b9cf696549c17",
+   "blocks_512": 8,
+   "data_extents": [
+    [
+     0,
+     41
+    ]
+   ]
+  }
+ ]
+}

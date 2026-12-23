@@ -464,7 +464,7 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 		t.Fatalf("unexpected slice grouping: %+v", slices)
 	}
 
-	segs := newSegments()
+	segs := newFileRanges()
 	defer segs.Close()
 	for _, sl := range slices {
 		for _, v := range sl {
@@ -748,7 +748,7 @@ func TestDiscoverWindowsFullArchiveIDAndPayloadOffset(t *testing.T) {
 		t.Fatalf("unexpected volume: %+v", v)
 	}
 
-	segs := newSegments()
+	segs := newFileRanges()
 	defer segs.Close()
 	segs.append(v.path, v.payloadOffset, v.size)
 	got := make([]byte, len(payload1))

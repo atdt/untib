@@ -678,7 +678,7 @@ func TestWriteChunksCoalescing(t *testing.T) {
 	// Clip at 6.5 blocks to exercise tail clipping on a coalesced run.
 	size := int64(6*bs + bs/2)
 	rec := &recordingWriterAt{buf: make([]byte, size)}
-	if err := writeChunks(context.Background(), bytes.NewReader(chunk), cm, chunkWriteTarget{w: rec, outOffset: 0, size: size, skipZero: true}, 1, nil); err != nil {
+	if err := writeChunks(context.Background(), bytes.NewReader(chunk), cm, layerWriteTarget{w: rec, outOffset: 0, size: size, skipZero: true}, 1, nil); err != nil {
 		t.Fatalf("writeChunks: %v", err)
 	}
 

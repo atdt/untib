@@ -1,0 +1,42 @@
+{
+  "archive": "tibx-arch-v2-zlib.tibx",
+  "arch_format_version": 2,
+  "compression_level": 2,
+  "segment_codec": "zlib",
+  "cipher": "none",
+  "scheme": "mobile",
+  "scheme_revision": 3,
+  "slices": 1,
+  "items": [
+    {
+      "path": "mobile/photos/album1",
+      "type": "collection",
+      "streams": []
+    },
+    {
+      "path": "mobile/photos/album1/assets/photo1",
+      "name": "photo1.jpg",
+      "type": "object",
+      "streams": [
+        {
+          "name": "content/body",
+          "stream_id": 0,
+          "size": 65536,
+          "sha256": "7eaf119549e026953dc55f74a6e57e49102da7dc936c08baf9f69000e43dac16",
+          "note": "repetitive ASCII; compresses to one zlib codec-2 segment"
+        },
+        {
+          "name": "thumbnail/body",
+          "stream_id": 1,
+          "size": 1000,
+          "sha256": "03590bf1e45ca6cdb228e6648859665b807cceefa622a54490a6e59674280af8"
+        }
+      ]
+    }
+  ],
+  "embedded_scheme_segment": {
+    "uncompressed_size": 3584,
+    "sha256": "193458386d2626adbaa5c169bb2e68ab0aa8729d1564d36ca10cb0689ba6e5df",
+    "note": "the mobile scheme JSON stored in the archive, not a backed-up item"
+  }
+}

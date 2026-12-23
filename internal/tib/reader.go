@@ -36,39 +36,47 @@ func checkedMulInt64(a, b uint64) (int64, bool) {
 	return int64(lo), true
 }
 
-type segment struct {
+type fileRange struct {
 	base   int64
 	path   string
 	start  int64
 	length int64
 }
 
-// segments concatenates file ranges into a single random-access io.ReaderAt.
-type segments struct {
-	list []segment
+// fileRanges maps non-overlapping byte ranges from volume files into a single
+// random-access io.ReaderAt. Ranges may have gaps between them; reading from a
+// gap returns an error.
+type fileRanges struct {
+	list []fileRange
 	size int64
 
 	mu    sync.Mutex
 	files map[string]*os.File
 }
 
-func newSegments() *segments {
-	return &segments{files: make(map[string]*os.File)}
+func newFileRanges() *fileRanges {
+	return &fileRanges{files: make(map[string]*os.File)}
 }
 
-func (s *segments) append(path string, start, length int64) {
-	s.list = append(s.list, segment{
-		base:   s.size,
+func (s *fileRanges) append(path string, start, length int64) {
+	s.appendAt(s.size, path, start, length)
+}
+
+func (s *fileRanges) appendAt(base int64, path string, start, length int64) {
+	s.list = append(s.list, fileRange{
+		base:   base,
 		path:   path,
 		start:  start,
 		length: length,
 	})
-	s.size += length
+	if end := base + length; end > s.size {
+		s.size = end
+	}
 }
 
-func (s *segments) Size() int64 { return s.size }
+func (s *fileRanges) Size() int64 { return s.size }
 
-func (s *segments) openFile(path string) (*os.File, error) {
+func (s *fileRanges) openFile(path string) (*os.File, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if f, ok := s.files[path]; ok {
@@ -82,7 +90,7 @@ func (s *segments) openFile(path string) (*os.File, error) {
 	return f, nil
 }
 
-func (s *segments) ReadAt(p []byte, off int64) (int, error) {
+func (s *fileRanges) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("negative read offset %d", off)
 	}
@@ -97,19 +105,22 @@ func (s *segments) ReadAt(p []byte, off int64) (int, error) {
 	})
 	var done int
 	for done < len(p) && i < len(s.list) {
-		seg := s.list[i]
+		r := s.list[i]
 		pos := off + int64(done)
-		if pos >= seg.base+seg.length {
+		if pos < r.base {
+			return done, fmt.Errorf("offset 0x%x falls in a missing volume range", pos)
+		}
+		if pos >= r.base+r.length {
 			i++
 			continue
 		}
-		f, err := s.openFile(seg.path)
+		f, err := s.openFile(r.path)
 		if err != nil {
 			return done, err
 		}
-		rel := pos - seg.base
-		want := int(min(int64(len(p)-done), seg.length-rel))
-		n, err := f.ReadAt(p[done:done+want], seg.start+rel)
+		rel := pos - r.base
+		want := int(min(int64(len(p)-done), r.length-rel))
+		n, err := f.ReadAt(p[done:done+want], r.start+rel)
 		done += n
 		if err != nil && !errors.Is(err, io.EOF) {
 			return done, err
@@ -125,7 +136,7 @@ func (s *segments) ReadAt(p []byte, off int64) (int, error) {
 	return done, nil
 }
 
-func (s *segments) Close() error {
+func (s *fileRanges) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var errs []error
