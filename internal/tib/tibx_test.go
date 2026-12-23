@@ -1942,3 +1942,54 @@ func TestTibxSliceVisibilityDeletedItemsKeySlotsAndStream5ADS(t *testing.T) {
 		}
 	})
 }
+
+func TestTibxPayloadDecryption(t *testing.T) {
+	plain := bytes.Repeat([]byte("tibx payload "), 1000)
+	for alg, spec := range tibxCipherSpecs {
+		t.Run(spec.name, func(t *testing.T) {
+			key := bytes.Repeat([]byte{alg}, spec.keyLen)
+			blk, err := aes.NewCipher(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			iv := []byte("0123456789abcdef")
+			var stored []byte
+			if spec.gcm {
+				gcm, err := cipher.NewGCMWithNonceSize(blk, 16)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sealed := gcm.Seal(nil, iv, plain, nil)
+				stored = slices.Concat(iv, sealed[len(plain):], sealed[:len(plain)])
+			} else {
+				pad := aes.BlockSize - len(plain)%aes.BlockSize
+				body := slices.Concat(plain, bytes.Repeat([]byte{byte(pad)}, pad))
+				cipher.NewCBCEncrypter(blk, iv).CryptBlocks(body, body)
+				stored = slices.Concat(iv, body)
+			}
+
+			st := &tibxStore{header: &tibxHeader{}, keys: map[uint32][]byte{1: key}}
+			st.header.EncryptionAlg = alg
+			tree := &tibxTree{store: st}
+			for range 2 {
+				got, err := tree.decodePayload(0x80, stored, uint32(len(plain)))
+				if err != nil || !bytes.Equal(got, plain) {
+					t.Fatalf("decodePayload: got %d bytes, err %v", len(got), err)
+				}
+			}
+
+			if spec.gcm {
+				for _, i := range []int{0, 16, 32, len(stored) - 1} {
+					bad := bytes.Clone(stored)
+					bad[i] ^= 1
+					if _, err := decryptTibxPayload(alg, key, bad); err == nil {
+						t.Fatalf("no error with byte %d changed", i)
+					}
+				}
+			}
+			if _, err := decryptTibxPayload(alg, key, bytes.Clone(stored[:16])); err == nil {
+				t.Fatal("no error for truncated payload")
+			}
+		})
+	}
+}

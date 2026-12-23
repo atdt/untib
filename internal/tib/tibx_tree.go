@@ -129,7 +129,8 @@ func (t *tibxTree) decodePayload(enc byte, stored []byte, uncompLen uint32) ([]b
 		if err != nil {
 			return nil, err
 		}
-		data, err = decryptTibxPayload(t.store.header.EncryptionAlg, key, data)
+		// A tree can decode its inline payload more than once, so keep stored intact.
+		data, err = decryptTibxPayload(t.store.header.EncryptionAlg, key, bytes.Clone(stored))
 		if err != nil {
 			return nil, err
 		}

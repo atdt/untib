@@ -89,6 +89,8 @@ func unwrapTibxKeySlot(slot []byte, alg uint8, password string) ([]byte, bool, e
 	return bytes.Clone(unpadded), true, nil
 }
 
+// decryptTibxPayload decrypts ct in place, overwriting it. The returned
+// plaintext shares ct's memory.
 func decryptTibxPayload(alg uint8, key, ct []byte) ([]byte, error) {
 	spec, ok := tibxCipherSpecs[alg]
 	if !ok {
@@ -106,13 +108,12 @@ func decryptTibxPayload(alg uint8, key, ct []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		nonce := ct[:16]
-		tag := ct[16:32]
-		body := ct[32:]
-		in := make([]byte, len(body)+len(tag))
-		copy(in, body)
-		copy(in[len(body):], tag)
-		plain, err := gcm.Open(nil, nonce, in, nil)
+		// The tag precedes the ciphertext, but Open expects it at the end.
+		nonce, sealed := ct[:16], ct[16:]
+		tag := [16]byte(sealed)
+		n := copy(sealed, sealed[16:])
+		copy(sealed[n:], tag[:])
+		plain, err := gcm.Open(sealed[:0], nonce, sealed, nil)
 		if err != nil {
 			return nil, fmt.Errorf("AES-GCM authentication failed: %w", err)
 		}
@@ -123,9 +124,8 @@ func decryptTibxPayload(alg uint8, key, ct []byte) ([]byte, error) {
 	}
 	iv := ct[:aes.BlockSize]
 	body := ct[aes.BlockSize:]
-	plain := make([]byte, len(body))
-	cipher.NewCBCDecrypter(blk, iv).CryptBlocks(plain, body)
-	unpadded, ok := pkcs7Unpad(plain, aes.BlockSize)
+	cipher.NewCBCDecrypter(blk, iv).CryptBlocks(body, body)
+	unpadded, ok := pkcs7Unpad(body, aes.BlockSize)
 	if !ok {
 		return nil, errors.New("invalid AES-CBC padding")
 	}
