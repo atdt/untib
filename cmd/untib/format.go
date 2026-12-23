@@ -127,6 +127,9 @@ func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 			meta = append(meta, s)
 		}
 	}
+	if d.SectorBySector {
+		meta = append(meta, "sector-by-sector")
+	}
 	if len(meta) > 0 {
 		parts = append(parts, "("+strings.Join(meta, ", ")+")")
 	}

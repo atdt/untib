@@ -528,6 +528,27 @@ func TestCLIFormatLabels(t *testing.T) {
 	}
 }
 
+func TestCLIInfoSectorBySector(t *testing.T) {
+	fix := fixturesDir(t)
+	for _, tc := range []struct {
+		file string
+		want int
+	}{
+		{"windows-whole-disk-sector-by-sector.tib", 2},
+		{"tibx-gpt-disk-sector-by-sector.tibx", 2},
+		{"whole-disk.tib", 0},
+		{"tibx-two-disks.tibx", 0},
+	} {
+		code, out, errOut := runCLI("", nil, "info", filepath.Join(fix, tc.file))
+		if code != 0 {
+			t.Fatalf("info %s: code=%d err=%s", tc.file, code, errOut)
+		}
+		if got := strings.Count(out, ", sector-by-sector)\n"); got != tc.want {
+			t.Errorf("info %s: %d partitions marked sector-by-sector, want %d:\n%s", tc.file, got, tc.want, out)
+		}
+	}
+}
+
 func TestCLIExtractNamedStreamsSummary(t *testing.T) {
 	vol := filepath.Join(fixturesDir(t), "files-v5-aes256-password-tibpass.tib")
 

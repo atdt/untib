@@ -73,6 +73,7 @@ includes the count itself.
 | 0x22 | Volume label in UTF-16LE for NTFS, 11-byte OEM text for FAT or 8-bit text (including UTF-8) for other filesystems |
 | 0x48 | Marks a disk record |
 | 0x58 | ASCII disk model or name |
+| 0x5a | Empty tag marking a sector-by-sector partition backup |
 | 0x69 | Marks a disk group record |
 | 0x6b | Drive letter, sometimes empty |
 | 0x81 | One-byte length followed by a device identifier such as `hda`, `sda`, `C`, `\Device\HarddiskVolume2`, `disk4` or `disk4s1` |

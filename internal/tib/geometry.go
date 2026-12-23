@@ -20,6 +20,7 @@ const (
 	tagLabel          uint16 = 0x22
 	tagDisk           uint16 = 0x48
 	tagDiskName       uint16 = 0x58
+	tagSectorBySector uint16 = 0x5A
 	tagDiskGroup      uint16 = 0x69
 	tagDriveLetter    uint16 = 0x6B
 	tagDevice         uint16 = 0x81
@@ -77,6 +78,7 @@ type DiskDescriptor struct {
 	HasFirstSector bool
 	UsedSize       int64
 	HasUsedSize    bool
+	SectorBySector bool // partition only (tag 0x5a)
 	FSType         string
 	Drive          string
 	Label          string // volume label (tag 0xcb or tag 0x22)
@@ -287,9 +289,10 @@ func decodeDiskDescriptor(tags map[uint16][]byte, kind string) (DiskDescriptor, 
 	}
 	var drive string
 	var used int64
-	var hasUsed bool
+	var hasUsed, sectorBySector bool
 	if kind == "partition" {
 		drive = decodeDrive(tags)
+		_, sectorBySector = tags[tagSectorBySector]
 		used, hasUsed, err = usedSize(tags, sectorSize, hasSectorSize)
 		if err != nil {
 			return DiskDescriptor{}, err
@@ -323,6 +326,7 @@ func decodeDiskDescriptor(tags map[uint16][]byte, kind string) (DiskDescriptor, 
 		HasFirstSector: hasFirst,
 		UsedSize:       used,
 		HasUsedSize:    hasUsed,
+		SectorBySector: sectorBySector,
 		FSType:         fsType,
 		Drive:          drive,
 		Label:          volumeLabel(tags, fsType),
