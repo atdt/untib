@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"iter"
 	"os"
 	"path"
 	"path/filepath"
@@ -149,8 +151,8 @@ func createTempIn(root *os.Root, dir string) (string, *os.File, error) {
 }
 
 // publish atomically publishes tmp at dst inside root without replacing an
-// existing file, falling back to an Lstat-guarded Rename on filesystems
-// without hard-link support (such as FAT32 and exFAT).
+// existing file. Filesystems such as FAT32 and exFAT have no hard links, so it
+// falls back to publishByRename there.
 func publish(root *os.Root, tmp, dst string) error {
 	err := root.Link(tmp, dst)
 	if err == nil {
@@ -169,17 +171,29 @@ func publish(root *os.Root, tmp, dst string) error {
 	if !isLinkUnsupported(err) {
 		return err
 	}
-	return root.Rename(tmp, dst)
+	return publishByRename(root, tmp, dst)
 }
 
-func createAtomicFileIn(root *os.Root, rel string) (*atomicFile, error) {
-	dir := path.Dir(rel)
-	if dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
+// publishByRename creates dst as an empty file, which fails if dst exists, and
+// then replaces that file with tmp.
+func publishByRename(root *os.Root, tmp, dst string) error {
+	f, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
 	}
-	tmp, f, err := createTempIn(root, dir)
+	err = f.Close()
+	if err == nil {
+		err = root.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = root.Remove(dst)
+	}
+	return err
+}
+
+// createAtomicFileIn requires rel's folder to exist.
+func createAtomicFileIn(root *os.Root, rel string) (*atomicFile, error) {
+	tmp, f, err := createTempIn(root, path.Dir(rel))
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +285,9 @@ type extractor struct {
 	onXattr       func(path, name string)
 	warn          WarnFunc
 
+	// dirs holds the folders known to exist. The value is true for those that
+	// this extractor created.
+	dirs   map[string]bool
 	totals ExtractSummary
 }
 
@@ -304,6 +321,7 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 		onNamedStream: opts.OnNamedStream,
 		onXattr:       opts.OnXattr,
 		warn:          opts.Warn,
+		dirs:          make(map[string]bool),
 	}, nil
 }
 
@@ -351,7 +369,78 @@ func (x *extractor) checkPath(components []string, dispPath string) (string, boo
 		x.skip(dispPath, err.Error())
 		return "", false, false
 	}
+	if link := x.linkIn(rel); link != "" {
+		x.skip(dispPath, fmt.Sprintf("%s already exists and is not an ordinary file or folder", link))
+		return "", false, false
+	}
 	return rel, renamed, true
+}
+
+// prefixes yields each leading part of a slash-separated path, shortest first,
+// ending with the path itself.
+func prefixes(rel string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := range len(rel) {
+			if rel[i] == '/' && !yield(rel[:i]) {
+				return
+			}
+		}
+		yield(rel)
+	}
+}
+
+// isLink reports whether mode is that of a symbolic link or Windows junction.
+// Junctions are irregular, but so are OneDrive folders, which are also folders.
+func isLink(mode fs.FileMode) bool {
+	return !mode.IsDir() && mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
+}
+
+// linkIn returns the first part of rel that exists as a link, or "". Without
+// this check, os.Root would follow links that stay inside the destination.
+func (x *extractor) linkIn(rel string) string {
+	for p := range prefixes(rel) {
+		if _, ok := x.dirs[p]; ok {
+			continue
+		}
+		info, err := x.root.Lstat(p)
+		if err != nil {
+			break
+		}
+		if isLink(info.Mode()) {
+			return p
+		}
+		if !info.IsDir() {
+			break
+		}
+		x.dirs[p] = false
+	}
+	return ""
+}
+
+func (x *extractor) makeDirs(rel string) error {
+	for p := range prefixes(rel) {
+		if _, ok := x.dirs[p]; ok {
+			continue
+		}
+		err := x.root.Mkdir(p, 0o700)
+		if err != nil {
+			info, statErr := x.root.Lstat(p)
+			if statErr != nil || !info.IsDir() {
+				return err
+			}
+		}
+		x.dirs[p] = err == nil
+	}
+	return nil
+}
+
+func (x *extractor) createAt(rel string) (*atomicFile, error) {
+	if dir := path.Dir(rel); dir != "." {
+		if err := x.makeDirs(dir); err != nil {
+			return nil, err
+		}
+	}
+	return createAtomicFileIn(x.root, rel)
 }
 
 func (x *extractor) mkdirAll(components []string) error {
@@ -359,7 +448,7 @@ func (x *extractor) mkdirAll(components []string) error {
 	if err != nil {
 		return err
 	}
-	if err := x.root.MkdirAll(rel, 0o700); err != nil {
+	if err := x.makeDirs(rel); err != nil {
 		return err
 	}
 	if renamed {
@@ -377,10 +466,14 @@ func setModTime(root *os.Root, rel string, mtime time.Time) error {
 	return root.Chtimes(rel, mtime, mtime)
 }
 
+// setModTime sets a folder's time, unless the folder already existed.
 func (x *extractor) setModTime(components []string, mtime time.Time) error {
 	rel, _, err := hostSafeRelPath(components, x.windows)
 	if err != nil {
 		return err
+	}
+	if !x.dirs[rel] {
+		return nil
 	}
 	return setModTime(x.root, rel, mtime)
 }
@@ -404,7 +497,7 @@ func (x *extractor) createFile(components []string) (*atomicFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return createAtomicFileIn(x.root, rel)
+	return x.createAt(rel)
 }
 
 func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) error {
@@ -451,7 +544,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		af, err := createAtomicFileIn(x.root, rel)
+		af, err := x.createAt(rel)
 		if err != nil {
 			return err
 		}
@@ -498,7 +591,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 		}
 		switch e.kind {
 		case "dir":
-			if err := x.root.MkdirAll(rel, 0o700); err != nil {
+			if err := x.makeDirs(rel); err != nil {
 				return x.summary(), err
 			}
 			if renamed {
@@ -507,7 +600,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 			if e.afterMeta != nil {
 				e.afterMeta()
 			}
-			if !e.mtime.IsZero() {
+			if !e.mtime.IsZero() && x.dirs[rel] {
 				dirTimes = append(dirTimes, dirTime{rel: rel, path: e.path, mtime: e.mtime})
 			}
 		case "file":

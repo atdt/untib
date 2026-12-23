@@ -834,3 +834,28 @@ func TestCLITibxCommands(t *testing.T) {
 		t.Fatalf("extract .tibx failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+func TestPrintable(t *testing.T) {
+	for in, want := range map[string]string{
+		"C:/tax\u00e9s \u05e9\U0001f600.txt": "C:/tax\u00e9s \u05e9\U0001f600.txt",
+		`C:\new`:                             `C:\new`,
+		"tab\there":                          "tab\there",
+		"a\x1b[2Jb\nc\rd":                    `a\x1b[2Jb\nc\rd`,
+		"\u009b31m\x7f":                      `\u009b31m\x7f`,
+		"\x9b31m":                            `\x9b31m`,
+	} {
+		if got := printable(in); got != want {
+			t.Errorf("printable(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got, want := printableLines("a\x1b\nb"), "a\\x1b\n  b"; got != want {
+		t.Errorf("printableLines = %q, want %q", got, want)
+	}
+}
+
+func TestErrorsArePrintable(t *testing.T) {
+	code, _, stderr := runCLI("", nil, "info", "absent\x1b[2J\nfake")
+	if code != 1 || strings.Contains(stderr, "\x1b") || strings.Contains(stderr, "\nfake") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}

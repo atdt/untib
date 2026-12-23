@@ -168,7 +168,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		fmt.Fprintf(a.stderr, "untib: %v\n", err)
+		fmt.Fprintf(a.stderr, "untib: %s\n", printableLines(err.Error()))
 		return 1
 	}
 	return 0
@@ -325,7 +325,7 @@ func openArchiveAs[T tib.Archive](f *commandFlags, path string) (T, tib.Password
 
 func (a *app) warnFunc() tib.WarnFunc {
 	return func(msg string) {
-		fmt.Fprintf(a.stderr, "warning: %s\n", msg)
+		fmt.Fprintf(a.stderr, "warning: %s\n", printableLines(msg))
 	}
 }
 
@@ -529,7 +529,7 @@ func (a *app) cmdList(args []string) error {
 		if !item.Time.IsZero() {
 			timeStr = formatTimestamp(item.Time)
 		}
-		fmt.Fprintf(a.stdout, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, item.Path)
+		fmt.Fprintf(a.stdout, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, printable(item.Path))
 		count++
 		if limit > 0 && count >= limit {
 			break
@@ -570,18 +570,18 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		Password: pwFunc,
 		Warn:     a.warnFunc(),
 		OnSkip: func(path, reason string) {
-			fmt.Fprintf(a.stderr, "skip %s: %s\n", path, reason)
+			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
 		},
 	}
 	if verbose {
 		opts.OnExtract = func(path string) {
-			fmt.Fprintf(a.stdout, "extract %s\n", path)
+			fmt.Fprintf(a.stdout, "extract %s\n", printable(path))
 		}
 		opts.OnNamedStream = func(path, name string) {
-			fmt.Fprintf(a.stderr, "warning: named stream %q of %s is not extracted\n", name, path)
+			fmt.Fprintf(a.stderr, "warning: named stream %q of %s is not extracted\n", name, printable(path))
 		}
 		opts.OnXattr = func(path, name string) {
-			fmt.Fprintf(a.stderr, "warning: extended attribute %q of %s is not extracted\n", name, path)
+			fmt.Fprintf(a.stderr, "warning: extended attribute %q of %s is not extracted\n", name, printable(path))
 		}
 	}
 	sum, err := fa.Extract(ctx, opts)

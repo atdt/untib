@@ -1,0 +1,155 @@
+package tib
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func dirEntry(path string, mtime time.Time) extractEntry {
+	return extractEntry{components: strings.Split(path, "/"), path: path, kind: "dir", mtime: mtime}
+}
+
+func fileEntry(path, contents string) extractEntry {
+	return extractEntry{
+		components: strings.Split(path, "/"), path: path, kind: "file",
+		write: func(f *os.File) error { _, err := f.WriteString(contents); return err },
+	}
+}
+
+func TestExtractKeepsTimesOfExistingFolders(t *testing.T) {
+	dest := t.TempDir()
+	before := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	stored := time.Date(2010, 2, 3, 4, 5, 6, 0, time.UTC)
+	old := filepath.Join(dest, "old")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(old, before, before); err != nil {
+		t.Fatal(err)
+	}
+	x, err := newExtractor(ExtractOptions{Dest: dest}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	entries := []extractEntry{
+		dirEntry("old", stored),
+		// Extracting the file creates its folder before the folder's own entry.
+		fileEntry("new/sub/file", "x"),
+		dirEntry("new", stored),
+		dirEntry("new/sub", stored),
+	}
+	if _, err := x.extractEntries(t.Context(), entries); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]time.Time{"old": before, "new": stored, "new/sub": stored} {
+		info, err := os.Stat(filepath.Join(dest, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(want) {
+			t.Errorf("%s has time %v, want %v", name, info.ModTime().UTC(), want)
+		}
+	}
+}
+
+func TestExtractDoesNotFollowLinks(t *testing.T) {
+	dest := t.TempDir()
+	real := filepath.Join(dest, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dest, "link")); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+	var skipped []string
+	x, err := newExtractor(ExtractOptions{Dest: dest, OnSkip: func(path, reason string) {
+		skipped = append(skipped, path)
+		if !strings.Contains(reason, "not an ordinary file") {
+			t.Errorf("%s skipped because %q", path, reason)
+		}
+	}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	entries := []extractEntry{
+		dirEntry("link", time.Time{}),
+		dirEntry("link/dir", time.Time{}),
+		fileEntry("link/file", "x"),
+		fileEntry("other/file", "x"),
+	}
+	sum, err := x.extractEntries(t.Context(), entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(skipped, " "); got != "link link/dir link/file" || sum.Extracted != 1 {
+		t.Errorf("skipped %q and extracted %d files", got, sum.Extracted)
+	}
+	if left, err := os.ReadDir(real); err != nil || len(left) != 0 {
+		t.Errorf("the link's target holds %v, %v; want nothing", left, err)
+	}
+}
+
+func TestIsLink(t *testing.T) {
+	for mode, want := range map[fs.FileMode]bool{
+		fs.ModeSymlink:                true,
+		fs.ModeIrregular:              true,  // a Windows junction
+		fs.ModeDir | fs.ModeIrregular: false, // a OneDrive folder
+		fs.ModeDir:                    false,
+		0o644:                         false,
+	} {
+		if got := isLink(mode); got != want {
+			t.Errorf("isLink(%v) = %v, want %v", mode, got, want)
+		}
+	}
+}
+
+func TestPublishByRename(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for round := range 50 {
+		dst := fmt.Sprintf("file%d", round)
+		start := make(chan struct{})
+		var wins, winner atomic.Int32
+		var wg sync.WaitGroup
+		for id := range 8 {
+			tmp := fmt.Sprintf("tmp%d-%d", round, id)
+			if err := root.WriteFile(tmp, []byte{byte(id)}, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wg.Go(func() {
+				<-start
+				err := publishByRename(root, tmp, dst)
+				if err == nil {
+					wins.Add(1)
+					winner.Store(int32(id))
+				} else if !errors.Is(err, os.ErrExist) {
+					t.Errorf("publishByRename: %v", err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		b, err := root.ReadFile(dst)
+		if wins.Load() != 1 || err != nil || len(b) != 1 || int32(b[0]) != winner.Load() {
+			t.Fatalf("round %d: %d writers succeeded; file holds %v, %v", round, wins.Load(), b, err)
+		}
+	}
+	if err := publishByRename(root, "absent", "new"); err == nil {
+		t.Error("publishByRename of an absent file succeeded")
+	}
+	assertNotExist(t, filepath.Join(dir, "new"))
+}

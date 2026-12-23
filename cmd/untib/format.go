@@ -6,8 +6,11 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/atdt/untib/internal/tib"
 )
@@ -107,6 +110,36 @@ func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
 	}
 }
 
+// printable escapes control characters, which could otherwise start a new line
+// or send commands to the terminal.
+func printable(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	var b strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && n == 1 || unicode.IsControl(r) && r != '\t' {
+			q := strconv.Quote(s[:n])
+			b.WriteString(q[1 : len(q)-1])
+		} else {
+			b.WriteString(s[:n])
+		}
+		s = s[n:]
+	}
+	return b.String()
+}
+
+// printableLines is like printable, but keeps line breaks and indents the lines
+// after the first.
+func printableLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = printable(line)
+	}
+	return strings.Join(lines, "\n  ")
+}
+
 func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 	head := "disk"
 	if d.Kind == "disk" && d.Disk > 0 {
@@ -124,7 +157,7 @@ func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 	}
 	for _, s := range []string{d.Drive, d.FSType, d.DisplayLabel()} {
 		if s != "" {
-			meta = append(meta, s)
+			meta = append(meta, printable(s))
 		}
 	}
 	if d.SectorBySector {
@@ -177,12 +210,12 @@ func printSliceMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
 func printConfigAttr(w io.Writer, key, value string) {
 	trimmed := strings.TrimSpace(value)
 	if !strings.Contains(trimmed, "\n") {
-		fmt.Fprintf(w, "  config %s: %s\n", key, trimmed)
+		fmt.Fprintf(w, "  config %s: %s\n", printable(key), printable(trimmed))
 		return
 	}
-	fmt.Fprintf(w, "  config %s:\n", key)
+	fmt.Fprintf(w, "  config %s:\n", printable(key))
 	for line := range strings.SplitSeq(trimmed, "\n") {
-		fmt.Fprintf(w, "    %s\n", strings.TrimRight(line, "\r"))
+		fmt.Fprintf(w, "    %s\n", printable(strings.TrimRight(line, "\r")))
 	}
 }
 
@@ -280,7 +313,7 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 		}
 		if verbose && strings.TrimSpace(s.XML) != "" {
 			for line := range strings.SplitSeq(strings.TrimSpace(s.XML), "\n") {
-				fmt.Fprintf(w, "  %s\n", strings.TrimRight(line, "\r"))
+				fmt.Fprintf(w, "  %s\n", printable(strings.TrimRight(line, "\r")))
 			}
 		}
 		if verbose && s.RecordCount > 0 {
