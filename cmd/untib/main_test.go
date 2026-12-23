@@ -228,11 +228,19 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 		t.Fatalf("verify failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 
-	// Disk image: list is rejected, info -v shows partitions, rebuild writes image.
+	// Disk image: list needs a partition, info -v shows partitions, rebuild writes image.
 	diskVol := filepath.Join(fix, "windows-gpt-disk.tib")
 	code, _, errOut = runCLI("", nil, "list", diskVol)
-	if code != 1 || !strings.Contains(errOut, "untib rebuild or untib serve") {
+	if code != 1 || !strings.Contains(errOut, "pass -partition:\n  partition 1: ") {
 		t.Fatalf("list on disk image: code=%d err=%s", code, errOut)
+	}
+	code, out, errOut = runCLI("", nil, "list", "-partition", "1", "-match", "hello", diskVol)
+	if code != 0 || !strings.HasSuffix(out, " HELLO.TXT\n") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("list -partition 1: code=%d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", diskVol, t.TempDir())
+	if code != 0 || !strings.Contains(out, "skipped: 0\n") || !strings.Contains(errOut, "2 alternate data streams") {
+		t.Fatalf("extract -partition 1: code=%d out=%s err=%s", code, out, errOut)
 	}
 
 	code, out, errOut = runCLI("", nil, "info", "-v", diskVol)
@@ -832,6 +840,43 @@ func TestCLITibxCommands(t *testing.T) {
 	code, out, errOut = runCLI("", nil, "extract", "-slice", "1", "-match", "hello.txt", linuxFiles, dest)
 	if code != 0 || !strings.Contains(out, "extracted files: 1") {
 		t.Fatalf("extract .tibx failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+// TestCLIDamagedImage checks the summary and exit status after a partial
+// recovery.
+func TestCLIDamagedImage(t *testing.T) {
+	fixture := filepath.Join(fixturesDir(t), "fat16-partition-no-compression.tib")
+	healthy := t.TempDir()
+	if code, _, errOut := runCLI("", nil, "extract", "-match", "lines", fixture, healthy); code != 0 {
+		t.Fatal(errOut)
+	}
+	lines, err := os.ReadFile(filepath.Join(healthy, "BIG", "LINES.TXT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The archive stores this uncompressed, in a chunk that also holds folders.
+	raw[bytes.LastIndex(raw, lines[len(lines)-512:])] ^= 1
+	path := filepath.Join(t.TempDir(), "damaged.tib")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"list", path}, " BIG/TEXT.TXT\n"},
+		{[]string{"extract", path, t.TempDir()}, ", skipped: 0, failed: "},
+	} {
+		code, out, errOut := runCLI("", nil, tc.args...)
+		if code != 1 || !strings.Contains(out, tc.want) || !strings.Contains(errOut, "error: DEEP: ") ||
+			!strings.Contains(errOut, "could not be processed completely") {
+			t.Errorf("%s: code=%d out=%s err=%s", tc.args[0], code, out, errOut)
+		}
 	}
 }
 

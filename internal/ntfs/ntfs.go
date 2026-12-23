@@ -30,6 +30,9 @@ const (
 
 var le = binary.LittleEndian
 
+// ErrNotNTFS means that a volume does not start with an NTFS boot sector.
+var ErrNotNTFS = errors.New("not an NTFS boot sector")
+
 // FS is a read-only NTFS volume. It is safe for concurrent use if its
 // underlying reader is.
 type FS struct {
@@ -63,7 +66,7 @@ func Open(r io.ReaderAt) (*FS, error) {
 
 func (v *FS) parseBoot(b []byte) (mftCluster int64, err error) {
 	if string(b[3:11]) != "NTFS    " || b[510] != 0x55 || b[511] != 0xaa {
-		return 0, errors.New("not an NTFS boot sector")
+		return 0, ErrNotNTFS
 	}
 	sector := int64(le.Uint16(b[11:]))
 	perCluster := int64(b[13])

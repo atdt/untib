@@ -152,7 +152,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	case "verify":
 		err = a.cmdVerify(ctx, args[1:])
 	case "list":
-		err = a.cmdList(args[1:])
+		err = a.cmdList(ctx, args[1:])
 	case "extract":
 		err = a.cmdExtract(ctx, args[1:])
 	case "rebuild":
@@ -183,8 +183,8 @@ Usage:
 Commands:
   info      Describe an archive's volumes, slices, and partitions
   verify    Verify an archive's headers, checksums, and streams
-  list      List files and directories in a file-level backup
-  extract   Extract files from a file-level backup into a directory
+  list      List files in a file-level backup or an NTFS or FAT partition
+  extract   Extract files from either into a directory
   rebuild   Rebuild a disk or partition backup as a sparse raw image
   serve     Serve a disk or partition backup read-only over NBD
   version   Print version information
@@ -335,6 +335,42 @@ func (a *app) progressFunc() tib.ProgressFunc {
 	}
 }
 
+// readErrors prints and counts the paths that could not be read.
+type readErrors struct {
+	app   *app
+	count int
+}
+
+func (r *readErrors) report(path string, err error) {
+	r.count++
+	fmt.Fprintf(r.app.stderr, "error: %s: %s\n", printable(path), printableLines(err.Error()))
+}
+
+func (r *readErrors) err() error {
+	switch r.count {
+	case 0:
+		return nil
+	case 1:
+		return errors.New("1 file or folder could not be processed completely")
+	}
+	return fmt.Errorf("%d files or folders could not be processed completely", r.count)
+}
+
+// describePartitions adds the partitions to an error that asks for one.
+func describePartitions(err error) error {
+	var choose *tib.ErrNoPartitionChosen
+	if !errors.As(err, &choose) {
+		return err
+	}
+	var b strings.Builder
+	for _, d := range choose.Partitions {
+		b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
+	}
+	return fmt.Errorf("%w:%s", err, b.String())
+}
+
+const partitionUsage = "partition number from 1, for a disk image (default: the only one)"
+
 type boolFlag interface {
 	IsBoolFlag() bool
 }
@@ -476,12 +512,13 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) cmdList(args []string) error {
+func (a *app) cmdList(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("list", "<archive>")
-	var sliceNum, limit int
+	var sliceNum, partNum, limit int
 	var match string
 	var exactBytes bool
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&partNum, "partition", 0, partitionUsage)
 	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
@@ -490,7 +527,11 @@ func (a *app) cmdList(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(fs.checkMin("slice", sliceNum, 1), fs.checkMin("limit", limit, 0)); err != nil {
+	if err := errors.Join(
+		fs.checkMin("slice", sliceNum, 1),
+		fs.checkMin("partition", partNum, 1),
+		fs.checkMin("limit", limit, 0),
+	); err != nil {
 		return err
 	}
 
@@ -500,22 +541,25 @@ func (a *app) cmdList(args []string) error {
 	}
 	defer fa.Close()
 
-	needle := strings.ToLower(match)
 	width := 10
 	if exactBytes {
 		width = 14
 	}
 	count := 0
-	for item, err := range fa.List(tib.ListOptions{
-		Slice:    sliceNum,
-		Password: pwFunc,
-		Warn:     a.warnFunc(),
+	failed := readErrors{app: a}
+	for item, err := range fa.List(ctx, tib.ListOptions{
+		Slice:     sliceNum,
+		Partition: partNum,
+		Match:     match,
+		Password:  pwFunc,
+		Warn:      a.warnFunc(),
+		OnError:   failed.report,
 	}) {
 		if err != nil {
-			return err
+			return describePartitions(err)
 		}
-		if needle != "" && !strings.Contains(strings.ToLower(item.Path), needle) {
-			continue
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		sizeStr := "-"
 		if item.Size >= 0 {
@@ -535,15 +579,16 @@ func (a *app) cmdList(args []string) error {
 			break
 		}
 	}
-	return nil
+	return failed.err()
 }
 
 func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("extract", "<archive> <destination>")
-	var sliceNum, limit int
+	var sliceNum, partNum, limit int
 	var match string
 	var verbose bool
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&partNum, "partition", 0, partitionUsage)
 	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, skipped alternate data stream, and skipped extended attribute")
@@ -552,7 +597,11 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(fs.checkMin("slice", sliceNum, 1), fs.checkMin("limit", limit, 0)); err != nil {
+	if err := errors.Join(
+		fs.checkMin("slice", sliceNum, 1),
+		fs.checkMin("partition", partNum, 1),
+		fs.checkMin("limit", limit, 0),
+	); err != nil {
 		return err
 	}
 
@@ -562,13 +611,16 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	}
 	defer fa.Close()
 
+	failed := readErrors{app: a}
 	opts := tib.ExtractOptions{
-		Dest:     pos[1],
-		Slice:    sliceNum,
-		Match:    match,
-		Limit:    limit,
-		Password: pwFunc,
-		Warn:     a.warnFunc(),
+		Dest:      pos[1],
+		Slice:     sliceNum,
+		Partition: partNum,
+		Match:     match,
+		Limit:     limit,
+		Password:  pwFunc,
+		Warn:      a.warnFunc(),
+		OnError:   failed.report,
 		OnSkip: func(path, reason string) {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
 		},
@@ -585,8 +637,8 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		}
 	}
 	sum, err := fa.Extract(ctx, opts)
-	if err != nil {
-		return err
+	if err != nil && sum == (tib.ExtractSummary{}) {
+		return describePartitions(err)
 	}
 	reportSkipped := func(count int, singular, plural string) {
 		if count == 0 {
@@ -604,8 +656,15 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	}
 	reportSkipped(sum.SkippedNamedStreams, "alternate data stream", "alternate data streams")
 	reportSkipped(sum.SkippedXattrs, "extended attribute", "extended attributes")
-	fmt.Fprintf(a.stdout, "extracted files: %d, skipped: %d\n", sum.Extracted, sum.Skipped)
-	return nil
+	fmt.Fprintf(a.stdout, "extracted files: %d, skipped: %d", sum.Extracted, sum.Skipped)
+	if sum.Failed > 0 {
+		fmt.Fprintf(a.stdout, ", failed: %d", sum.Failed)
+	}
+	fmt.Fprintln(a.stdout)
+	if err != nil {
+		return err
+	}
+	return failed.err()
 }
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,7 +48,7 @@ func TestExtractKeepsTimesOfExistingFolders(t *testing.T) {
 		dirEntry("new", stored),
 		dirEntry("new/sub", stored),
 	}
-	if _, err := x.extractEntries(t.Context(), entries); err != nil {
+	if _, err := x.extractEntries(t.Context(), slices.Values(entries)); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]time.Time{"old": before, "new": stored, "new/sub": stored} {
@@ -87,7 +88,7 @@ func TestExtractDoesNotFollowLinks(t *testing.T) {
 		fileEntry("link/file", "x"),
 		fileEntry("other/file", "x"),
 	}
-	sum, err := x.extractEntries(t.Context(), entries)
+	sum, err := x.extractEntries(t.Context(), slices.Values(entries))
 	if err != nil {
 		t.Fatal(err)
 	}

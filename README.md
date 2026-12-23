@@ -25,8 +25,8 @@ go install github.com/atdt/untib/cmd/untib@latest
 | `untib info <archive>` | Show backup type, slices, partitions, and volumes |
 | `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
 | `untib serve <archive>` | Serve a disk or partition image read-only over NBD |
-| `untib list <archive>` | List files in a file-level backup |
-| `untib extract <archive> <dir>` | Extract files from a file-level backup |
+| `untib list <archive>` | List files in a file-level backup, or in an NTFS or FAT partition |
+| `untib extract <archive> <dir>` | Extract files from either |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 | `untib version` | Print the version string |
 
@@ -37,9 +37,10 @@ full/incremental chain). Pass any volume of a split archive or the
 backup you want; `untib` discovers the remaining volumes of a split
 archive or earlier slices in the chain automatically.
 
-For disk images, use `rebuild` with `7z` if you have disk space for the
-used data; use `serve` if you are on Linux (or a Linux VM / WSL2) and
-want to browse files without writing an image file.
+For disk images, use `list` and `extract` to recover files from NTFS and
+FAT partitions. For other filesystems, use `rebuild` with `7z` if you
+have disk space for the used data; use `serve` if you are on Linux (or a
+Linux VM / WSL2) and want to browse files without writing an image file.
 
 ## Rebuild a disk image
 
@@ -102,13 +103,25 @@ multi-core bulk reads.
 
 ## Extract files
 
-For file-level backups:
-
 ```sh
 untib list backup.tib
 untib extract backup.tib out/
 untib extract -match taxes backup.tib out/
 ```
+
+This works for file-level backups and for NTFS, FAT12, FAT16 and FAT32
+partitions in disk images. If a disk image has several partitions, pass
+`-partition N`:
+
+```sh
+untib list -partition 2 backup.tib
+untib extract -partition 2 -match taxes backup.tib out/
+```
+
+If part of a disk image is damaged, `extract` reports the files and
+folders it cannot read, extracts the rest, and exits with status 1.
+Links, encrypted files and cloud files that were not downloaded are
+skipped. Permissions and alternate data streams are not restored.
 
 Re-running `extract` into the same directory skips existing files, so an
 interrupted extraction can be resumed.

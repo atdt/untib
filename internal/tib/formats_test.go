@@ -119,7 +119,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 
 			// List
 			var listed int
-			for _, err := range fa.List(ListOptions{Slice: tc.slice, Password: pwFn}) {
+			for _, err := range fa.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
 				if err != nil {
 					t.Fatalf("List: %v", err)
 				}

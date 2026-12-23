@@ -277,14 +277,18 @@ func (a *atomicFile) close() error {
 type extractor struct {
 	root          *os.Root
 	windows       bool
-	matchLower    string
+	matchAll      bool
+	wants         func(path string) bool
 	limit         int
 	onExtract     func(path string)
 	onSkip        func(path, reason string)
 	onNamedStream func(path, name string)
 	onXattr       func(path, name string)
+	onError       ErrorFunc
 	warn          WarnFunc
 
+	// keepGoing reports a file that cannot be read or created, and continues.
+	keepGoing bool
 	// dirs holds the folders known to exist. The value is true for those that
 	// this extractor created.
 	dirs   map[string]bool
@@ -314,12 +318,14 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 	return &extractor{
 		root:          root,
 		windows:       windows,
-		matchLower:    strings.ToLower(opts.Match),
+		matchAll:      opts.Match == "",
+		wants:         pathMatcher(opts.Match),
 		limit:         opts.Limit,
 		onExtract:     opts.OnExtract,
 		onSkip:        opts.OnSkip,
 		onNamedStream: opts.OnNamedStream,
 		onXattr:       opts.OnXattr,
+		onError:       opts.OnError,
 		warn:          opts.Warn,
 		dirs:          make(map[string]bool),
 	}, nil
@@ -327,11 +333,12 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 
 func (x *extractor) close() error { return x.root.Close() }
 
-func (x *extractor) wants(p string) bool {
-	if x.matchLower == "" {
-		return true
+func pathMatcher(match string) func(path string) bool {
+	if match == "" {
+		return func(string) bool { return true }
 	}
-	return strings.Contains(strings.ToLower(p), x.matchLower)
+	match = strings.ToLower(match)
+	return func(p string) bool { return strings.Contains(strings.ToLower(p), match) }
 }
 
 func (x *extractor) full() bool {
@@ -347,6 +354,26 @@ func (x *extractor) skip(p, reason string) {
 	if x.onSkip != nil {
 		x.onSkip(p, reason)
 	}
+}
+
+func (x *extractor) fail(p string, err error) {
+	x.totals.Failed++
+	reportError(x.onError, x.warn, p, err)
+}
+
+// recoverFrom reports err if it concerns only the path p and the extractor may
+// continue. Otherwise it returns err.
+func (x *extractor) recoverFrom(p string, err error) error {
+	var source sourceError
+	fromSource := errors.As(err, &source)
+	if err == nil || !x.keepGoing || !fromSource && !isPathProblem(err) {
+		return err
+	}
+	if fromSource {
+		err = source.error
+	}
+	x.fail(p, trimPathError(err))
+	return nil
 }
 
 func (x *extractor) skipNamedStream(p, name string) {
@@ -529,7 +556,7 @@ type extractEntry struct {
 	afterMeta  func()
 }
 
-func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) (ExtractSummary, error) {
+func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extractEntry]) (ExtractSummary, error) {
 	type dirTime struct {
 		rel   string
 		path  string
@@ -551,7 +578,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 		defer af.close()
 
 		if err := e.write(af.file); err != nil {
-			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			if x.keepGoing || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return err
 			}
 			return fmt.Errorf("%s: %w", e.path, err)
@@ -571,7 +598,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 		return nil
 	}
 
-	for _, e := range entries {
+	for e := range entries {
 		if err := ctx.Err(); err != nil {
 			return x.summary(), err
 		}
@@ -592,7 +619,10 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 		switch e.kind {
 		case "dir":
 			if err := x.makeDirs(rel); err != nil {
-				return x.summary(), err
+				if err := x.recoverFrom(e.path, err); err != nil {
+					return x.summary(), err
+				}
+				continue
 			}
 			if renamed {
 				warnf(x.warn, "%s: extracted as %s", e.path, rel)
@@ -604,12 +634,16 @@ func (x *extractor) extractEntries(ctx context.Context, entries []extractEntry) 
 				dirTimes = append(dirTimes, dirTime{rel: rel, path: e.path, mtime: e.mtime})
 			}
 		case "file":
-			if err := extractFile(e, rel, renamed); err != nil {
+			if err := x.recoverFrom(e.path, extractFile(e, rel, renamed)); err != nil {
 				return x.summary(), err
 			}
 		default:
 			x.skip(e.path, fmt.Sprintf("unsupported item kind %q", e.kind))
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return x.summary(), err
 	}
 
 	// Apply directory timestamps bottom-up so child writes do not overwrite them.

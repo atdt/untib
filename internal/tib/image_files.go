@@ -1,0 +1,245 @@
+package tib
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
+	"os"
+	"strings"
+
+	"github.com/atdt/untib/internal/fat"
+	"github.com/atdt/untib/internal/ntfs"
+)
+
+const chunkCacheBytes = 16 << 20
+
+// ErrNoPartitionChosen is returned by List and Extract for a disk image with
+// several partitions when the options name none of them.
+type ErrNoPartitionChosen struct {
+	Partitions []DiskDescriptor
+}
+
+func (e *ErrNoPartitionChosen) Error() string {
+	return fmt.Sprintf("the disk image has %d partitions; pass -partition", len(e.Partitions))
+}
+
+func rejectPartition(number int) error {
+	if number != 0 {
+		return errors.New("-partition applies only to disk images, and this is a file-level backup")
+	}
+	return nil
+}
+
+// choosePartition returns the partition with the given number, or the only one
+// if number is 0. descs can also describe whole disks.
+func choosePartition(descs []DiskDescriptor, number int) (DiskDescriptor, error) {
+	var parts []DiskDescriptor
+	for _, d := range descs {
+		if d.Kind != "partition" {
+			continue
+		}
+		if number != 0 && d.Partition == number {
+			return d, nil
+		}
+		parts = append(parts, d)
+	}
+	switch {
+	case len(parts) == 0:
+		return DiskDescriptor{}, errors.New("the disk image lists no partitions; use untib rebuild or untib serve")
+	case number != 0:
+		return DiskDescriptor{}, fmt.Errorf("no partition %d; the archive has %d", number, len(parts))
+	case len(parts) > 1:
+		return DiskDescriptor{}, &ErrNoPartitionChosen{Partitions: parts}
+	}
+	return parts[0], nil
+}
+
+// openPartitionFS opens the filesystem of the partition that layout covers.
+// It goes by the boot sector, because archives label FAT12 volumes as FAT16.
+func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.FS, error) {
+	for _, l := range layout.layers {
+		if cml, ok := l.src.(*chunkMapLayer); ok {
+			cml.cacheChunks(chunkCacheBytes)
+		}
+	}
+	disk, err := openDiskFromLayout(layout, warn)
+	if err != nil {
+		return nil, err
+	}
+	if v, err := ntfs.Open(disk); err == nil {
+		return v, nil
+	} else if !errors.Is(err, ntfs.ErrNotNTFS) {
+		return nil, fmt.Errorf("partition %d: %w", desc.Partition, err)
+	}
+	if v, err := fat.Open(disk); err == nil {
+		return v, nil
+	} else if !errors.Is(err, fat.ErrNotFAT) {
+		return nil, fmt.Errorf("partition %d: %w", desc.Partition, err)
+	}
+	label := ""
+	if desc.FSType != "" {
+		label = " (" + desc.FSType + ")"
+	}
+	return nil, fmt.Errorf("partition %d%s is not NTFS or FAT; use untib rebuild or untib serve", desc.Partition, label)
+}
+
+// walkImage calls visit for everything below dir, folders before their
+// contents, until visit returns false or ctx is done. It passes the errors of
+// folders to fail and continues with the entries that could be read. Starting
+// with the root's entries, unlike fs.WalkDir, avoids needing the root's own
+// metadata.
+func walkImage(ctx context.Context, fsys fs.FS, dir string, fail func(string, error), visit func(string, fs.DirEntry) bool) bool {
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		err = trimPathError(err)
+		if len(entries) > 0 {
+			err = fmt.Errorf("%w; files may be missing from this folder or belong to another", err)
+		}
+		fail(dir, err)
+	}
+	for _, d := range entries {
+		p := d.Name()
+		if dir != "." {
+			p = dir + "/" + p
+		}
+		if ctx.Err() != nil || !visit(p, d) {
+			return false
+		}
+		if d.IsDir() && !walkImage(ctx, fsys, p, fail, visit) {
+			return false
+		}
+	}
+	return true
+}
+
+// trimPathError drops the path from an error that is reported with its path.
+func trimPathError(err error) error {
+	if pe, ok := err.(*fs.PathError); ok {
+		return pe.Err
+	}
+	return err
+}
+
+func imageKind(d fs.DirEntry) string {
+	switch {
+	case d.IsDir():
+		return "dir"
+	case d.Type()&fs.ModeSymlink != 0:
+		return "symlink"
+	}
+	return "file"
+}
+
+func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, yield func(ListItem, error) bool) {
+	fail := func(p string, err error) { reportError(opts.OnError, opts.Warn, p, err) }
+	matches := pathMatcher(opts.Match)
+	finished := walkImage(ctx, fsys, ".", fail, func(p string, d fs.DirEntry) bool {
+		if !matches(p) {
+			return true
+		}
+		item := ListItem{Kind: imageKind(d), Size: -1, Path: p}
+		if info, err := d.Info(); err != nil {
+			fail(p, trimPathError(err))
+		} else {
+			item.Time = info.ModTime()
+			if item.Kind == "file" {
+				item.Size = info.Size()
+			}
+		}
+		return yield(item, nil)
+	})
+	if !finished && ctx.Err() != nil {
+		yield(ListItem{}, ctx.Err())
+	}
+}
+
+func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions) (ExtractSummary, error) {
+	// Names have no drive letter, and can contain backslashes.
+	x, err := newExtractor(opts, false)
+	if err != nil {
+		return ExtractSummary{}, err
+	}
+	defer x.close()
+	x.keepGoing = true
+	return x.extractEntries(ctx, imageEntries(ctx, fsys, x))
+}
+
+func imageEntries(ctx context.Context, fsys fs.FS, x *extractor) iter.Seq[extractEntry] {
+	return func(yield func(extractEntry) bool) {
+		walkImage(ctx, fsys, ".", x.fail, func(p string, d fs.DirEntry) bool {
+			if x.full() {
+				return false
+			}
+			if !x.wants(p) {
+				return true
+			}
+			e := extractEntry{components: strings.Split(p, "/"), path: p, kind: imageKind(d)}
+			if e.kind == "symlink" {
+				e.skipReason = "symbolic links are not extracted"
+				return yield(e)
+			}
+			f, err := fsys.Open(p)
+			if err != nil {
+				switch {
+				case e.kind == "dir":
+					// walkImage reports the error when it reads the folder.
+					return yield(e)
+				case errors.Is(err, errors.ErrUnsupported):
+					x.skip(p, trimPathError(err).Error())
+				default:
+					x.fail(p, trimPathError(err))
+				}
+				return true
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				x.fail(p, trimPathError(err))
+				return true
+			}
+			e.mtime = info.ModTime()
+			e.write = func(dst *os.File) error { return copySparse(ctx, dst, f, info.Size()) }
+			if s, ok := f.(interface{ NamedStreams() []string }); ok {
+				e.afterMeta = func() {
+					for _, name := range s.NamedStreams() {
+						x.skipNamedStream(p, name)
+					}
+				}
+			}
+			return yield(e)
+		})
+	}
+}
+
+// sourceError marks an error from reading the archive rather than writing the
+// output.
+type sourceError struct{ error }
+
+func (e sourceError) Unwrap() error { return e.error }
+
+// copySparse copies size bytes from src to the empty file dst, leaving holes
+// for blocks of zeros.
+func copySparse(ctx context.Context, dst *os.File, src io.Reader, size int64) error {
+	const blockSize = 4 << 10
+	target := layerWriteTarget{w: dst, size: size, skipZero: true}
+	buf := make([]byte, min(size, 256<<10))
+	for off := int64(0); off < size; off += int64(len(buf)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		buf = buf[:min(size-off, int64(len(buf)))]
+		if _, err := io.ReadFull(src, buf); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return sourceError{err}
+		}
+		if err := writeSparse(target, off, buf, blockSize); err != nil {
+			return err
+		}
+	}
+	return dst.Truncate(size)
+}

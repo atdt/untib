@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 )
@@ -59,13 +60,25 @@ func (v *FS) open(name string) (fs.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &openDir{v: v, info: info, name: name, dir: d}, nil
+		return &openDir{v: v, info: info, name: name, dir: d, streams: namedStreams(rec)}, nil
 	}
 	r, err := v.openData(e, rec)
 	if err != nil {
 		return nil, err
 	}
-	return &openFile{SectionReader: io.NewSectionReader(r, 0, info.size), info: info}, nil
+	return &openFile{SectionReader: io.NewSectionReader(r, 0, info.size), info: info, streams: namedStreams(rec)}, nil
+}
+
+// namedStreams returns the names of the alternate data streams in rec, without
+// the one that holds the contents of a file compressed by CompactOS.
+func namedStreams(rec record) []string {
+	var names []string
+	for _, a := range rec.attrs {
+		if a.typ == attrData && a.name != "" && a.name != wofStreamName && !slices.Contains(names, a.name) {
+			names = append(names, a.name)
+		}
+	}
+	return names
 }
 
 func (v *FS) openData(e indexEntry, rec record) (io.ReaderAt, error) {
@@ -340,8 +353,12 @@ func (d dirEntry) Info() (fs.FileInfo, error) { return d.v.stat(d.e) }
 
 type openFile struct {
 	*io.SectionReader
-	info *fileInfo
+	info    *fileInfo
+	streams []string
 }
+
+// NamedStreams returns the names of the file's alternate data streams.
+func (f *openFile) NamedStreams() []string { return f.streams }
 
 func (f *openFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 func (f *openFile) Close() error               { return nil }
@@ -352,7 +369,12 @@ type openDir struct {
 	name string
 	dir  *directory
 	next int
+
+	streams []string
 }
+
+// NamedStreams returns the names of the directory's alternate data streams.
+func (d *openDir) NamedStreams() []string { return d.streams }
 
 func (d *openDir) Stat() (fs.FileInfo, error) { return d.info, nil }
 func (d *openDir) Close() error               { return nil }

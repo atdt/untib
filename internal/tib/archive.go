@@ -4,15 +4,10 @@ package tib
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"iter"
 	"time"
 )
-
-// ErrDiskImage indicates that a file-level operation (list or extract) was
-// invoked on a disk-image archive or slice.
-var ErrDiskImage = errors.New("this slice is a disk image; use untib rebuild or untib serve")
 
 // PasswordFunc supplies a password when decrypting an archive or slice.
 // Returning ("", nil) indicates no password was supplied.
@@ -28,6 +23,19 @@ type WarnFunc func(message string)
 
 // ProgressFunc receives periodic progress updates during disk rebuilds.
 type ProgressFunc func(doneChunks, totalChunks int, doneBytes, totalBytes int64, elapsed time.Duration)
+
+// ErrorFunc receives an error that affected one path of a disk image. Listing
+// or extraction then continues.
+type ErrorFunc func(path string, err error)
+
+// reportError falls back to warn if fn is nil.
+func reportError(fn ErrorFunc, warn WarnFunc, path string, err error) {
+	if fn != nil {
+		fn(path, err)
+	} else {
+		warnf(warn, "%s: %v", path, err)
+	}
+}
 
 func warnf(fn WarnFunc, format string, args ...any) {
 	if fn != nil {
@@ -108,10 +116,11 @@ type Archive interface {
 	Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error)
 }
 
-// FileArchive is implemented by archives that can list and extract files.
+// FileArchive is implemented by archives that can list and extract files,
+// either from a file-level backup or from a partition of a disk image.
 type FileArchive interface {
 	Archive
-	List(opts ListOptions) iter.Seq2[ListItem, error]
+	List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error]
 	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
 }
 
@@ -184,7 +193,7 @@ type MapRange struct {
 	End    int64
 }
 
-// ListItem describes one file or directory entry from a file-level archive.
+// ListItem describes one file or directory entry.
 // Size is -1 when the format does not store a logical size.
 // Time is the zero time.Time when unavailable.
 type ListItem struct {
@@ -196,15 +205,19 @@ type ListItem struct {
 
 // ListOptions controls file listing.
 type ListOptions struct {
-	Slice    int
-	Password PasswordFunc
-	Warn     WarnFunc
+	Slice     int
+	Partition int    // disk images only; 0 means the only partition
+	Match     string // case-insensitive text that paths must contain
+	Password  PasswordFunc
+	Warn      WarnFunc
+	OnError   ErrorFunc
 }
 
 // ExtractOptions controls file extraction.
 type ExtractOptions struct {
 	Dest          string
 	Slice         int
+	Partition     int // disk images only; 0 means the only partition
 	Match         string
 	Limit         int // 0 means no limit
 	Password      PasswordFunc
@@ -212,6 +225,7 @@ type ExtractOptions struct {
 	OnSkip        func(path, reason string)
 	OnNamedStream func(path, name string)
 	OnXattr       func(path, name string)
+	OnError       ErrorFunc
 	Warn          WarnFunc
 }
 
@@ -219,6 +233,7 @@ type ExtractOptions struct {
 type ExtractSummary struct {
 	Extracted           int
 	Skipped             int
+	Failed              int // files and folders passed to OnError
 	SkippedNamedStreams int
 	SkippedXattrs       int
 }

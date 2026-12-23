@@ -27,11 +27,46 @@ type chunkMapLayer struct {
 	r       io.ReaderAt
 	m       *ChunkMap
 	size    int64
-	indexed []blockRun // pre-decoded runs for indexed maps
+	indexed []blockRun                    // pre-decoded runs for indexed maps
+	cache   *fifoCache[int64, []blockRun] // decoded chunks by archive offset, or nil
 }
 
 func newChunkMapLayer(r io.ReaderAt, m *ChunkMap, size int64) *chunkMapLayer {
 	return &chunkMapLayer{r: r, m: m, size: size}
+}
+
+// cacheChunks keeps up to maxBytes of decoded chunks, for a caller that makes
+// many small reads.
+func (l *chunkMapLayer) cacheChunks(maxBytes int64) {
+	l.cache = newFIFOCache[int64](maxBytes, func(runs []blockRun) int64 {
+		var n int64
+		for _, run := range runs {
+			n += int64(len(run.data))
+		}
+		return n
+	})
+}
+
+func (l *chunkMapLayer) decodeRuns(c Chunk) ([]blockRun, error) {
+	var runs []blockRun
+	// runs keeps the decoded data, so each chunk needs its own buffers.
+	_, err := decodeChunk(l.r, c, l.m, new(decodeBuffers), func(absBlock uint64, data []byte) error {
+		runs = append(runs, blockRun{start: absBlock, data: data})
+		return nil
+	})
+	return runs, err
+}
+
+func (l *chunkMapLayer) cachedRuns(c Chunk) ([]blockRun, error) {
+	if runs, ok := l.cache.get(c.Offset); ok {
+		return runs, nil
+	}
+	runs, err := l.decodeRuns(c)
+	if err != nil {
+		return nil, err
+	}
+	l.cache.put(c.Offset, runs)
+	return runs, nil
 }
 
 func (l *chunkMapLayer) prepareForRead() error {
@@ -40,14 +75,11 @@ func (l *chunkMapLayer) prepareForRead() error {
 	}
 	var runs []blockRun
 	for _, c := range l.m.Chunks {
-		// runs keeps the decoded data, so each chunk needs its own buffers.
-		_, err := decodeChunk(l.r, c, l.m, new(decodeBuffers), func(absBlock uint64, data []byte) error {
-			runs = append(runs, blockRun{start: absBlock, data: data})
-			return nil
-		})
+		decoded, err := l.decodeRuns(c)
 		if err != nil {
 			return err
 		}
+		runs = append(runs, decoded...)
 	}
 	l.indexed = runs
 	return nil
@@ -91,6 +123,18 @@ func (l *chunkMapLayer) readInto(dst []byte, layOff int64) error {
 	for _, c := range chunks[first:] {
 		if c.Block >= hiBlock {
 			break
+		}
+		if l.cache != nil {
+			runs, err := l.cachedRuns(c)
+			if err != nil {
+				return err
+			}
+			for _, run := range runs {
+				if err := writeBlockRun(target, l.m, run.start, run.data); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		_, err := decodeChunk(l.r, c, l.m, bufs, func(absBlock uint64, data []byte) error {
 			return writeBlockRun(target, l.m, absBlock, data)

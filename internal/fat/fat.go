@@ -18,6 +18,9 @@ const (
 
 var le = binary.LittleEndian
 
+// ErrNotFAT means that a volume does not start with a FAT boot sector.
+var ErrNotFAT = errors.New("not a FAT boot sector")
+
 // FS is a read-only FAT volume. It is safe for concurrent use if its
 // underlying reader is.
 type FS struct {
@@ -82,11 +85,12 @@ func (v *FS) isZero(off, size int64) (bool, error) {
 
 func (v *FS) parseBoot(b []byte) error {
 	media := b[21]
-	if b[510] != 0x55 || b[511] != 0xaa || b[0] != 0xeb && b[0] != 0xe9 || media != 0xf0 && media < 0xf8 {
-		return errors.New("not a FAT boot sector")
+	reserved, copies := int64(le.Uint16(b[14:])), int64(b[16])
+	// An NTFS boot sector looks similar but has no reserved sectors.
+	if b[510] != 0x55 || b[511] != 0xaa || b[0] != 0xeb && b[0] != 0xe9 || media != 0xf0 && media < 0xf8 || reserved == 0 {
+		return ErrNotFAT
 	}
 	sector, perCluster := int64(le.Uint16(b[11:])), int64(b[13])
-	reserved, copies := int64(le.Uint16(b[14:])), int64(b[16])
 	rootEntries := int64(le.Uint16(b[17:]))
 	total := int64(le.Uint16(b[19:]))
 	if total == 0 {
@@ -103,7 +107,7 @@ func (v *FS) parseBoot(b []byte) error {
 		}
 	}
 	if sector < 512 || sector > 4096 || sector&(sector-1) != 0 || perCluster == 0 || perCluster&(perCluster-1) != 0 ||
-		reserved == 0 || tableSectors == 0 || active >= copies || isFAT32 != (rootEntries == 0) {
+		tableSectors == 0 || active >= copies || isFAT32 != (rootEntries == 0) {
 		return errors.New("invalid FAT geometry")
 	}
 

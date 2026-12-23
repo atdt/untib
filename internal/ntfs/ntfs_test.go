@@ -288,6 +288,26 @@ func TestStoredElsewhere(t *testing.T) {
 	}
 }
 
+func TestNamedStreams(t *testing.T) {
+	t.Parallel()
+	rec := record{attrs: []attr{
+		{typ: attrData}, {typ: attrData, name: "b"}, {typ: attrData, name: "a"},
+		{typ: attrData, name: "b", lowVCN: 9}, {typ: attrData, name: wofStreamName}, {typ: attrIndexRoot, name: indexName},
+	}}
+	if got := namedStreams(rec); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("namedStreams = %q", got)
+	}
+	img, _ := loadVolume(t, "wof")
+	f, err := openVolume(t, img).Open("xpress4k/text.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The file has this stream besides the one with its compressed contents.
+	if got := f.(*openFile).NamedStreams(); !slices.Equal(got, []string{"note"}) {
+		t.Errorf("a compressed file has alternate streams %q", got)
+	}
+}
+
 // TestReparsePointOnEmptyFile checks that a file with an unfamiliar reparse
 // point and an empty data stream does not read as empty.
 func TestReparsePointOnEmptyFile(t *testing.T) {

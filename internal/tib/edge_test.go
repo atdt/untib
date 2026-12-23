@@ -1370,7 +1370,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 
 	// Early stop in List succeeds cleanly.
 	var firstItem ListItem
-	for item, err := range arch.(FileArchive).List(ListOptions{}) {
+	for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
 		if err != nil {
 			t.Fatalf("List early break: %v", err)
 		}
@@ -1383,7 +1383,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 
 	// Full List yields both active entries.
 	var paths []string
-	for item, err := range arch.(FileArchive).List(ListOptions{}) {
+	for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
 		if err != nil {
 			t.Fatalf("List: %v", err)
 		}
@@ -1516,7 +1516,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			return append(append(rec, payload...), 0x06)
 		})
 		var first string
-		for item, err := range arch.(FileArchive).List(ListOptions{}) {
+		for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("unexpected error on first entry: %v", err)
 			}

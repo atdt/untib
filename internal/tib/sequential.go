@@ -479,8 +479,13 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
-func (a *sequentialArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
+func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
+		if err := rejectPartition(opts.Partition); err != nil {
+			yield(ListItem{}, err)
+			return
+		}
+		matches := pathMatcher(opts.Match)
 		_, snap, err := a.openSlice(opts.Slice, opts.Warn, true)
 		if err != nil {
 			yield(ListItem{}, err)
@@ -498,7 +503,12 @@ func (a *sequentialArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 					yield(ListItem{}, err)
 					return
 				}
-				if !yield(ListItem{Kind: e.kindName(), Size: -1, Path: e.displayPath()}, nil) {
+				if err := ctx.Err(); err != nil {
+					yield(ListItem{}, err)
+					return
+				}
+				path := e.displayPath()
+				if matches(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Path: path}, nil) {
 					return
 				}
 			}
@@ -506,7 +516,8 @@ func (a *sequentialArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 		}
 		sorted := sortSeqEntries(snap.entries)
 		for _, e := range sorted {
-			if !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: e.displayPath()}, nil) {
+			path := e.displayPath()
+			if matches(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: path}, nil) {
 				return
 			}
 		}
@@ -616,7 +627,7 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 
 func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex, entries []seqEntry, x *extractor) error {
 	sorted := sortSeqEntries(entries)
-	allEntries := x.matchLower == ""
+	allEntries := x.matchAll
 
 	targets := make(map[int64]seqEntry)
 	var dirs []seqEntry
@@ -710,6 +721,9 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 }
 
 func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
+	if err := rejectPartition(opts.Partition); err != nil {
+		return ExtractSummary{}, err
+	}
 	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, true)
 	if err != nil {
 		return ExtractSummary{}, err

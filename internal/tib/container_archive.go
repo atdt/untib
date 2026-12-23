@@ -220,8 +220,13 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
-func (a *containerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
+func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
+		if err := rejectPartition(opts.Partition); err != nil {
+			yield(ListItem{}, err)
+			return
+		}
+		matches := pathMatcher(opts.Match)
 		cat, _, err := a.loadCatalog(opts.Password, false, false)
 		if err != nil {
 			yield(ListItem{}, err)
@@ -250,7 +255,7 @@ func (a *containerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 				Time: e.info.mtime,
 				Path: e.path,
 			}
-			if !yield(li, nil) {
+			if matches(e.path) && !yield(li, nil) {
 				return
 			}
 		}
@@ -258,6 +263,9 @@ func (a *containerArchive) List(opts ListOptions) iter.Seq2[ListItem, error] {
 }
 
 func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
+	if err := rejectPartition(opts.Partition); err != nil {
+		return ExtractSummary{}, err
+	}
 	cat, _, err := a.loadCatalog(opts.Password, true, false)
 	if err != nil {
 		return ExtractSummary{}, err
@@ -311,7 +319,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 		}
 		entries[i] = ee
 	}
-	return x.extractEntries(ctx, entries)
+	return x.extractEntries(ctx, slices.Values(entries))
 }
 
 func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry) {

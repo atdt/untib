@@ -448,7 +448,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 			t.Fatalf("Info: rep=%+v err=%v", rep, err)
 		}
 		var listed int
-		for _, err := range arch.(FileArchive).List(ListOptions{}) {
+		for _, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}
@@ -652,7 +652,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 
 		listed := 0
-		for _, err := range arch2.(FileArchive).List(ListOptions{Slice: 1}) {
+		for _, err := range arch2.(FileArchive).List(t.Context(), ListOptions{Slice: 1}) {
 			if err != nil {
 				t.Fatalf("List slice 1: %v", err)
 			}
@@ -921,7 +921,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		// List warns and falls back to slice 1.
 		var listWarns []string
 		var paths []string
-		for item, err := range arch.(FileArchive).List(ListOptions{Warn: func(m string) { listWarns = append(listWarns, m) }}) {
+		for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{Warn: func(m string) { listWarns = append(listWarns, m) }}) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}

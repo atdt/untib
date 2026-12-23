@@ -1,0 +1,497 @@
+package tib
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/atdt/untib/internal/fat"
+	"github.com/atdt/untib/internal/ntfs"
+)
+
+func openFileArchive(t *testing.T, path string) FileArchive {
+	t.Helper()
+	arch, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { arch.Close() })
+	return arch.(FileArchive)
+}
+
+// contents returns the contents of the files in fsys, and "dir" for folders.
+func contents(t *testing.T, fsys fs.FS) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
+	walkImage(t.Context(), fsys, ".", fail, func(p string, d fs.DirEntry) bool {
+		if d.IsDir() {
+			out[p] = "dir"
+			return true
+		}
+		b, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			fail(p, err)
+		}
+		out[p] = string(b)
+		return true
+	})
+	return out
+}
+
+func diffContents(t *testing.T, got, want map[string]string) {
+	t.Helper()
+	if len(want) == 0 {
+		t.Error("nothing to compare")
+	}
+	for p := range want {
+		if _, ok := got[p]; !ok {
+			t.Errorf("%s is missing", p)
+		} else if got[p] != want[p] {
+			t.Errorf("%s has the wrong contents (%d bytes, want %d)", p, len(got[p]), len(want[p]))
+		}
+	}
+	for p := range got {
+		if _, ok := want[p]; !ok {
+			t.Errorf("%s is unexpected", p)
+		}
+	}
+}
+
+// TestImageFilesMatchSource lists and extracts the NTFS and FAT partitions of
+// the disk-image fixtures, and compares them with the disks they were made
+// from.
+func TestImageFilesMatchSource(t *testing.T) {
+	t.Parallel()
+	const (
+		mbr        = "source-disk.img.bz2"
+		mbrChanged = "source-disk-changed.img.bz2"
+		gpt        = "source-gpt-disk.img.bz2"
+		gptChanged = "source-gpt-disk-changed.img.bz2"
+		seSplit    = "source-se-split-disk.img.bz2"
+	)
+	type extent struct {
+		start, sectors int
+		ntfs           bool
+	}
+	mbrNTFS, mbrFAT := extent{63, 18432, true}, extent{18495, 10240, false}
+	gptNTFS, seFAT := extent{2048, 12288, true}, extent{63, 8129, false}
+	for _, tc := range []struct {
+		file             string
+		slice, partition int
+		source           string
+		extent           extent
+	}{
+		{"whole-disk.tib", 0, 1, mbr, mbrNTFS},
+		{"whole-disk.tib", 0, 2, mbr, mbrFAT},
+		{"whole-disk-split-64kb-volume1.tib", 0, 1, mbr, mbrNTFS},
+		{"whole-disk-incremental.tib", 1, 1, mbr, mbrNTFS},
+		{"whole-disk-incremental.tib", 2, 1, mbrChanged, mbrNTFS},
+		{"whole-disk-incremental.tib", 0, 2, mbrChanged, mbrFAT},
+		{"whole-disk-aes256-password-tibpass.tib", 0, 1, mbr, mbrNTFS},
+		{"fat16-partition-no-compression.tib", 0, 0, mbr, mbrFAT},
+		{"fat16-partition-maximum-compression.tib", 0, 0, mbr, mbrFAT},
+		{"fat16-partition-password-tibpass.tib", 0, 0, mbr, mbrFAT},
+		{"ntfs-partition.tib", 0, 0, mbr, mbrNTFS},
+		{"fat16-partition-se.tib", 0, 0, mbr, mbrFAT},
+		{"disk-se-split-64kb1.tib", 0, 0, seSplit, seFAT},
+		{"windows-whole-disk.tib", 0, 1, mbr, mbrNTFS},
+		{"windows-whole-disk.tib", 0, 2, mbr, mbrFAT},
+		{"windows-whole-disk-incremental.tib", 2, 1, mbrChanged, mbrNTFS},
+		{"windows-whole-disk-wide-map.tib", 0, 1, mbr, mbrNTFS},
+		{"windows-whole-disk-sector-by-sector.tib", 0, 1, mbr, mbrNTFS},
+		{"windows-whole-disk-sector-by-sector.tib", 0, 2, mbr, mbrFAT},
+		{"windows-ntfs-partition.tib", 0, 0, mbr, mbrNTFS},
+		{"windows-gpt-disk.tib", 0, 1, gpt, gptNTFS},
+		{"windows-gpt-disk-differential.tib", 2, 1, gptChanged, gptNTFS},
+		{"windows-gpt-disk-split-64kb-volume1.tib", 0, 1, gpt, gptNTFS},
+		{"windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, 1, gptChanged, gptNTFS},
+		{"windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, 1, gpt, gptNTFS},
+		{"tibx-fat16-partition.tibx", 0, 0, mbr, mbrFAT},
+		{"tibx-two-disks.tibx", 0, 1, mbr, mbrNTFS},
+		{"tibx-two-disks.tibx", 0, 2, mbr, mbrFAT},
+		{"tibx-two-disks.tibx", 0, 3, gpt, gptNTFS},
+		{"tibx-gpt-disk-sector-by-sector.tibx", 0, 1, gpt, gptNTFS},
+		{"tibx-gpt-disk-aes256-gcm-password-tibpass.tibx", 0, 1, gpt, gptNTFS},
+		{"tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass.tibx", 0, 1, gpt, gptNTFS},
+		{"tibx-mbr-disk-incremental.tibx", 2, 1, mbrChanged, mbrNTFS},
+		{"tibx-mbr-disk-incremental.tibx", 2, 2, mbrChanged, mbrFAT},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			disk := sourceDisk(t, tc.source)
+			r := bytes.NewReader(disk[tc.extent.start*512 : (tc.extent.start+tc.extent.sectors)*512])
+			var source fs.FS
+			var err error
+			if tc.extent.ntfs {
+				source, err = ntfs.Open(r)
+			} else {
+				source, err = fat.Open(r)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := contents(t, source)
+
+			arch := openFileArchive(t, filepath.Join(fixturesDir(t), tc.file))
+			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
+			listed := make(map[string]string)
+			for item, err := range arch.List(t.Context(), ListOptions{
+				Slice: tc.slice, Partition: tc.partition, Password: StaticPassword("tibpass"), OnError: fail,
+			}) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				listed[item.Path] = "dir"
+				if item.Kind == "file" {
+					listed[item.Path] = want[item.Path]
+					if item.Size != int64(len(want[item.Path])) {
+						t.Errorf("%s is listed with size %d, want %d", item.Path, item.Size, len(want[item.Path]))
+					}
+				}
+			}
+			diffContents(t, listed, want)
+
+			dest := t.TempDir()
+			sum, err := arch.Extract(t.Context(), ExtractOptions{
+				Dest: dest, Slice: tc.slice, Partition: tc.partition, Password: StaticPassword("tibpass"), OnError: fail,
+			})
+			if err != nil || sum.Failed != 0 || sum.Skipped != 0 {
+				t.Fatalf("Extract = %+v, %v", sum, err)
+			}
+			if tc.source == gpt && sum.SkippedNamedStreams != 2 {
+				t.Errorf("%d alternate streams reported, want 2", sum.SkippedNamedStreams)
+			}
+			diffContents(t, contents(t, os.DirFS(dest)), want)
+			checkTimes(t, source, dest)
+		})
+	}
+}
+
+func checkTimes(t *testing.T, source fs.FS, dest string) {
+	t.Helper()
+	walkImage(t.Context(), source, ".", nil, func(p string, d fs.DirEntry) bool {
+		want, err := d.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.Stat(filepath.Join(dest, filepath.FromSlash(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta := got.ModTime().Sub(want.ModTime()).Abs(); delta > time.Second {
+			t.Errorf("%s has time %v, want %v", p, got.ModTime().UTC(), want.ModTime())
+		}
+		return true
+	})
+}
+
+func TestPartitionChoice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file      string
+		partition int
+		want      string // part of the error
+	}{
+		{"whole-disk.tib", 0, "2 partitions; pass -partition"},
+		{"whole-disk.tib", 3, "no partition 3"},
+		{"tibx-two-disks.tibx", 0, "4 partitions; pass -partition"},
+		{"tibx-two-disks.tibx", 5, "no partition 5"},
+		{"tibx-two-disks.tibx", 4, "partition 4 (ext4) is not NTFS or FAT"},
+		{"windows-gpt-disk.tib", 2, "partition 2 (ext4) is not NTFS or FAT"},
+		{"files.tib", 1, "file-level backup"},
+		{"files-4468.tib", 1, "file-level backup"},
+		{"mac-disk.tib", 1, "file-level backup"},
+		{"tibx-windows-files.tibx", 1, "file-level backup"},
+	} {
+		arch := openFileArchive(t, filepath.Join(fixturesDir(t), tc.file))
+		for _, err := range arch.List(t.Context(), ListOptions{Partition: tc.partition}) {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s: List = %v, want %q", tc.file, err, tc.want)
+			}
+			break
+		}
+		dest := filepath.Join(t.TempDir(), "out")
+		_, err := arch.Extract(t.Context(), ExtractOptions{Dest: dest, Partition: tc.partition})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Extract = %v, want %q", tc.file, err, tc.want)
+		}
+		assertNotExist(t, dest)
+	}
+	if _, err := choosePartition([]DiskDescriptor{{Kind: "disk"}}, 0); err == nil {
+		t.Error("choosePartition found one in a disk without partitions")
+	}
+}
+
+// TestDamagedChunkLosesOnlyItsFiles damages one chunk that holds part of a
+// file, and checks that files elsewhere are still extracted.
+func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
+	t.Parallel()
+	source, err := fat.Open(bytes.NewReader(sourceDisk(t, "source-disk.img.bz2")[18495*512:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := contents(t, source)
+	const victim = "BIG/LINES.TXT"
+	raw, err := os.ReadFile(filepath.Join(fixturesDir(t), "fat16-partition-no-compression.tib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := want[victim][len(want[victim])-512:]
+	at := bytes.LastIndex(raw, []byte(tail))
+	if at < 0 {
+		t.Fatal("the archive does not hold the end of the file as it is")
+	}
+	raw[at] ^= 1
+	path := filepath.Join(t.TempDir(), "damaged.tib")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	var failed []string
+	sum, err := openFileArchive(t, path).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+		failed = append(failed, p)
+	}})
+	if err != nil || !slices.Contains(failed, victim) || sum.Failed != len(failed) || sum.Extracted == 0 {
+		t.Fatalf("Extract = %+v, %v; failed %q", sum, err, failed)
+	}
+	// The chunk also holds the listings of some folders, which are created empty.
+	for _, p := range failed {
+		if want[p] == "dir" {
+			maps.DeleteFunc(want, func(q, _ string) bool { return strings.HasPrefix(q, p+"/") })
+		} else {
+			delete(want, p)
+		}
+	}
+	diffContents(t, contents(t, os.DirFS(dest)), want)
+	assertNoTempFiles(t, dest)
+}
+
+// oddFS is a filesystem with faults.
+type oddFS struct {
+	fstest.MapFS
+	dirErrs  map[string]error // returned along with the entries
+	openErrs map[string]error
+	readErrs map[string]error
+}
+
+func (f oddFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := f.MapFS.ReadDir(name)
+	return entries, firstError(f.dirErrs[name], err)
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f oddFS) Open(name string) (fs.File, error) {
+	if err := f.openErrs[name]; err != nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	file, err := f.MapFS.Open(name)
+	if readErr := f.readErrs[name]; readErr != nil {
+		return failingFile{file, readErr}, err
+	}
+	return file, err
+}
+
+type failingFile struct {
+	fs.File
+	err error
+}
+
+func (f failingFile) Read([]byte) (int, error) { return 0, f.err }
+
+func TestExtractImageFaults(t *testing.T) {
+	t.Parallel()
+	errDamaged := errors.New("damaged")
+	long := strings.Repeat("n", 300)
+	fsys := oddFS{
+		MapFS: fstest.MapFS{
+			"a/good":    {Data: []byte("a")},
+			"a/reading": {Data: []byte("b")},
+			"a/opening": {Data: []byte("c")},
+			"b/cloud":   {Data: []byte("d")},
+			"b/link":    {Mode: fs.ModeSymlink},
+			"b/" + long: {Data: []byte("e")},
+			"c/inside":  {Data: []byte("f")},
+			"d/last":    {Data: []byte("g")},
+		},
+		dirErrs:  map[string]error{"a": errDamaged},
+		openErrs: map[string]error{"a/opening": errDamaged, "b/cloud": errors.ErrUnsupported},
+		readErrs: map[string]error{"a/reading": io.EOF},
+	}
+	dest := t.TempDir()
+	// A file where the image has a folder.
+	if err := os.WriteFile(filepath.Join(dest, "c"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed, skipped := make(map[string]error), make(map[string]string)
+	sum, err := extractImage(t.Context(), fsys, ExtractOptions{
+		Dest:    dest,
+		OnError: func(p string, err error) { failed[p] = err },
+		OnSkip:  func(p, reason string) { skipped[p] = reason },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFailed := []string{"a", "a/opening", "a/reading", "b/" + long, "c", "c/inside"}
+	if got := slices.Sorted(maps.Keys(failed)); !slices.Equal(got, wantFailed) {
+		t.Errorf("failed: %q", failed)
+	}
+	if got := slices.Sorted(maps.Keys(skipped)); !slices.Equal(got, []string{"b/cloud", "b/link"}) {
+		t.Errorf("skipped: %q", skipped)
+	}
+	if sum.Extracted != 2 || sum.Failed != len(wantFailed) || sum.Skipped != 2 {
+		t.Errorf("summary = %+v", sum)
+	}
+	if !errors.Is(failed["a"], errDamaged) || !errors.Is(failed["a/reading"], io.ErrUnexpectedEOF) {
+		t.Errorf("a: %v; a/reading: %v", failed["a"], failed["a/reading"])
+	}
+	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
+		"a": "dir", "a/good": "a", "b": "dir", "c": "mine", "d": "dir", "d/last": "g",
+	})
+	assertNoTempFiles(t, dest)
+}
+
+func TestExtractImageStopsWhenItCannotWrite(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folder permissions to apply")
+	}
+	dest := t.TempDir()
+	if err := os.Chmod(dest, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dest, 0o700)
+	fsys := fstest.MapFS{"a": {}, "b": {}}
+	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+		t.Errorf("continued after %s: %v", p, err)
+	}})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Errorf("Extract = %+v, %v; want a permission error", sum, err)
+	}
+}
+
+func TestImageFilesLimitMatchAndCancel(t *testing.T) {
+	t.Parallel()
+	fsys := oddFS{MapFS: fstest.MapFS{
+		"Tax/2020":  {Data: []byte("x")},
+		"Tax/2021":  {Data: []byte("x")},
+		"empty tax": {Mode: fs.ModeDir},
+		"other/f":   {Data: []byte("x")},
+	}, dirErrs: map[string]error{"other": errors.New("damaged")}}
+
+	dest := t.TempDir()
+	if _, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Match: "TAX"}); err != nil {
+		t.Fatal(err)
+	}
+	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
+		"Tax": "dir", "Tax/2020": "x", "Tax/2021": "x", "empty tax": "dir",
+	})
+
+	dest = t.TempDir()
+	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Limit: 1})
+	if err != nil || sum.Extracted != 1 || sum.Failed != 0 {
+		t.Errorf("with a limit, Extract = %+v, %v", sum, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var paths []string
+	var last error
+	listImage(ctx, fsys, ListOptions{}, func(item ListItem, err error) bool {
+		if err != nil {
+			last = err
+			return true
+		}
+		paths = append(paths, item.Path)
+		cancel()
+		return true
+	})
+	if len(paths) != 1 || !errors.Is(last, context.Canceled) {
+		t.Errorf("a cancelled listing gave %q, %v", paths, last)
+	}
+	if _, err := extractImage(ctx, fsys, ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled extraction gave %v", err)
+	}
+
+	// Stopping early must not yield again.
+	calls := 0
+	listImage(t.Context(), fsys, ListOptions{}, func(ListItem, error) bool {
+		calls++
+		return false
+	})
+	if calls != 1 {
+		t.Errorf("yielded %d times", calls)
+	}
+}
+
+func TestCopySparse(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2))
+	for _, size := range []int{0, 1, 4096, 256<<10 - 1, 256 << 10, 1<<20 + 5} {
+		want := make([]byte, size)
+		for off := 0; off < size; off += 4096 {
+			if rng.IntN(2) == 0 {
+				want[off] = 1
+			}
+		}
+		f, err := os.Create(filepath.Join(t.TempDir(), "f"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := copySparse(t.Context(), f, bytes.NewReader(want), int64(size)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(f.Name()); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("size %d: contents differ (%v)", size, err)
+		}
+	}
+}
+
+func TestChunkCache(t *testing.T) {
+	t.Parallel()
+	arch := openFileArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib"))
+	open := func() *Disk {
+		d, err := arch.(DiskArchive).OpenDisk(DiskOptions{Partition: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	plain, cached := open(), open()
+	for _, l := range cached.layout.layers {
+		// Little enough to evict chunks.
+		l.src.(*chunkMapLayer).cacheChunks(600 << 10)
+	}
+	rng := rand.New(rand.NewPCG(3, 4))
+	for range 2000 {
+		off := rng.Int64N(plain.Size())
+		a, b := make([]byte, 1+rng.IntN(20000)), make([]byte, 0)
+		b = append(b, a...)
+		n, errA := plain.ReadAt(a, off)
+		m, errB := cached.ReadAt(b, off)
+		if n != m || errA != errB || !bytes.Equal(a, b) {
+			t.Fatalf("reads of %d bytes at %d differ: %d, %v and %d, %v", len(a), off, n, errA, m, errB)
+		}
+	}
+}

@@ -673,7 +673,7 @@ func TestTibxMobileV2Zlib(t *testing.T) {
 	}
 
 	// List, Extract, Rebuild, OpenDisk reject mobile scheme cleanly.
-	for _, err := range a.List(ListOptions{}) {
+	for _, err := range a.List(t.Context(), ListOptions{}) {
 		if err == nil {
 			t.Fatal("expected error from List on mobile scheme")
 		}
@@ -899,7 +899,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		}
 		defer x.close()
 
-		sum, err := x.extractEntries(t.Context(), []extractEntry{
+		sum, err := x.extractEntries(t.Context(), slices.Values([]extractEntry{
 			{
 				components: []string{"..", "escape.txt"},
 				path:       "../escape.txt",
@@ -921,7 +921,8 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 					return err
 				},
 			},
-		})
+		}))
+
 		if err != nil {
 			t.Fatalf("extractEntries: %v", err)
 		}
@@ -1083,15 +1084,15 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 			t.Fatalf("expected no disk 3 error, got: %v", err)
 		}
 
-		// List/Extract on disk .tibx returns ErrDiskImage.
-		for _, err := range arch.(FileArchive).List(ListOptions{}) {
-			if !errors.Is(err, ErrDiskImage) {
-				t.Fatalf("List on disk .tibx = %v, want ErrDiskImage", err)
+		// List and Extract need a choice of partition.
+		var choose *ErrNoPartitionChosen
+		for _, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
+			if !errors.As(err, &choose) || len(choose.Partitions) != 4 {
+				t.Fatalf("List = %v, want ErrNoPartitionChosen", err)
 			}
-			break
 		}
-		if _, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, ErrDiskImage) {
-			t.Fatalf("Extract on disk .tibx = %v, want ErrDiskImage", err)
+		if _, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); !errors.As(err, &choose) {
+			t.Fatalf("Extract = %v, want ErrNoPartitionChosen", err)
 		}
 
 		// -map-offset/-map-end rejected cleanly on .tibx.

@@ -140,7 +140,7 @@ func TestRealMacFixtures(t *testing.T) {
 
 			fa := arch.(FileArchive)
 			listed := 0
-			for _, err := range fa.List(ListOptions{Slice: tc.slice, Password: pwFn}) {
+			for _, err := range fa.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
 				if err != nil {
 					t.Fatalf("List: %v", err)
 				}
@@ -372,7 +372,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		kFA := kArch.(FileArchive)
 		var listWarns []string
 		kListed := 0
-		for _, err := range kFA.List(ListOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }}) {
+		for _, err := range kFA.List(t.Context(), ListOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }}) {
 			if err != nil {
 				t.Fatalf("List(killed): %v", err)
 			}
@@ -382,7 +382,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			t.Fatalf("List(killed): count=%d warns=%v", kListed, listWarns)
 		}
 		var listSlice1Warns []string
-		for _, err := range kFA.List(ListOptions{Slice: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }}) {
+		for _, err := range kFA.List(t.Context(), ListOptions{Slice: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }}) {
 			if err != nil {
 				t.Fatalf("List(killed, slice 1): %v", err)
 			}
@@ -482,7 +482,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		} {
 			var count int
 			var sawFirst, sawLast bool
-			for item, err := range fa.List(ListOptions{Slice: tc.slice}) {
+			for item, err := range fa.List(t.Context(), ListOptions{Slice: tc.slice}) {
 				if err != nil {
 					t.Fatalf("List(slice %d): %v", tc.slice, err)
 				}
@@ -757,7 +757,7 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	if err != nil || len(uInfo.Slices) != 0 || len(uWarns) != 1 {
 		t.Fatalf("Info(unterm-only) = (slices=%d, warns=%v, err=%v)", len(uInfo.Slices), uWarns, err)
 	}
-	for _, err := range uArch.(FileArchive).List(ListOptions{}) {
+	for _, err := range uArch.(FileArchive).List(t.Context(), ListOptions{}) {
 		if !errors.Is(err, errUnterminatedSession) {
 			t.Fatalf("List(unterm-only) err = %v, want errUnterminatedSession", err)
 		}
