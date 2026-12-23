@@ -64,7 +64,7 @@ func FuzzLoadChunkMapAndDecodeChunk(f *testing.F) {
 		}
 		// Decode at most a few chunks to keep each fuzz iteration fast.
 		for i := 0; i < len(m.Chunks) && i < 4; i++ {
-			_, _ = decodeChunk(r, m.Chunks[i], m, nil)
+			_, _ = decodeChunk(r, m.Chunks[i], m, new(decodeBuffers), nil)
 		}
 	})
 }

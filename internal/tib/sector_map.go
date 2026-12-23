@@ -10,6 +10,7 @@ import (
 	"io"
 	"math/bits"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -166,20 +167,61 @@ func checkAdler32(stored []byte) ([]byte, error) {
 	return data, nil
 }
 
-func inflateZlib(raw []byte, maxBytes int64) ([]byte, error) {
-	zr, err := zlib.NewReader(bytes.NewReader(raw))
-	if err != nil {
+// decodeBuffers holds memory that successive decode calls can reuse. Decoded
+// data may share this memory and is valid only until the next call.
+type decodeBuffers struct {
+	stored []byte
+	out    []byte
+}
+
+var decodeBufPool = sync.Pool{New: func() any { return new(decodeBuffers) }}
+
+// outBuf returns an empty slice with capacity exactly n, because the zstd
+// decoder uses the capacity as its output limit.
+func (b *decodeBuffers) outBuf(n int) []byte {
+	b.out = slices.Grow(b.out[:0], n)
+	return b.out[:0:n]
+}
+
+type zlibDecoder struct {
+	src bytes.Reader
+	zr  io.ReadCloser
+}
+
+var zlibDecoderPool = sync.Pool{New: func() any { return new(zlibDecoder) }}
+
+func inflateZlib(raw []byte, maxBytes int64, bufs *decodeBuffers) ([]byte, error) {
+	d := zlibDecoderPool.Get().(*zlibDecoder)
+	defer zlibDecoderPool.Put(d)
+	return d.inflate(raw, maxBytes, bufs)
+}
+
+func (d *zlibDecoder) inflate(raw []byte, maxBytes int64, bufs *decodeBuffers) ([]byte, error) {
+	d.src.Reset(raw)
+	defer d.src.Reset(nil)
+	if d.zr == nil {
+		zr, err := zlib.NewReader(&d.src)
+		if err != nil {
+			return nil, err
+		}
+		d.zr = zr
+	} else if err := d.zr.(zlib.Resetter).Reset(&d.src, nil); err != nil {
 		return nil, err
 	}
-	out, readErr := readAllLimited(zr, maxBytes)
-	closeErr := zr.Close()
+	out := bytes.NewBuffer(bufs.out[:0])
+	_, readErr := out.ReadFrom(io.LimitReader(d.zr, maxBytes+1))
+	bufs.out = out.Bytes()
+	closeErr := d.zr.Close()
 	if readErr != nil {
 		return nil, readErr
+	}
+	if int64(len(bufs.out)) > maxBytes {
+		return nil, fmt.Errorf("%w (%d bytes)", errDecompressedLimit, maxBytes)
 	}
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	return out, nil
+	return bufs.out, nil
 }
 
 // loadChunkMap reads and decodes a chunk map spanning stream offsets [start, end) in r.
@@ -290,7 +332,7 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 			return nil, fmt.Errorf("entry table at 0x%x: %w", start, err)
 		}
 	} else {
-		table, err = inflateZlib(body, tableSize)
+		table, err = inflateZlib(body, tableSize, new(decodeBuffers))
 		if err != nil {
 			return nil, fmt.Errorf("entry table at 0x%x: %w", start, err)
 		}
@@ -383,7 +425,7 @@ func decodeEntries(table []byte, n, width, perChunk int, indexed bool) ([]Chunk,
 	return chunks, nil
 }
 
-func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxBytes int64) ([]byte, error) {
+func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxBytes int64, bufs *decodeBuffers) ([]byte, error) {
 	if uncompressed {
 		data, err := checkAdler32(payload)
 		if err != nil {
@@ -394,7 +436,7 @@ func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxByte
 		}
 		return data, nil
 	}
-	data, err := inflateZlib(payload, maxBytes)
+	data, err := inflateZlib(payload, maxBytes, bufs)
 	if err != nil {
 		return nil, fmt.Errorf("chunk at 0x%x: %w", offset, err)
 	}
@@ -403,12 +445,14 @@ func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxByte
 
 // decodeChunk reads and decodes one stored chunk, calling emit for each
 // contiguous run of present blocks with its starting block index and block
-// bytes. It returns the number of blocks in the chunk.
-func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, emit func(absBlock uint64, data []byte) error) (int, error) {
+// bytes. It returns the number of blocks in the chunk. The bytes passed to emit
+// may share memory with bufs.
+func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, bufs *decodeBuffers, emit func(absBlock uint64, data []byte) error) (int, error) {
 	if c.Size < 0 || int64(c.Size) > defaultMaxRecordSize {
 		return 0, fmt.Errorf("chunk at 0x%x has invalid stored size %d", c.Offset, c.Size)
 	}
-	raw := make([]byte, c.Size)
+	raw := slices.Grow(bufs.stored[:0], c.Size)[:c.Size]
+	bufs.stored = raw
 	if err := readFullAt(r, raw, c.Offset); err != nil {
 		return 0, fmt.Errorf("chunk at 0x%x: %w", c.Offset, err)
 	}
@@ -416,7 +460,7 @@ func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, emit func(absBlock uint64,
 	if m.Indexed {
 		stride := 4 + bs
 		maxBytes := int64(m.PerChunk) * int64(stride)
-		data, err := decodeChunkPayload(raw, c.Offset, m.Uncompressed, maxBytes)
+		data, err := decodeChunkPayload(raw, c.Offset, m.Uncompressed, maxBytes, bufs)
 		if err != nil {
 			return 0, err
 		}
@@ -447,7 +491,7 @@ func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, emit func(absBlock uint64,
 			present++
 		}
 	}
-	data, err := decodeChunkPayload(raw[nb:], c.Offset, m.Uncompressed, int64(present)*int64(bs))
+	data, err := decodeChunkPayload(raw[nb:], c.Offset, m.Uncompressed, int64(present)*int64(bs), bufs)
 	if err != nil {
 		return 0, err
 	}

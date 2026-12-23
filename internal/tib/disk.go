@@ -40,7 +40,8 @@ func (l *chunkMapLayer) prepareForRead() error {
 	}
 	var runs []blockRun
 	for _, c := range l.m.Chunks {
-		_, err := decodeChunk(l.r, c, l.m, func(absBlock uint64, data []byte) error {
+		// runs keeps the decoded data, so each chunk needs its own buffers.
+		_, err := decodeChunk(l.r, c, l.m, new(decodeBuffers), func(absBlock uint64, data []byte) error {
 			runs = append(runs, blockRun{start: absBlock, data: data})
 			return nil
 		})
@@ -85,11 +86,13 @@ func (l *chunkMapLayer) readInto(dst []byte, layOff int64) error {
 		}
 		return 1
 	})
+	bufs := decodeBufPool.Get().(*decodeBuffers)
+	defer decodeBufPool.Put(bufs)
 	for _, c := range chunks[first:] {
 		if c.Block >= hiBlock {
 			break
 		}
-		_, err := decodeChunk(l.r, c, l.m, func(absBlock uint64, data []byte) error {
+		_, err := decodeChunk(l.r, c, l.m, bufs, func(absBlock uint64, data []byte) error {
 			return writeBlockRun(target, l.m, absBlock, data)
 		})
 		if err != nil {

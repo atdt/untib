@@ -4,7 +4,6 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"fmt"
-	"slices"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -77,20 +76,14 @@ func (st *tibxStore) lookupSegment(segID uint64) (tibxSegIndexEntry, error) {
 	return decodeTibxSegIndexValue(val)
 }
 
-// tibxSegBuffers holds memory that successive decodeSegment calls can reuse.
-type tibxSegBuffers struct {
-	pages []byte
-	out   []byte
-}
-
 // decodeSegment returns a segment's decoded data, which may share memory with
 // bufs and is valid only until bufs is used again.
-func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry, bufs *tibxSegBuffers) ([]byte, error) {
-	assembled, err := readTibxPages(st.ranges, idx.globalOffset, int(idx.pageCount), tibxPageSeg, bufs.pages)
+func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry, bufs *decodeBuffers) ([]byte, error) {
+	assembled, err := readTibxPages(st.ranges, idx.globalOffset, int(idx.pageCount), tibxPageSeg, bufs.stored)
 	if err != nil {
 		return nil, fmt.Errorf("segment %d: %w", segID, err)
 	}
-	bufs.pages = assembled
+	bufs.stored = assembled
 	if len(assembled) < tibxSegHeaderSize {
 		return nil, fmt.Errorf("segment %d header is truncated", segID)
 	}
@@ -134,7 +127,7 @@ func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry, bufs *ti
 			return nil, fmt.Errorf("segment %d LZ4: %w", segID, err)
 		}
 	case tibxCodecZlib:
-		out, err = inflateZlib(raw, int64(hdr.UncompLen))
+		out, err = inflateZlib(raw, int64(hdr.UncompLen), bufs)
 		if err != nil {
 			return nil, fmt.Errorf("segment %d zlib: %w", segID, err)
 		}
@@ -166,13 +159,6 @@ func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry, bufs *ti
 	return out, nil
 }
 
-// outBuf returns an empty slice with capacity exactly n, because the zstd
-// decoder uses the capacity as its output limit.
-func (b *tibxSegBuffers) outBuf(n int) []byte {
-	b.out = slices.Grow(b.out[:0], n)
-	return b.out[:0:n]
-}
-
 func (st *tibxStore) readSegment(segID uint64) ([]byte, error) {
 	if cached, ok := st.segCache.get(segID); ok {
 		return cached, nil
@@ -181,7 +167,7 @@ func (st *tibxStore) readSegment(segID uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := st.decodeSegment(segID, idx, new(tibxSegBuffers))
+	out, err := st.decodeSegment(segID, idx, new(decodeBuffers))
 	if err != nil {
 		return nil, err
 	}

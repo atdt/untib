@@ -41,14 +41,14 @@ func TestInflateZlibAndSectorLimits(t *testing.T) {
 	// Non-indexed chunk bomb: bitmap marks 1 block present (512 bytes), zlib expands to 4096 bytes.
 	chunk := append([]byte{0x01}, zlibCompress(t, make([]byte, 4096))...)
 	cm := &ChunkMap{BlockSize: 512, PerChunk: 4, Indexed: false}
-	if _, err := decodeChunk(bytes.NewReader(chunk), Chunk{Block: 0, Offset: 0, Size: len(chunk)}, cm, nil); !errors.Is(err, errDecompressedLimit) {
+	if _, err := decodeChunk(bytes.NewReader(chunk), Chunk{Block: 0, Offset: 0, Size: len(chunk)}, cm, new(decodeBuffers), nil); !errors.Is(err, errDecompressedLimit) {
 		t.Fatalf("partition chunk overflow: got %v, want errDecompressedLimit", err)
 	}
 
 	// Indexed chunk bomb: perChunk=2, blockSize=512 (max 2*(4+512)=1032 bytes), zlib expands to 4096 bytes.
 	idxChunk := zlibCompress(t, make([]byte, 4096))
 	cmIdx := &ChunkMap{BlockSize: 512, PerChunk: 2, Indexed: true}
-	if _, err := decodeChunk(bytes.NewReader(idxChunk), Chunk{Block: 0, Offset: 0, Size: len(idxChunk)}, cmIdx, nil); !errors.Is(err, errDecompressedLimit) {
+	if _, err := decodeChunk(bytes.NewReader(idxChunk), Chunk{Block: 0, Offset: 0, Size: len(idxChunk)}, cmIdx, new(decodeBuffers), nil); !errors.Is(err, errDecompressedLimit) {
 		t.Fatalf("indexed chunk overflow: got %v, want errDecompressedLimit", err)
 	}
 
@@ -365,7 +365,7 @@ func TestWideAndIndexed64AndSectorOffset(t *testing.T) {
 	}
 	var gotBlocks = make(map[uint64][]byte)
 	for _, c := range cm.Chunks {
-		_, err := decodeChunk(bytes.NewReader(stream), c, cm, func(absBlock uint64, data []byte) error {
+		_, err := decodeChunk(bytes.NewReader(stream), c, cm, new(decodeBuffers), func(absBlock uint64, data []byte) error {
 			for off := 0; off < len(data); off += cm.BlockSize {
 				gotBlocks[absBlock+uint64(off/cm.BlockSize)] = bytes.Clone(data[off : off+cm.BlockSize])
 			}
@@ -411,7 +411,7 @@ func TestWideAndIndexed64AndSectorOffset(t *testing.T) {
 		t.Fatalf("unexpected indexed64 map: %+v", icm.Chunks)
 	}
 	var emittedBlock uint64
-	if _, err := decodeChunk(bytes.NewReader(istream), icm.Chunks[0], icm, func(absBlock uint64, data []byte) error {
+	if _, err := decodeChunk(bytes.NewReader(istream), icm.Chunks[0], icm, new(decodeBuffers), func(absBlock uint64, data []byte) error {
 		emittedBlock = absBlock
 		return nil
 	}); err != nil {
@@ -1527,4 +1527,43 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			t.Fatalf("first listed path = %q, want C:/a.txt", first)
 		}
 	})
+}
+
+func TestZlibDecoderReuse(t *testing.T) {
+	var d zlibDecoder
+	bufs := new(decodeBuffers)
+	long := bytes.Repeat([]byte("long"), 50000)
+	stored := zlibCompress(t, long)
+	badChecksum := bytes.Clone(stored)
+	badChecksum[len(badChecksum)-1] ^= 1
+
+	checkValid := func(after string) {
+		t.Helper()
+		for _, want := range [][]byte{long, []byte("short"), {}} {
+			got, err := d.inflate(zlibCompress(t, want), int64(len(want)), bufs)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("after %s: got %d bytes, err %v, want %d bytes", after, len(got), err, len(want))
+			}
+		}
+	}
+	checkValid("creation")
+	for _, tc := range []struct {
+		name  string
+		raw   []byte
+		limit int
+		want  error
+	}{
+		{"bad checksum", badChecksum, len(long), zlib.ErrChecksum},
+		{"bad header", []byte{1, 2, 3}, len(long), zlib.ErrHeader},
+		{"bad block type", []byte{0x78, 0x9c, 0x07}, len(long), flate.CorruptInputError(1)},
+		{"truncated data", stored[:20], len(long), io.ErrUnexpectedEOF},
+		{"empty input", nil, len(long), io.ErrUnexpectedEOF},
+		{"output one byte over limit", stored, len(long) - 1, errDecompressedLimit},
+		{"output far over limit", stored, 10, errDecompressedLimit},
+	} {
+		if _, err := d.inflate(tc.raw, int64(tc.limit), bufs); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
+		checkValid(tc.name)
+	}
 }

@@ -346,7 +346,7 @@ func (u *unitStream) readUnitBody(hdr unitHeader) (*decodedUnit, error) {
 	if hdr.comp == unitCompRaw {
 		unpacked = body
 	} else {
-		unpacked, err = inflateZlib(body, defaultMaxRecordSize)
+		unpacked, err = inflateZlib(body, defaultMaxRecordSize, new(decodeBuffers))
 		if err != nil {
 			return nil, fmt.Errorf("unit at 0x%x: %w", hdr.offset, err)
 		}

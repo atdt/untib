@@ -414,7 +414,9 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst layerWrite
 
 	return parallelDo(ctx, len(m.Chunks), workers, func(i int) error {
 		c := m.Chunks[i]
-		_, err := decodeChunk(r, c, m, func(absBlock uint64, data []byte) error {
+		bufs := decodeBufPool.Get().(*decodeBuffers)
+		defer decodeBufPool.Put(bufs)
+		_, err := decodeChunk(r, c, m, bufs, func(absBlock uint64, data []byte) error {
 			return writeBlockRun(dst, m, absBlock, data)
 		})
 		if err != nil {
@@ -815,7 +817,9 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 	prog := newRebuildProgress(progressFn, len(work), storedBytes)
 	var totalBlocks atomic.Int64
 	err := parallelDo(ctx, len(work), jobs, func(i int) error {
-		n, err := decodeChunk(r, work[i].chunk, work[i].m, nil)
+		bufs := decodeBufPool.Get().(*decodeBuffers)
+		defer decodeBufPool.Put(bufs)
+		n, err := decodeChunk(r, work[i].chunk, work[i].m, bufs, nil)
 		if err != nil {
 			return err
 		}
