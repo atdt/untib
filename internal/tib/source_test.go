@@ -41,10 +41,8 @@ type omitted struct {
 var (
 	mbrOmitted = []omitted{
 		{18494, 18494, "NTFS backup boot sector"},
-		{18536, 18539, "second FAT, used part"},
 	}
-	fat16PartitionOmitted = []omitted{{41, 44, "second FAT, used part"}}
-	gpt2014Omitted        = []omitted{
+	gpt2014Omitted = []omitted{
 		{12936, 13039, "free NTFS clusters 1361-1373 holding stale data"},
 		{14335, 14335, "NTFS backup boot sector"},
 	}
@@ -109,12 +107,12 @@ func TestRebuildMatchesSource(t *testing.T) {
 		{name: "4468-incremental-s1", file: "whole-disk-incremental.tib", slice: 1, source: mbr, omitted: mbrOmitted},
 		{name: "4468-incremental-s2", file: "whole-disk-incremental.tib", slice: 2, source: mbrChanged, omitted: mbrOmitted},
 		{name: "4468-aes256", file: "whole-disk-aes256-password-tibpass.tib", pw: "tibpass", source: mbr, omitted: mbrOmitted},
-		{name: "fat16-uncompressed", file: "fat16-partition-no-compression.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
-		{name: "fat16-max-compression", file: "fat16-partition-maximum-compression.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
-		{name: "fat16-pw-only", file: "fat16-partition-password-tibpass.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "fat16-uncompressed", file: "fat16-partition-no-compression.tib", source: mbr, start: 18495, sectors: 10240},
+		{name: "fat16-max-compression", file: "fat16-partition-maximum-compression.tib", source: mbr, start: 18495, sectors: 10240},
+		{name: "fat16-pw-only", file: "fat16-partition-password-tibpass.tib", source: mbr, start: 18495, sectors: 10240},
 		{name: "ntfs-partition", file: "ntfs-partition.tib", source: mbr, start: 63, sectors: 18432, omitted: []omitted{{18431, 18431, "NTFS backup boot sector"}}},
-		{name: "8f5c-partition", file: "fat16-partition-se.tib", source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
-		{name: "8f5c-split", file: "disk-se-split-64kb1.tib", source: seSplit, omitted: []omitted{{96, 96, "second FAT, used part"}}},
+		{name: "8f5c-partition", file: "fat16-partition-se.tib", source: mbr, start: 18495, sectors: 10240},
+		{name: "8f5c-split", file: "disk-se-split-64kb1.tib", source: seSplit},
 		{name: "win-whole-disk", file: "windows-whole-disk.tib", source: mbr, omitted: mbrOmitted},
 		{name: "win-whole-disk-inc-s1", file: "windows-whole-disk-incremental.tib", slice: 1, source: mbr, omitted: mbrOmitted},
 		{name: "win-whole-disk-inc-s2", file: "windows-whole-disk-incremental.tib", slice: 2, source: mbrChanged, omitted: mbrOmitted},
@@ -143,13 +141,12 @@ func TestRebuildMatchesSource(t *testing.T) {
 		{name: "tibx-gpt-sector-by-sector", file: "tibx-gpt-disk-sector-by-sector.tibx", source: gpt},
 		{name: "tibx-two-disks-d1", file: "tibx-two-disks.tibx", disk: 1, source: mbr, omitted: mbrOmitted},
 		{name: "tibx-two-disks-d2", file: "tibx-two-disks.tibx", disk: 2, source: gpt, omitted: tibxGPTOmitted},
-		{name: "tibx-two-disks-part2", file: "tibx-two-disks.tibx", partition: 2, source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "tibx-two-disks-part2", file: "tibx-two-disks.tibx", partition: 2, source: mbr, start: 18495, sectors: 10240},
 		{name: "tibx-mbr-arch-v7", file: "tibx-mbr-disk-arch-v7.tibx", source: mbr, omitted: mbrOmitted},
 		{name: "tibx-fat16-disk", file: "tibx-fat16-partition.tibx", source: mbr, omitted: []omitted{
 			{63, 18494, "NTFS partition, not in the backup"},
-			{18536, 18539, "second FAT, used part"},
 		}},
-		{name: "tibx-fat16-part", file: "tibx-fat16-partition.tibx", partition: 1, source: mbr, start: 18495, sectors: 10240, omitted: fat16PartitionOmitted},
+		{name: "tibx-fat16-part", file: "tibx-fat16-partition.tibx", partition: 1, source: mbr, start: 18495, sectors: 10240},
 		{name: "tibx-mbr-inc-s1", file: "tibx-mbr-disk-incremental.tibx", slice: 1, source: mbr, omitted: mbrOmitted},
 		{name: "tibx-mbr-inc-s2", file: "tibx-mbr-disk-incremental.tibx", slice: 2, source: mbrChanged, omitted: mbrOmitted},
 		{name: "tibx-mbr-inc-s3", file: "tibx-mbr-disk-incremental.tibx", slice: 3, source: mbr, omitted: mbrOmitted},

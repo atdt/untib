@@ -616,7 +616,11 @@ func rebuildDiskLayout(
 			return RebuildSummary{}, err
 		}
 	}
+	if err := restoreFATMirrors(cw, layout.layers, opts.Warn); err != nil {
+		return RebuildSummary{}, err
+	}
 	if layout.wantGPT {
+		warnMissingPartitionTable(cw, layout, opts.Warn)
 		if err := restoreBackupGPT(cw, layout.sectorSize, layout.size, opts.Warn); err != nil {
 			return RebuildSummary{}, err
 		}

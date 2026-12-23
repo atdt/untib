@@ -281,6 +281,10 @@ The last four data bytes of each slice identify its contents.
      header and entry array are valid (valid header signature, header
      CRC, and entry array CRC) and the entire secondary GPT area is
      zero, reconstruct the secondary GPT from the primary copy.
+   - **Secondary FATs.** Images of FAT volumes can omit the second FAT,
+     leaving those sectors zeroed. If any FAT after the first is
+     entirely zero, copy the first FAT over it. Skip this when FAT32
+     mirroring is disabled (bit 7 of `BPB_ExtFlags`).
 
 #### Chunk map header
 

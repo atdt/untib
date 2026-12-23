@@ -31,9 +31,6 @@ type gptHeader struct {
 	TableCRC  uint32
 }
 
-// backupGPT computes the secondary GPT patch at the end of an image when
-// Acronis saved only the primary GPT and left the secondary area zeroed.
-// It returns (0, nil, nil) when no reconstruction applies.
 func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []byte, error) {
 	if sectorSize < 512 || sectorSize > 65536 || size < 3*sectorSize {
 		return 0, nil, nil
@@ -119,6 +116,32 @@ func restoreBackupGPT(rw readWriterAt, sectorSize, size int64, warn WarnFunc) er
 	}
 	_, err = rw.WriteAt(patch, off)
 	return err
+}
+
+// warnMissingPartitionTable warns when a whole-disk image contains partitions
+// but sector 0 is empty, or a protective MBR has no GPT header after it.
+func warnMissingPartitionTable(r io.ReaderAt, layout diskLayout, warn WarnFunc) {
+	if len(layout.layers) < 2 || layout.sectorSize < 512 || layout.sectorSize > 65536 {
+		return
+	}
+	head := make([]byte, 2*layout.sectorSize)
+	if err := readFullAt(r, head, 0); err != nil {
+		return
+	}
+	mbr, next := head[:512], head[layout.sectorSize:]
+	if isAllZero(mbr) {
+		warnf(warn, "the archive has no partition table for this disk; use -partition to read partitions separately")
+		return
+	}
+	if mbr[510] != 0x55 || mbr[511] != 0xaa || bytes.HasPrefix(next, []byte("EFI PART")) {
+		return
+	}
+	for i := range 4 {
+		if mbr[446+16*i+4] == 0xee {
+			warnf(warn, "the archive has a protective MBR but no GPT header for this disk; use -partition to read partitions separately")
+			return
+		}
+	}
 }
 
 func isAllZero(b []byte) bool {

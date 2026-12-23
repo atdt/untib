@@ -115,9 +115,10 @@ func (l *chunkMapLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs 
 // It borrows the underlying Archive's volume files and remains valid until
 // the Archive is closed.
 type Disk struct {
-	layout    diskLayout
-	gptOffset int64
-	gptPatch  []byte
+	layout     diskLayout
+	fatMirrors []fatMirror
+	gptOffset  int64
+	gptPatch   []byte
 }
 
 func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
@@ -129,7 +130,9 @@ func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
 		}
 	}
 	d := &Disk{layout: layout}
+	d.fatMirrors = findFATMirrors(d, layout.layers, warn)
 	if layout.wantGPT {
+		warnMissingPartitionTable(d, layout, warn)
 		off, patch, err := backupGPT(d, layout.sectorSize, layout.size, warn)
 		if err != nil {
 			return nil, err
@@ -172,6 +175,21 @@ func (s *sliceWriterAt) WriteAt(p []byte, off int64) (int, error) {
 	return len(p), nil
 }
 
+// readLayers overlays the archive data for [off, off+len(dst)) onto dst.
+func (d *Disk) readLayers(dst []byte, off int64) error {
+	for _, l := range d.layout.layers {
+		lo := max(off, l.offset)
+		hi := min(off+int64(len(dst)), l.offset+l.size)
+		if lo >= hi {
+			continue
+		}
+		if err := l.src.readInto(dst[lo-off:hi-off], lo-l.offset); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ReadAt reads len(p) bytes from the virtual disk starting at off.
 // It is safe for concurrent use by multiple goroutines.
 func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
@@ -193,15 +211,16 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 
 	dstBuf := p[:n]
 	clear(dstBuf)
-	reqLo, reqHi := off, off+int64(n)
-
-	for _, l := range d.layout.layers {
-		diskLo := max(reqLo, l.offset)
-		diskHi := min(reqHi, l.offset+l.size)
-		if diskLo >= diskHi {
+	if err := d.readLayers(dstBuf, off); err != nil {
+		return 0, err
+	}
+	for _, m := range d.fatMirrors {
+		lo := max(off, m.dst)
+		hi := min(off+int64(n), m.dst+m.size)
+		if lo >= hi {
 			continue
 		}
-		if err := l.src.readInto(dstBuf[diskLo-off:diskHi-off], diskLo-l.offset); err != nil {
+		if err := d.readLayers(dstBuf[lo-off:hi-off], m.src+lo-m.dst); err != nil {
 			return 0, err
 		}
 	}

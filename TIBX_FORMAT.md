@@ -687,6 +687,14 @@ To reconstruct disk `diskN` at slice *S*:
    primary GPT header and entry array are valid and the entire secondary
    GPT area is zero, reconstruct the secondary GPT from the primary copy
    (same rule as [TIB_FORMAT.md](TIB_FORMAT.md#locating-the-map)).
+6. **Secondary FATs:** images of FAT volumes can omit the second FAT.
+   Fill it from the first FAT (same rule as
+   [TIB_FORMAT.md](TIB_FORMAT.md#locating-the-map)). This also applies
+   when reconstructing a single partition.
+
+`diskN` stream 0 can hold sector 0 alone. On a GPT disk the image then
+has a protective MBR but no GPT, and the partitions must be located from
+their stream 1 tags.
 
 Single-partition backups still include `disk1` (with tag `0x98` and
 stream 0 holding the partition table) alongside only the backed-up
