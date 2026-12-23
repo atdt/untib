@@ -488,10 +488,13 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	}
 	prog := newRebuildProgress(opts.Progress, len(segOrder), totalBytes)
 
+	bufPool := sync.Pool{New: func() any { return new(tibxSegBuffers) }}
 	// Verify each unique referenced segment once (page CRCs, decryption, decompression, SHA-1).
 	err = parallelDo(ctx, len(segOrder), opts.Jobs, func(i int) error {
 		sc := segOrder[i]
-		data, err := a.store.decodeSegment(sc.segID, sc.idx)
+		bufs := bufPool.Get().(*tibxSegBuffers)
+		defer bufPool.Put(bufs)
+		data, err := a.store.decodeSegment(sc.segID, sc.idx, bufs)
 		if err != nil {
 			return err
 		}

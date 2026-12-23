@@ -265,7 +265,9 @@ func (v *tibxVolFile) scanForARCI(checkVolIdx bool, wantUUID *[16]byte) (tibxARC
 	return tibxARCI{}, false, nil
 }
 
-func readTibxPages(r io.ReaderAt, globalOffset uint64, pageCount int, wantType byte) ([]byte, error) {
+// readTibxPages reads and checks consecutive pages and returns their joined
+// payloads. The result reuses buf's memory when buf is large enough.
+func readTibxPages(r io.ReaderAt, globalOffset uint64, pageCount int, wantType byte, buf []byte) ([]byte, error) {
 	if pageCount <= 0 {
 		return nil, fmt.Errorf("invalid page count %d", pageCount)
 	}
@@ -279,11 +281,11 @@ func readTibxPages(r io.ReaderAt, globalOffset uint64, pageCount int, wantType b
 	if globalOffset > math.MaxInt64 {
 		return nil, fmt.Errorf("page offset 0x%x overflows int64", globalOffset)
 	}
-	raw := make([]byte, totalRaw)
+	raw := slices.Grow(buf[:0], int(totalRaw))[:totalRaw]
 	if err := readFullAt(r, raw, int64(globalOffset)); err != nil {
 		return nil, fmt.Errorf("reading %d pages at 0x%x: %w", pageCount, globalOffset, err)
 	}
-	out := make([]byte, 0, pageCount*tibxPagePayload)
+	out := raw[:0]
 	for i := range pageCount {
 		page := raw[i*tibxPageSize : (i+1)*tibxPageSize]
 		if !validTibxPage(page) {
@@ -529,7 +531,7 @@ func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]t
 			tempRanges.Close()
 			return nil, nil, nil, fmt.Errorf("invalid ARCH allocated size %d", arci.HeaderAlloc)
 		}
-		archRaw, err := readTibxPages(tempRanges, arci.HeaderOffset, int(arci.HeaderAlloc/tibxPageSize), tibxPageARCH)
+		archRaw, err := readTibxPages(tempRanges, arci.HeaderOffset, int(arci.HeaderAlloc/tibxPageSize), tibxPageARCH, nil)
 		tempRanges.Close()
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("reading ARCH header: %w", err)

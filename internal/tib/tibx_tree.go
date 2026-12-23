@@ -313,7 +313,7 @@ func (t *tibxTree) readNode(globalOff uint64) (*tibxNode, error) {
 	if pageCount == 1 {
 		assembled = hdrBytes
 	} else {
-		rest, err := readTibxPages(t.store.ranges, globalOff+tibxPageSize, pageCount-1, pageType)
+		rest, err := readTibxPages(t.store.ranges, globalOff+tibxPageSize, pageCount-1, pageType, nil)
 		if err != nil {
 			return nil, err
 		}

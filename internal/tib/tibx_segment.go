@@ -4,6 +4,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -76,11 +77,20 @@ func (st *tibxStore) lookupSegment(segID uint64) (tibxSegIndexEntry, error) {
 	return decodeTibxSegIndexValue(val)
 }
 
-func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry) ([]byte, error) {
-	assembled, err := readTibxPages(st.ranges, idx.globalOffset, int(idx.pageCount), tibxPageSeg)
+// tibxSegBuffers holds memory that successive decodeSegment calls can reuse.
+type tibxSegBuffers struct {
+	pages []byte
+	out   []byte
+}
+
+// decodeSegment returns a segment's decoded data, which may share memory with
+// bufs and is valid only until bufs is used again.
+func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry, bufs *tibxSegBuffers) ([]byte, error) {
+	assembled, err := readTibxPages(st.ranges, idx.globalOffset, int(idx.pageCount), tibxPageSeg, bufs.pages)
 	if err != nil {
 		return nil, fmt.Errorf("segment %d: %w", segID, err)
 	}
+	bufs.pages = assembled
 	if len(assembled) < tibxSegHeaderSize {
 		return nil, fmt.Errorf("segment %d header is truncated", segID)
 	}
@@ -119,7 +129,7 @@ func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry) ([]byte,
 		}
 		out = raw
 	case tibxCodecLZ4:
-		out, err = decodeLZ4Block(make([]byte, 0, hdr.UncompLen), raw, int(hdr.UncompLen))
+		out, err = decodeLZ4Block(bufs.outBuf(int(hdr.UncompLen)), raw, int(hdr.UncompLen))
 		if err != nil {
 			return nil, fmt.Errorf("segment %d LZ4: %w", segID, err)
 		}
@@ -136,7 +146,7 @@ func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry) ([]byte,
 		if err != nil {
 			return nil, fmt.Errorf("segment %d zstd init: %w", segID, err)
 		}
-		out, err = dec.DecodeAll(raw, make([]byte, 0, hdr.UncompLen))
+		out, err = dec.DecodeAll(raw, bufs.outBuf(int(hdr.UncompLen)))
 		if err != nil {
 			return nil, fmt.Errorf("segment %d zstd: %w", segID, err)
 		}
@@ -156,6 +166,13 @@ func (st *tibxStore) decodeSegment(segID uint64, idx tibxSegIndexEntry) ([]byte,
 	return out, nil
 }
 
+// outBuf returns an empty slice with capacity exactly n, because the zstd
+// decoder uses the capacity as its output limit.
+func (b *tibxSegBuffers) outBuf(n int) []byte {
+	b.out = slices.Grow(b.out[:0], n)
+	return b.out[:0:n]
+}
+
 func (st *tibxStore) readSegment(segID uint64) ([]byte, error) {
 	if cached, ok := st.segCache.get(segID); ok {
 		return cached, nil
@@ -164,7 +181,7 @@ func (st *tibxStore) readSegment(segID uint64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := st.decodeSegment(segID, idx)
+	out, err := st.decodeSegment(segID, idx, new(tibxSegBuffers))
 	if err != nil {
 		return nil, err
 	}
