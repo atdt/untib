@@ -1,6 +1,6 @@
 # untib
 
-Read, extract, and mount Acronis True Image `.tib` and `.tibx` backups
+Read, extract, and mount Acronis `.tib` and `.tibx` backups
 without Acronis software. `untib` opens archives read-only and never
 modifies archive files.
 

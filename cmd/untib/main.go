@@ -175,7 +175,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 }
 
 func (a *app) printUsage(w io.Writer) {
-	fmt.Fprint(w, `Read and extract Acronis True Image .tib and .tibx archives without Acronis software.
+	fmt.Fprint(w, `Read, extract, and mount Acronis .tib and .tibx archives.
 
 Usage:
   untib <command> [flags] <archive> [...]
