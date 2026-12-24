@@ -479,9 +479,16 @@ func TestChunkCache(t *testing.T) {
 		return d
 	}
 	plain, cached := open(), open()
-	for _, l := range cached.layout.layers {
+	for i, l := range cached.layout.layers {
+		layer := l.src.(*chunkMapLayer)
 		// Little enough to evict chunks.
-		l.src.(*chunkMapLayer).cacheChunks(600 << 10)
+		layer.cacheChunks(600 << 10)
+		// Entries of a map can share a stored chunk.
+		for _, m := range []*ChunkMap{layer.m, plain.layout.layers[i].src.(*chunkMapLayer).m} {
+			for j := 1; j < len(m.Chunks); j += 2 {
+				m.Chunks[j].Offset, m.Chunks[j].Size = m.Chunks[j-1].Offset, m.Chunks[j-1].Size
+			}
+		}
 	}
 	rng := rand.New(rand.NewPCG(3, 4))
 	for range 2000 {

@@ -27,8 +27,8 @@ type chunkMapLayer struct {
 	r       io.ReaderAt
 	m       *ChunkMap
 	size    int64
-	indexed []blockRun                    // pre-decoded runs for indexed maps
-	cache   *fifoCache[int64, []blockRun] // decoded chunks by archive offset, or nil
+	indexed []blockRun                     // pre-decoded runs for indexed maps
+	cache   *fifoCache[uint64, []blockRun] // decoded chunks by first block, or nil
 }
 
 func newChunkMapLayer(r io.ReaderAt, m *ChunkMap, size int64) *chunkMapLayer {
@@ -38,7 +38,7 @@ func newChunkMapLayer(r io.ReaderAt, m *ChunkMap, size int64) *chunkMapLayer {
 // cacheChunks keeps up to maxBytes of decoded chunks, for a caller that makes
 // many small reads.
 func (l *chunkMapLayer) cacheChunks(maxBytes int64) {
-	l.cache = newFIFOCache[int64](maxBytes, func(runs []blockRun) int64 {
+	l.cache = newFIFOCache[uint64](maxBytes, func(runs []blockRun) int64 {
 		var n int64
 		for _, run := range runs {
 			n += int64(len(run.data))
@@ -57,15 +57,17 @@ func (l *chunkMapLayer) decodeRuns(c Chunk) ([]blockRun, error) {
 	return runs, err
 }
 
+// cachedRuns does not look chunks up by offset, because entries for different
+// blocks can share a stored chunk.
 func (l *chunkMapLayer) cachedRuns(c Chunk) ([]blockRun, error) {
-	if runs, ok := l.cache.get(c.Offset); ok {
+	if runs, ok := l.cache.get(c.Block); ok {
 		return runs, nil
 	}
 	runs, err := l.decodeRuns(c)
 	if err != nil {
 		return nil, err
 	}
-	l.cache.put(c.Offset, runs)
+	l.cache.put(c.Block, runs)
 	return runs, nil
 }
 
