@@ -101,7 +101,7 @@ type app struct {
 	stdout   io.Writer
 	stderr   io.Writer
 	isTTY    func() bool
-	readPass func(prompt string) (string, error)
+	readPass func(ctx context.Context, prompt string) (string, error)
 	getenv   func(string) string
 }
 
@@ -111,18 +111,74 @@ func defaultApp() *app {
 		stdout: os.Stdout,
 		stderr: os.Stderr,
 		isTTY:  func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },
-		readPass: func(prompt string) (string, error) {
-			fmt.Fprint(os.Stderr, prompt)
-			b, err := term.ReadPassword(int(os.Stdin.Fd()))
-			fmt.Fprintln(os.Stderr)
-			return string(b), err
+		readPass: func(ctx context.Context, prompt string) (string, error) {
+			fd := int(os.Stdin.Fd())
+			return readPassword(ctx, prompt, os.Stderr,
+				func() (*term.State, error) { return term.GetState(fd) },
+				func(s *term.State) error { return term.Restore(fd, s) },
+				func() ([]byte, error) { return term.ReadPassword(fd) },
+			)
 		},
 		getenv: os.Getenv,
 	}
 }
 
+// readPassword prompts on stderr and reads a password, returning promptly with
+// the terminal state restored if ctx is canceled (term.ReadPassword blocks in
+// read(2), which SA_RESTART resumes when signal.NotifyContext catches SIGINT).
+func readPassword(
+	ctx context.Context,
+	prompt string,
+	stderr io.Writer,
+	getState func() (*term.State, error),
+	restore func(*term.State) error,
+	read func() ([]byte, error),
+) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	oldState, err := getState()
+	if err != nil {
+		return "", err
+	}
+	if _, err := fmt.Fprint(stderr, prompt); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		fmt.Fprintln(stderr)
+		return "", err
+	}
+
+	type result struct {
+		pass []byte
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		b, err := read()
+		ch <- result{b, err}
+	}()
+
+	select {
+	case res := <-ch:
+		fmt.Fprintln(stderr)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return string(res.pass), res.err
+	case <-ctx.Done():
+		err := ctx.Err()
+		if restoreErr := restore(oldState); restoreErr != nil {
+			err = errors.Join(err, restoreErr)
+		}
+		fmt.Fprintln(stderr)
+		return "", err
+	}
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
 	code := defaultApp().run(ctx, os.Args[1:])
 	stop()
 	os.Exit(code)
@@ -148,7 +204,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	var err error
 	switch args[0] {
 	case "info":
-		err = a.cmdInfo(args[1:])
+		err = a.cmdInfo(ctx, args[1:])
 	case "verify":
 		err = a.cmdVerify(ctx, args[1:])
 	case "list":
@@ -167,6 +223,10 @@ func (a *app) run(ctx context.Context, args []string) int {
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
+		}
+		if err == context.Canceled {
+			fmt.Fprintln(a.stderr, "untib: interrupted")
+			return 1
 		}
 		fmt.Fprintf(a.stderr, "untib: %s\n", printableLines(err.Error()))
 		return 1
@@ -260,15 +320,38 @@ func (f *commandFlags) checkMin(name string, val, minVal int) error {
 	return nil
 }
 
-func (f *commandFlags) explicitPassword() (tib.PasswordFunc, error) {
+func readLine(ctx context.Context, r io.Reader) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	type result struct {
+		line string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := bufio.NewReader(r).ReadString('\n')
+		ch <- result{line, err}
+	}()
+	select {
+	case res := <-ch:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return res.line, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (f *commandFlags) explicitPassword(ctx context.Context) (tib.PasswordFunc, error) {
 	if anyFlagSet(f.FlagSet, "password") {
 		return tib.StaticPassword(f.password), nil
 	}
 	if anyFlagSet(f.FlagSet, "password-file") {
 		var raw string
 		if f.passwordFile == "-" {
-			br := bufio.NewReader(f.app.stdin)
-			line, err := br.ReadString('\n')
+			line, err := readLine(ctx, f.app.stdin)
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err
 			}
@@ -289,13 +372,13 @@ func (f *commandFlags) explicitPassword() (tib.PasswordFunc, error) {
 	return nil, nil
 }
 
-func (f *commandFlags) resolvePassword() (tib.PasswordFunc, error) {
-	pw, err := f.explicitPassword()
+func (f *commandFlags) resolvePassword(ctx context.Context) (tib.PasswordFunc, error) {
+	pw, err := f.explicitPassword(ctx)
 	if err != nil || pw != nil {
 		return pw, err
 	}
 	if f.app.isTTY != nil && f.app.isTTY() {
-		return func(string) (string, error) { return f.app.readPass("Password: ") }, nil
+		return func(string) (string, error) { return f.app.readPass(ctx, "Password: ") }, nil
 	}
 	return nil, nil
 }
@@ -312,7 +395,7 @@ func (f *commandFlags) openArchive(path string) (tib.Archive, error) {
 	return arch, nil
 }
 
-func openArchiveAs[T tib.Archive](f *commandFlags, path string) (T, tib.PasswordFunc, error) {
+func openArchiveAs[T tib.Archive](ctx context.Context, f *commandFlags, path string) (T, tib.PasswordFunc, error) {
 	var zero T
 	arch, err := f.openArchive(path)
 	if err != nil {
@@ -323,7 +406,7 @@ func openArchiveAs[T tib.Archive](f *commandFlags, path string) (T, tib.Password
 		arch.Close()
 		return zero, nil, fmt.Errorf("%s does not apply to this archive", f.name)
 	}
-	pw, err := f.resolvePassword()
+	pw, err := f.resolvePassword(ctx)
 	if err != nil {
 		arch.Close()
 		return zero, nil, err
@@ -425,7 +508,7 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	return pos, nil
 }
 
-func (a *app) cmdInfo(args []string) error {
+func (a *app) cmdInfo(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("info", "<archive>")
 	var verbose bool
 	var mapOff, mapEnd numFlag
@@ -441,7 +524,7 @@ func (a *app) cmdInfo(args []string) error {
 		return errors.New("pass both -map-offset and -map-end")
 	}
 	if mapOff.set {
-		pwFunc, err := fs.resolvePassword()
+		pwFunc, err := fs.resolvePassword(ctx)
 		if err != nil {
 			return err
 		}
@@ -459,7 +542,7 @@ func (a *app) cmdInfo(args []string) error {
 	}
 	defer arch.Close()
 
-	pwFunc, err := fs.explicitPassword()
+	pwFunc, err := fs.explicitPassword(ctx)
 	if err != nil {
 		return err
 	}
@@ -480,8 +563,11 @@ func (a *app) cmdInfo(args []string) error {
 
 	// Interactive TTY with encrypted archive: print header summary, then offer unlock.
 	printInfoHeader(a.stdout, rep, verbose)
-	pw, err := a.readPass(fmt.Sprintf("Password (%s, enter to skip): ", method))
-	if err != nil || pw == "" {
+	pw, err := a.readPass(ctx, fmt.Sprintf("Password (%s, enter to skip): ", method))
+	if err != nil {
+		return err
+	}
+	if pw == "" {
 		printInfoSlices(a.stdout, rep, verbose, false)
 		return nil
 	}
@@ -508,7 +594,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, pwFunc, err := openArchiveAs[tib.Archive](fs, pos[0])
+	arch, pwFunc, err := openArchiveAs[tib.Archive](ctx, fs, pos[0])
 	if err != nil {
 		return err
 	}
@@ -551,7 +637,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
-	fa, pwFunc, err := openArchiveAs[tib.FileArchive](fs, pos[0])
+	fa, pwFunc, err := openArchiveAs[tib.FileArchive](ctx, fs, pos[0])
 	if err != nil {
 		return err
 	}
@@ -630,7 +716,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	fa, pwFunc, err := openArchiveAs[tib.FileArchive](fs, pos[0])
+	fa, pwFunc, err := openArchiveAs[tib.FileArchive](ctx, fs, pos[0])
 	if err != nil {
 		return err
 	}
@@ -750,7 +836,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 
 	var sum tib.RebuildSummary
 	if mapOff.set {
-		pwFunc, err := fs.resolvePassword()
+		pwFunc, err := fs.resolvePassword(ctx)
 		if err != nil {
 			return err
 		}
@@ -761,7 +847,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			return err
 		}
 	} else {
-		da, pwFunc, err := openArchiveAs[tib.DiskArchive](fs, pos[0])
+		da, pwFunc, err := openArchiveAs[tib.DiskArchive](ctx, fs, pos[0])
 		if err != nil {
 			return err
 		}
@@ -800,7 +886,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		return errors.New("cannot combine -disk and -partition")
 	}
 
-	da, pwFunc, err := openArchiveAs[tib.DiskArchive](fs, pos[0])
+	da, pwFunc, err := openArchiveAs[tib.DiskArchive](ctx, fs, pos[0])
 	if err != nil {
 		return err
 	}

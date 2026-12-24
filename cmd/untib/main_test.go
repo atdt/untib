@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/atdt/untib/internal/tib"
+	"golang.org/x/term"
 )
 
 func fixturesDir(t *testing.T) string {
@@ -134,15 +135,19 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 		name        string
 		extraArgs   []string
 		answer      string
+		readErr     error
 		wantCode    int
 		wantPrompts int
 		wantSlices  int
 		wantEntries bool
+		wantErr     string
 	}{
-		{"skip", nil, "", 0, 1, 1, false},
-		{"unlock", nil, "tibpass", 0, 1, 1, true},
-		{"wrong", nil, "nope", 1, 1, 0, false},
-		{"explicit-password", []string{"-password", "tibpass"}, "", 0, 0, 1, true},
+		{"skip", nil, "", nil, 0, 1, 1, false, ""},
+		{"eof", nil, "", io.EOF, 1, 1, 0, false, "untib: EOF\n"},
+		{"cancel", nil, "", context.Canceled, 1, 1, 0, false, "untib: interrupted\n"},
+		{"unlock", nil, "tibpass", nil, 0, 1, 1, true, ""},
+		{"wrong", nil, "nope", nil, 1, 1, 0, false, "untib: wrong password\n"},
+		{"explicit-password", []string{"-password", "tibpass"}, "", nil, 0, 0, 1, true, ""},
 	} {
 		t.Run("tty-info-"+tc.name, func(t *testing.T) {
 			var outBuf, errBuf bytes.Buffer
@@ -152,9 +157,9 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 				stdout: &outBuf,
 				stderr: &errBuf,
 				isTTY:  func() bool { return true },
-				readPass: func(string) (string, error) {
+				readPass: func(context.Context, string) (string, error) {
 					prompts++
-					return tc.answer, nil
+					return tc.answer, tc.readErr
 				},
 				getenv: func(string) string { return "" },
 			}
@@ -178,6 +183,9 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 			}
 			if strings.Contains(outBuf.String(), "pass -password") {
 				t.Fatalf("unexpected password hint in TTY info output:\n%s", outBuf.String())
+			}
+			if errBuf.String() != tc.wantErr {
+				t.Fatalf("stderr = %q, want %q", errBuf.String(), tc.wantErr)
 			}
 		})
 	}
@@ -985,5 +993,172 @@ func TestErrorsArePrintable(t *testing.T) {
 	code, _, stderr := runCLI("", nil, "info", "absent\x1b[2J\nfake")
 	if code != 1 || strings.Contains(stderr, "\x1b") || strings.Contains(stderr, "\nfake") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+type funcWriter func([]byte) (int, error)
+
+func (f funcWriter) Write(p []byte) (int, error) { return f(p) }
+
+type blockingReader struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingReader) Read([]byte) (int, error) {
+	close(r.started)
+	<-r.release
+	return 0, io.EOF
+}
+
+func TestReadPassword(t *testing.T) {
+	saved := &term.State{}
+	getOK := func() (*term.State, error) { return saved, nil }
+	restoreOK := func(*term.State) error { return nil }
+
+	t.Run("normal", func(t *testing.T) {
+		var stderr bytes.Buffer
+		restored := false
+		pw, err := readPassword(context.Background(), "Password: ", &stderr, getOK,
+			func(*term.State) error { restored = true; return nil },
+			func() ([]byte, error) { return []byte("secret"), nil },
+		)
+		if err != nil || pw != "secret" || restored || stderr.String() != "Password: \n" {
+			t.Fatalf("got (%q, %v) restored=%v stderr=%q", pw, err, restored, stderr.String())
+		}
+	})
+
+	t.Run("already-canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var stderr bytes.Buffer
+		readCalled := false
+		_, err := readPassword(ctx, "Password: ", &stderr, getOK, restoreOK,
+			func() ([]byte, error) { readCalled = true; return nil, nil },
+		)
+		if !errors.Is(err, context.Canceled) || readCalled || stderr.Len() != 0 {
+			t.Fatalf("err=%v readCalled=%v stderr=%q", err, readCalled, stderr.String())
+		}
+	})
+
+	t.Run("get-state-error", func(t *testing.T) {
+		wantErr := errors.New("termios failed")
+		var stderr bytes.Buffer
+		readCalled := false
+		_, err := readPassword(context.Background(), "Password: ", &stderr,
+			func() (*term.State, error) { return nil, wantErr },
+			restoreOK,
+			func() ([]byte, error) { readCalled = true; return nil, nil },
+		)
+		if !errors.Is(err, wantErr) || readCalled || stderr.Len() != 0 {
+			t.Fatalf("err=%v readCalled=%v stderr=%q", err, readCalled, stderr.String())
+		}
+	})
+
+	t.Run("canceled-during-prompt", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var buf bytes.Buffer
+		stderr := funcWriter(func(p []byte) (int, error) {
+			n, err := buf.Write(p)
+			cancel()
+			return n, err
+		})
+		readCalled, restored := false, false
+		_, err := readPassword(ctx, "Password: ", stderr, getOK,
+			func(*term.State) error { restored = true; return nil },
+			func() ([]byte, error) { readCalled = true; return nil, nil },
+		)
+		if !errors.Is(err, context.Canceled) || readCalled || restored || buf.String() != "Password: \n" {
+			t.Fatalf("err=%v readCalled=%v restored=%v stderr=%q", err, readCalled, restored, buf.String())
+		}
+	})
+
+	t.Run("canceled-on-return", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		pw, err := readPassword(ctx, "Password: ", &stderr, getOK, restoreOK,
+			func() ([]byte, error) {
+				cancel()
+				return []byte("partial"), nil
+			},
+		)
+		if pw != "" || !errors.Is(err, context.Canceled) {
+			t.Fatalf("got (%q, %v), want (\"\", context.Canceled)", pw, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name       string
+		restoreErr error
+	}{
+		{"canceled-while-blocked", nil},
+		{"restore-error-on-cancel", errors.New("restore failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			var stderr bytes.Buffer
+			var restored *term.State
+			started := make(chan struct{})
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			go func() {
+				<-started
+				cancel()
+			}()
+
+			_, err := readPassword(ctx, "Password: ", &stderr, getOK,
+				func(s *term.State) error { restored = s; return tc.restoreErr },
+				func() ([]byte, error) {
+					close(started)
+					<-release
+					return nil, nil
+				},
+			)
+			if !errors.Is(err, context.Canceled) || (tc.restoreErr != nil && !errors.Is(err, tc.restoreErr)) {
+				t.Fatalf("err = %v, want context.Canceled and %v", err, tc.restoreErr)
+			}
+			if restored != saved || stderr.String() != "Password: \n" {
+				t.Fatalf("restored=%v stderr=%q", restored == saved, stderr.String())
+			}
+		})
+	}
+}
+
+func TestPasswordFileStdinCancel(t *testing.T) {
+	encVol := filepath.Join(fixturesDir(t), "files-aes256-password-tibpass.tib")
+	r := &blockingReader{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(r.release) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var outBuf, errBuf bytes.Buffer
+	a := &app{
+		stdin:  r,
+		stdout: &outBuf,
+		stderr: &errBuf,
+		isTTY:  func() bool { return false },
+		getenv: func(string) string { return "" },
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		done <- a.run(ctx, []string{"list", "-password-file", "-", encVol})
+	}()
+
+	select {
+	case <-r.started:
+	case code := <-done:
+		t.Fatalf("exited before reading stdin: code=%d err=%q", code, errBuf.String())
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stdin read")
+	}
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 1 || errBuf.String() != "untib: interrupted\n" {
+			t.Fatalf("code=%d err=%q, want code 1 and %q", code, errBuf.String(), "untib: interrupted\n")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("list -password-file - did not exit when ctx was canceled")
 	}
 }
