@@ -183,7 +183,7 @@ Usage:
 Commands:
   info      Describe an archive's volumes, slices, and partitions
   verify    Verify an archive's headers, checksums, and streams
-  list      List files in a file-level backup or an NTFS or FAT partition
+  list      List files in a file-level backup or an NTFS, FAT or exFAT partition
   extract   Extract files from either into a directory
   rebuild   Rebuild a disk or partition backup as a sparse raw image
   serve     Serve a disk or partition backup read-only over NBD

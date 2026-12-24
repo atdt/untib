@@ -32,7 +32,7 @@ func (v *FS) open(name string) (fs.File, error) {
 		}
 		return &openDir{name: name, entry: e, dir: d}, nil
 	}
-	f, err := v.openFile(e.cluster, e.size)
+	f, err := v.openFile(e)
 	if err != nil {
 		return nil, err
 	}
@@ -101,14 +101,21 @@ func (e dirEntry) Mode() fs.FileMode {
 	return 0o444
 }
 
-// ModTime returns the time stored for the file, which is local time in an
-// unrecorded zone, as if it were UTC. It is zero if none is stored.
+// ModTime returns the time stored for the file. Unless the volume records the
+// time zone, which only exFAT can, it is local time as if it were UTC. It is
+// zero if none is stored.
 func (e dirEntry) ModTime() time.Time {
 	if e.date == 0 {
 		return time.Time{}
 	}
 	d, c := int(e.date), int(e.clock)
-	return time.Date(1980+d>>9, time.Month(max(d>>5&0xf, 1)), max(d&0x1f, 1), c>>11, c>>5&0x3f, c&0x1f*2, 0, time.UTC)
+	t := time.Date(1980+d>>9, time.Month(max(d>>5&0xf, 1)), max(d&0x1f, 1), c>>11, c>>5&0x3f, c&0x1f*2, 0, time.UTC)
+	t = t.Add(time.Duration(e.hundredths) * 10 * time.Millisecond)
+	if e.zone&0x80 != 0 {
+		// The other bits are the signed offset from UTC in quarter hours.
+		t = t.Add(-time.Duration(int8(e.zone<<1)>>1) * 15 * time.Minute)
+	}
+	return t
 }
 
 type openFile struct {

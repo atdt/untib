@@ -41,8 +41,12 @@ type dirEntry struct {
 	// entry, or 0 if that is the root.
 	cluster, parent uint32
 	size            int64
+	written         int64 // bytes of size that are not implied zeros
+	contiguous      bool  // exFAT only: the clusters do not use the FAT
 	isDir           bool
 	date, clock     uint16
+	// exFAT only: hundredths of a second to add to clock, and the time zone.
+	hundredths, zone byte
 }
 
 // rootEntry stands for the root directory, which no other directory lists.
@@ -81,7 +85,7 @@ func (v *FS) readDirectory(e dirEntry) (*directory, error) {
 	if err != nil && len(b) == 0 {
 		return nil, err
 	}
-	if e != rootEntry {
+	if e != rootEntry && !v.exFAT {
 		isDir, dotsErr := v.checkDots(e, b)
 		if !isDir {
 			return nil, dotsErr
@@ -89,7 +93,11 @@ func (v *FS) readDirectory(e dirEntry) (*directory, error) {
 		b, err = b[2*slotSize:], errors.Join(dotsErr, err)
 	}
 	d = &directory{}
-	d.entries, d.err = v.parseSlots(b, e.cluster)
+	if v.exFAT {
+		d.entries, d.err = v.parseSets(b)
+	} else {
+		d.entries, d.err = v.parseSlots(b, e.cluster)
+	}
 	d.err = errors.Join(err, d.err)
 	slices.SortStableFunc(d.entries, func(a, b dirEntry) int { return cmp.Compare(a.name, b.name) })
 	for i := 1; i < len(d.entries); i++ {
@@ -113,20 +121,46 @@ func (v *FS) readDirectory(e dirEntry) (*directory, error) {
 // damaged or part of it cannot be read, it returns the part before that and an
 // error.
 func (v *FS) directorySlots(e dirEntry) ([]byte, error) {
-	cluster := e.cluster
-	if e == rootEntry {
-		if v.entryBits != 32 {
-			return readPart(v.r, make([]byte, v.rootSize), v.root)
-		}
-		cluster = v.rootCluster
+	if e == rootEntry && v.entryBits != 32 {
+		return readPart(v.r, make([]byte, v.rootSize), v.root)
 	}
-	extents, count, chainErr := v.chain(cluster, maxDirSize/v.clusterSize)
-	if count > maxDirSize/v.clusterSize {
+	limit := int64(maxDirSize)
+	if v.exFAT {
+		limit = maxExFATDirSize
+	}
+	if e.size > limit {
 		return nil, errors.New("directory is too large")
 	}
-	f := &file{v: v, size: count * v.clusterSize, extents: extents}
-	b, err := readPart(f, make([]byte, f.size), 0)
-	return b, errors.Join(chainErr, err)
+	if v.exFAT && e != rootEntry && e.size == 0 {
+		return nil, nil
+	}
+	extents, count, chainErr := v.extents(e, limit/v.clusterSize)
+	if count == 0 {
+		return nil, chainErr
+	}
+	if count > limit/v.clusterSize {
+		return nil, errors.New("directory is too large")
+	}
+	size, sizeErr := e.directorySize(count * v.clusterSize)
+	f := &file{v: v, size: size, written: size, extents: extents}
+	b, err := readPart(f, make([]byte, size), 0)
+	return b, errors.Join(cmp.Or(chainErr, sizeErr), err)
+}
+
+// directorySize returns the number of bytes safe to read from a directory.
+func (e dirEntry) directorySize(allocated int64) (int64, error) {
+	// Only exFAT records the size of a directory, and not that of the root.
+	if e.size == 0 {
+		return allocated, nil
+	}
+	if allocated != e.size {
+		err := fmt.Errorf("directory has a size of %d bytes, but its clusters hold %d", e.size, allocated)
+		return min(allocated, e.written), err
+	}
+	if e.written != e.size {
+		return e.written, fmt.Errorf("only %d of the directory's %d bytes are written", e.written, e.size)
+	}
+	return e.size, nil
 }
 
 // checkDots checks the entries for a directory itself and its parent, which
@@ -197,6 +231,7 @@ func (v *FS) parseSlots(b []byte, dir uint32) ([]dirEntry, error) {
 		}
 		if !e.isDir {
 			e.size = int64(le.Uint32(slot[28:]))
+			e.written = e.size
 		}
 		entries = append(entries, e)
 	}

@@ -1,4 +1,5 @@
-// Package fat reads files and directories from a FAT12, FAT16 or FAT32 volume.
+// Package fat reads files and directories from a FAT12, FAT16, FAT32 or exFAT
+// volume.
 package fat
 
 import (
@@ -18,13 +19,14 @@ const (
 
 var le = binary.LittleEndian
 
-// ErrNotFAT means that a volume does not start with a FAT boot sector.
-var ErrNotFAT = errors.New("not a FAT boot sector")
+// ErrNotFAT means that a volume does not start with a FAT or exFAT boot sector.
+var ErrNotFAT = errors.New("not a FAT or exFAT boot sector")
 
 // FS is a read-only FAT volume. It is safe for concurrent use if its
 // underlying reader is.
 type FS struct {
 	r           io.ReaderAt
+	exFAT       bool
 	entryBits   int64 // 12, 16 or 32
 	table       int64 // offset of the FAT in use
 	tableSize   int64
@@ -33,8 +35,8 @@ type FS struct {
 	clusterSize int64
 	clusters    int64
 
-	// The root directory is a chain of clusters in FAT32, and otherwise a
-	// fixed area before the first cluster.
+	// The root directory is a chain of clusters in FAT32 and exFAT, and
+	// otherwise a fixed area before the first cluster.
 	rootCluster    uint32
 	root, rootSize int64
 
@@ -49,7 +51,11 @@ func Open(r io.ReaderAt) (*FS, error) {
 		return nil, fmt.Errorf("fat: boot sector: %w", err)
 	}
 	v := &FS{r: r, dirs: make(map[dirEntry]*directory)}
-	if err := v.parseBoot(boot); err != nil {
+	parse := v.parseBoot
+	if isExFAT(boot) {
+		parse = v.parseExFATBoot
+	}
+	if err := parse(boot); err != nil {
 		return nil, fmt.Errorf("fat: %w", err)
 	}
 	if v.copy != 0 {
@@ -146,6 +152,16 @@ type extent struct {
 	index, cluster, count int64
 }
 
+func (v *FS) extents(e dirEntry, limit int64) ([]extent, int64, error) {
+	if e.contiguous {
+		return v.contiguous(e.cluster, e.size)
+	}
+	if e == rootEntry {
+		e.cluster = v.rootCluster
+	}
+	return v.chain(e.cluster, limit)
+}
+
 // chain returns the number of clusters in the chain that starts at cluster,
 // and the extents of the first limit of them. It follows the chain to its end
 // even past limit, because a loop has none. If the chain loops, leads to an
@@ -213,6 +229,9 @@ func beforeRepeat(extents []extent) ([]extent, int64) {
 
 // endOfChain returns the lowest FAT entry that marks the last cluster.
 func (v *FS) endOfChain() uint32 {
+	if v.exFAT {
+		return 0xffffffff
+	}
 	return map[int64]uint32{12: 0xff8, 16: 0xfff8, 32: 0xffffff8}[v.entryBits]
 }
 
@@ -243,29 +262,33 @@ func (t *table) next(cluster uint32) (uint32, error) {
 	case 16:
 		return uint32(le.Uint16(b)), nil
 	}
+	if t.v.exFAT {
+		return le.Uint32(b), nil
+	}
 	return le.Uint32(b) & 0xfffffff, nil
 }
 
-// file reads the contents of a cluster chain.
+// file reads the contents of clusters.
 type file struct {
 	v       *FS
 	size    int64
+	written int64 // the rest reads as zeros
 	extents []extent
 }
 
-func (v *FS) openFile(cluster uint32, size int64) (*file, error) {
-	want := (size + v.clusterSize - 1) / v.clusterSize
+func (v *FS) openFile(e dirEntry) (*file, error) {
+	want := (e.size + v.clusterSize - 1) / v.clusterSize
 	if want == 0 {
 		return &file{v: v}, nil
 	}
-	extents, count, err := v.chain(cluster, want)
+	extents, count, err := v.extents(e, want)
 	if err != nil {
 		return nil, err
 	}
 	if count < want {
 		return nil, fmt.Errorf("cluster chain holds %d clusters of %d", count, want)
 	}
-	return &file{v: v, size: size, extents: extents}, nil
+	return &file{v: v, size: e.size, written: e.written, extents: extents}, nil
 }
 
 func (f *file) ReadAt(p []byte, off int64) (int, error) {
@@ -278,6 +301,11 @@ func (f *file) ReadAt(p []byte, off int64) (int, error) {
 	var eof error
 	if int64(len(p)) > f.size-off {
 		p, eof = p[:f.size-off], io.EOF
+	}
+	total := len(p)
+	if written := max(f.written-off, 0); written < int64(total) {
+		clear(p[written:])
+		p = p[:written]
 	}
 	size := f.v.clusterSize
 	i, _ := slices.BinarySearchFunc(f.extents, off/size, func(e extent, index int64) int {
@@ -296,7 +324,7 @@ func (f *file) ReadAt(p []byte, off int64) (int, error) {
 		}
 		done += len(part)
 	}
-	return done, eof
+	return total, eof
 }
 
 func readFull(r io.ReaderAt, p []byte, off int64) error {

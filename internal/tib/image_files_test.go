@@ -70,7 +70,7 @@ func diffContents(t *testing.T, got, want map[string]string) {
 	}
 }
 
-// TestImageFilesMatchSource lists and extracts the NTFS and FAT partitions of
+// TestImageFilesMatchSource lists and extracts the partitions of
 // the disk-image fixtures, and compares them with the disks they were made
 // from.
 func TestImageFilesMatchSource(t *testing.T) {
@@ -81,12 +81,14 @@ func TestImageFilesMatchSource(t *testing.T) {
 		gpt        = "source-gpt-disk.img.bz2"
 		gptChanged = "source-gpt-disk-changed.img.bz2"
 		seSplit    = "source-se-split-disk.img.bz2"
+		exfat      = "source-exfat-partition.img.bz2"
 	)
 	type extent struct {
 		start, sectors int
 		ntfs           bool
 	}
 	mbrNTFS, mbrFAT := extent{63, 18432, true}, extent{18495, 10240, false}
+	exFAT := extent{0, 65536, false}
 	gptNTFS, seFAT := extent{2048, 12288, true}, extent{63, 8129, false}
 	for _, tc := range []struct {
 		file             string
@@ -119,6 +121,8 @@ func TestImageFilesMatchSource(t *testing.T) {
 		{"windows-gpt-disk-split-64kb-volume1.tib", 0, 1, gpt, gptNTFS},
 		{"windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, 1, gptChanged, gptNTFS},
 		{"windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, 1, gpt, gptNTFS},
+		{"windows-exfat-partition.tib", 0, 0, exfat, exFAT},
+		{"tibx-exfat-partition.tibx", 0, 0, exfat, exFAT},
 		{"tibx-fat16-partition.tibx", 0, 0, mbr, mbrFAT},
 		{"tibx-two-disks.tibx", 0, 1, mbr, mbrNTFS},
 		{"tibx-two-disks.tibx", 0, 2, mbr, mbrFAT},
@@ -209,8 +213,8 @@ func TestPartitionChoice(t *testing.T) {
 		{"whole-disk.tib", 3, "no partition 3"},
 		{"tibx-two-disks.tibx", 0, "4 partitions; pass -partition"},
 		{"tibx-two-disks.tibx", 5, "no partition 5"},
-		{"tibx-two-disks.tibx", 4, "partition 4 (ext4) is not NTFS or FAT"},
-		{"windows-gpt-disk.tib", 2, "partition 2 (ext4) is not NTFS or FAT"},
+		{"tibx-two-disks.tibx", 4, "partition 4 (ext4) is not NTFS, FAT or exFAT"},
+		{"windows-gpt-disk.tib", 2, "partition 2 (ext4) is not NTFS, FAT or exFAT"},
 		{"files.tib", 1, "file-level backup"},
 		{"files-4468.tib", 1, "file-level backup"},
 		{"mac-disk.tib", 1, "file-level backup"},

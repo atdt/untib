@@ -83,7 +83,7 @@ func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.
 	if desc.FSType != "" {
 		label = " (" + desc.FSType + ")"
 	}
-	return nil, fmt.Errorf("partition %d%s is not NTFS or FAT; use untib rebuild or untib serve", desc.Partition, label)
+	return nil, fmt.Errorf("partition %d%s is not NTFS, FAT or exFAT; use untib rebuild or untib serve", desc.Partition, label)
 }
 
 // walkImage calls visit for everything below dir, folders before their

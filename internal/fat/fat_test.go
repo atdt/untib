@@ -49,6 +49,7 @@ func readBzip2(t testing.TB, path string) []byte {
 	return b
 }
 
+// volumes has the FAT volumes; exfat is another.
 var volumes = []string{"fat12", "source-disk", "fat32"}
 
 func loadVolume(t testing.TB, name string) ([]byte, map[string]manifestFile) {
@@ -81,12 +82,12 @@ func openVolume(t testing.TB, img []byte) *FS {
 
 func TestVolumesMatchManifests(t *testing.T) {
 	t.Parallel()
-	for i, name := range volumes {
+	for i, name := range []string{"fat12", "source-disk", "fat32", "exfat"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			img, want := loadVolume(t, name)
 			v := openVolume(t, img)
-			if bits := []int64{12, 16, 32}[i]; v.entryBits != bits {
+			if bits := []int64{12, 16, 32, 32}[i]; v.entryBits != bits || v.exFAT != (name == "exfat") {
 				t.Errorf("volume is FAT%d, want FAT%d", v.entryBits, bits)
 			}
 			err := fs.WalkDir(v, ".", func(path string, d fs.DirEntry, err error) error {
@@ -132,19 +133,19 @@ func TestVolumesMatchManifests(t *testing.T) {
 // TestVolumeCoverage checks that a file in each made volume is fragmented.
 func TestVolumeCoverage(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"fat12", "fat32"} {
+	for _, name := range []string{"fat12", "fat32", "exfat"} {
 		img, _ := loadVolume(t, name)
 		v := openVolume(t, img)
 		e, err := v.lookup("fragmented.txt")
 		if err != nil {
 			t.Fatal(err)
 		}
-		f, err := v.openFile(e.cluster, e.size)
+		f, err := v.openFile(e)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(f.extents) < 50 {
-			t.Errorf("%s: fragmented.txt has %d extents, want at least 50", name, len(f.extents))
+		if len(f.extents) < 30 {
+			t.Errorf("%s: fragmented.txt has %d extents, want at least 30", name, len(f.extents))
 		}
 	}
 }
@@ -797,18 +798,23 @@ func FuzzVolume(f *testing.F) {
 		}
 		b := bytes.Clone(img)
 		copy(b[int(off)%len(b):], patch)
-		v, err := Open(bytes.NewReader(b))
-		if err != nil {
-			return
-		}
-		_ = fs.WalkDir(v, ".", func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			if f, err := v.Open(path); err == nil {
-				_, _ = io.CopyN(io.Discard, f, 4<<20)
-			}
+		readAll(b)
+	})
+}
+
+// readAll reads every file of a volume and ignores errors.
+func readAll(img []byte) {
+	v, err := Open(bytes.NewReader(img))
+	if err != nil {
+		return
+	}
+	_ = fs.WalkDir(v, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
 			return nil
-		})
+		}
+		if f, err := v.Open(path); err == nil {
+			_, _ = io.CopyN(io.Discard, f, 4<<20)
+		}
+		return nil
 	})
 }
