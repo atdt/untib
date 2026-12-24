@@ -512,7 +512,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) cmdList(ctx context.Context, args []string) error {
+func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs := a.newFlagSet("list", "<archive>")
 	var sliceNum, partNum, limit int
 	var match string
@@ -545,6 +545,12 @@ func (a *app) cmdList(ctx context.Context, args []string) error {
 	if exactBytes {
 		width = 14
 	}
+	out := bufio.NewWriter(a.stdout)
+	defer func() {
+		if flushErr := out.Flush(); err == nil {
+			err = flushErr
+		}
+	}()
 	count := 0
 	failed := readErrors{app: a}
 	for item, err := range fa.List(ctx, tib.ListOptions{
@@ -573,7 +579,7 @@ func (a *app) cmdList(ctx context.Context, args []string) error {
 		if !item.Time.IsZero() {
 			timeStr = formatTimestamp(item.Time)
 		}
-		fmt.Fprintf(a.stdout, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, printable(item.Path))
+		fmt.Fprintf(out, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, printable(item.Path))
 		count++
 		if limit > 0 && count >= limit {
 			break
