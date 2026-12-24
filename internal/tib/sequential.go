@@ -485,7 +485,7 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 			yield(ListItem{}, err)
 			return
 		}
-		matches := pathMatcher(opts.Match)
+		matches := pathMatcher(opts.Match, opts.Paths)
 		_, snap, err := a.openSlice(opts.Slice, opts.Warn, true)
 		if err != nil {
 			yield(ListItem{}, err)
@@ -627,7 +627,6 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 
 func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex, entries []seqEntry, x *extractor) error {
 	sorted := sortSeqEntries(entries)
-	allEntries := x.matchAll
 
 	targets := make(map[int64]seqEntry)
 	var dirs []seqEntry
@@ -635,24 +634,19 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		if x.limit > 0 && len(targets) >= x.limit {
 			break
 		}
-		if e.kind == seqKindDir {
-			if allEntries {
-				if _, _, ok := x.checkPath(e.components, e.displayPath()); !ok {
-					continue
-				}
-				if err := x.mkdirAll(e.components); err != nil {
-					return err
-				}
-				if e.timestampMs != 0 {
-					dirs = append(dirs, e)
-				}
-			}
-			continue
-		}
-		if e.kind != seqKindFile || !x.wants(e.displayPath()) {
+		if !x.wants(e.displayPath()) || e.kind != seqKindDir && e.kind != seqKindFile {
 			continue
 		}
 		if _, _, ok := x.checkPath(e.components, e.displayPath()); !ok {
+			continue
+		}
+		if e.kind == seqKindDir {
+			if err := x.mkdirAll(e.components); err != nil {
+				return err
+			}
+			if e.timestampMs != 0 {
+				dirs = append(dirs, e)
+			}
 			continue
 		}
 		if skipped, err := x.skipIfExists(e.components, e.displayPath()); err != nil {
@@ -745,12 +739,19 @@ func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (E
 		return x.summary(), err
 	}
 	defer chain.Close()
-	for _, err := range walkBaseSeqChain(chain, x, opts.Warn) {
+	for e, err := range walkBaseSeqChain(chain, x, opts.Warn) {
 		if err != nil {
 			return x.summary(), err
 		}
 		if err := ctx.Err(); err != nil {
 			return x.summary(), err
+		}
+		if e.kind == seqKindDir && x.wants(e.displayPath()) {
+			if _, _, ok := x.checkPath(e.components, e.displayPath()); ok {
+				if err := x.mkdirAll(e.components); err != nil {
+					return x.summary(), err
+				}
+			}
 		}
 		if x.full() {
 			break

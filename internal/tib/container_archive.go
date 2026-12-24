@@ -226,7 +226,7 @@ func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[L
 			yield(ListItem{}, err)
 			return
 		}
-		matches := pathMatcher(opts.Match)
+		matches := pathMatcher(opts.Match, opts.Paths)
 		cat, _, err := a.loadCatalog(opts.Password, false, false)
 		if err != nil {
 			yield(ListItem{}, err)

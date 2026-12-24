@@ -599,7 +599,7 @@ func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[L
 			yield(ListItem{}, err)
 			return
 		}
-		matches := pathMatcher(opts.Match)
+		matches := pathMatcher(opts.Match, opts.Paths)
 		stopped := false
 		err = fs.forEachEntry(ctx, func(e winEntry) error {
 			isDir := e.flags&listingDirectoryFlag != 0

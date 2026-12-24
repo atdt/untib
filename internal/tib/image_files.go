@@ -87,11 +87,11 @@ func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.
 }
 
 // walkImage calls visit for everything below dir, folders before their
-// contents, until visit returns false or ctx is done. It passes the errors of
-// folders to fail and continues with the entries that could be read. Starting
-// with the root's entries, unlike fs.WalkDir, avoids needing the root's own
-// metadata.
-func walkImage(ctx context.Context, fsys fs.FS, dir string, fail func(string, error), visit func(string, fs.DirEntry) bool) bool {
+// contents, until visit returns false or ctx is done. It reads only folders that
+// paths reaches. It passes the errors of folders to fail and continues with the
+// entries that could be read. Starting with the root's entries, unlike
+// fs.WalkDir, avoids needing the root's own metadata.
+func walkImage(ctx context.Context, fsys fs.FS, dir string, paths *PathSet, fail func(string, error), visit func(string, fs.DirEntry) bool) bool {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		err = trimPathError(err)
@@ -108,7 +108,7 @@ func walkImage(ctx context.Context, fsys fs.FS, dir string, fail func(string, er
 		if ctx.Err() != nil || !visit(p, d) {
 			return false
 		}
-		if d.IsDir() && !walkImage(ctx, fsys, p, fail, visit) {
+		if d.IsDir() && paths.reaches(p) && !walkImage(ctx, fsys, p, paths, fail, visit) {
 			return false
 		}
 	}
@@ -135,8 +135,8 @@ func imageKind(d fs.DirEntry) string {
 
 func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, yield func(ListItem, error) bool) {
 	fail := func(p string, err error) { reportError(opts.OnError, opts.Warn, p, err) }
-	matches := pathMatcher(opts.Match)
-	finished := walkImage(ctx, fsys, ".", fail, func(p string, d fs.DirEntry) bool {
+	matches := pathMatcher(opts.Match, opts.Paths)
+	finished := walkImage(ctx, fsys, ".", opts.Paths, fail, func(p string, d fs.DirEntry) bool {
 		if !matches(p) {
 			return true
 		}
@@ -164,12 +164,12 @@ func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions) (Extract
 	}
 	defer x.close()
 	x.keepGoing = true
-	return x.extractEntries(ctx, imageEntries(ctx, fsys, x))
+	return x.extractEntries(ctx, imageEntries(ctx, fsys, opts.Paths, x))
 }
 
-func imageEntries(ctx context.Context, fsys fs.FS, x *extractor) iter.Seq[extractEntry] {
+func imageEntries(ctx context.Context, fsys fs.FS, paths *PathSet, x *extractor) iter.Seq[extractEntry] {
 	return func(yield func(extractEntry) bool) {
-		walkImage(ctx, fsys, ".", x.fail, func(p string, d fs.DirEntry) bool {
+		walkImage(ctx, fsys, ".", paths, x.fail, func(p string, d fs.DirEntry) bool {
 			if x.full() {
 				return false
 			}

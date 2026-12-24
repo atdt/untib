@@ -36,7 +36,7 @@ func contents(t *testing.T, fsys fs.FS) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
 	fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
-	walkImage(t.Context(), fsys, ".", fail, func(p string, d fs.DirEntry) bool {
+	walkImage(t.Context(), fsys, ".", nil, fail, func(p string, d fs.DirEntry) bool {
 		if d.IsDir() {
 			out[p] = "dir"
 			return true
@@ -186,7 +186,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 
 func checkTimes(t *testing.T, source fs.FS, dest string) {
 	t.Helper()
-	walkImage(t.Context(), source, ".", nil, func(p string, d fs.DirEntry) bool {
+	walkImage(t.Context(), source, ".", nil, nil, func(p string, d fs.DirEntry) bool {
 		want, err := d.Info()
 		if err != nil {
 			t.Fatal(err)

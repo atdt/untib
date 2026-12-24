@@ -184,7 +184,7 @@ Commands:
   info      Describe an archive's volumes, slices, and partitions
   verify    Verify an archive's headers, checksums, and streams
   list      List files in a file-level backup or an NTFS, FAT or exFAT partition
-  extract   Extract files from either into a directory
+  extract   Extract files from either
   rebuild   Rebuild a disk or partition backup as a sparse raw image
   serve     Serve a disk or partition backup read-only over NBD
   version   Print version information
@@ -232,11 +232,19 @@ func (a *app) newFlagSet(name, posUsage string) *commandFlags {
 }
 
 func (f *commandFlags) parse(args []string, wantPos int) ([]string, error) {
+	pos, err := f.parseAtLeast(args, wantPos)
+	if err == nil && len(pos) > wantPos {
+		return nil, fmt.Errorf("usage: %s", f.usage)
+	}
+	return pos, err
+}
+
+func (f *commandFlags) parseAtLeast(args []string, minPos int) ([]string, error) {
 	pos, err := parseInterspersed(f.FlagSet, args)
 	if err != nil {
 		return nil, err
 	}
-	if len(pos) != wantPos {
+	if len(pos) < minPos {
 		return nil, fmt.Errorf("usage: %s", f.usage)
 	}
 	if anyFlagSet(f.FlagSet, "password") && anyFlagSet(f.FlagSet, "password-file") {
@@ -354,6 +362,14 @@ func (r *readErrors) err() error {
 		return errors.New("1 file or folder could not be processed completely")
 	}
 	return fmt.Errorf("%d files or folders could not be processed completely", r.count)
+}
+
+func missingPaths(paths *tib.PathSet) error {
+	missing := paths.Missing()
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("not in the backup: %s", strings.Join(missing, ", "))
 }
 
 // describePartitions adds the partitions to an error that asks for one.
@@ -513,7 +529,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 }
 
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
-	fs := a.newFlagSet("list", "<archive>")
+	fs := a.newFlagSet("list", "<archive> [path...]")
 	var sliceNum, partNum, limit int
 	var match string
 	var exactBytes bool
@@ -523,7 +539,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs.IntVar(&limit, "limit", 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
 
-	pos, err := fs.parse(args, 1)
+	pos, err := fs.parseAtLeast(args, 1)
 	if err != nil {
 		return err
 	}
@@ -552,11 +568,13 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		}
 	}()
 	count := 0
+	paths := tib.NewPathSet(pos[1:])
 	failed := readErrors{app: a}
 	for item, err := range fa.List(ctx, tib.ListOptions{
 		Slice:     sliceNum,
 		Partition: partNum,
 		Match:     match,
+		Paths:     paths,
 		Password:  pwFunc,
 		Warn:      a.warnFunc(),
 		OnError:   failed.report,
@@ -582,16 +600,17 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		fmt.Fprintf(out, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, printable(item.Path))
 		count++
 		if limit > 0 && count >= limit {
-			break
+			return failed.err()
 		}
 	}
-	return failed.err()
+	return errors.Join(failed.err(), missingPaths(paths))
 }
 
 func (a *app) cmdExtract(ctx context.Context, args []string) error {
-	fs := a.newFlagSet("extract", "<archive> <destination>")
+	fs := a.newFlagSet("extract", "<archive> [path...]")
 	var sliceNum, partNum, limit int
-	var match string
+	var dest, match string
+	fs.StringVar(&dest, "C", ".", "extract into this `directory`, creating it if needed")
 	var verbose bool
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.IntVar(&partNum, "partition", 0, partitionUsage)
@@ -599,7 +618,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, skipped alternate data stream, and skipped extended attribute")
 
-	pos, err := fs.parse(args, 2)
+	pos, err := fs.parseAtLeast(args, 1)
 	if err != nil {
 		return err
 	}
@@ -618,11 +637,13 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	defer fa.Close()
 
 	failed := readErrors{app: a}
+	paths := tib.NewPathSet(pos[1:])
 	opts := tib.ExtractOptions{
-		Dest:      pos[1],
+		Dest:      dest,
 		Slice:     sliceNum,
 		Partition: partNum,
 		Match:     match,
+		Paths:     paths,
 		Limit:     limit,
 		Password:  pwFunc,
 		Warn:      a.warnFunc(),
@@ -670,7 +691,14 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return failed.err()
+	if limit > 0 && sum.Extracted >= limit {
+		return failed.err()
+	}
+	err = missingPaths(paths)
+	if err != nil && !anyFlagSet(fs.FlagSet, "C") {
+		err = fmt.Errorf("%w (use -C to choose the destination)", err)
+	}
+	return errors.Join(failed.err(), err)
 }
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {

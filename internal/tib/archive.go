@@ -208,6 +208,7 @@ type ListOptions struct {
 	Slice     int
 	Partition int    // disk images only; 0 means the only partition
 	Match     string // case-insensitive text that paths must contain
+	Paths     *PathSet
 	Password  PasswordFunc
 	Warn      WarnFunc
 	OnError   ErrorFunc
@@ -219,6 +220,7 @@ type ExtractOptions struct {
 	Slice         int
 	Partition     int // disk images only; 0 means the only partition
 	Match         string
+	Paths         *PathSet
 	Limit         int // 0 means no limit
 	Password      PasswordFunc
 	OnExtract     func(path string)

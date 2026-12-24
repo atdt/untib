@@ -277,7 +277,6 @@ func (a *atomicFile) close() error {
 type extractor struct {
 	root          *os.Root
 	windows       bool
-	matchAll      bool
 	wants         func(path string) bool
 	limit         int
 	onExtract     func(path string)
@@ -318,8 +317,7 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 	return &extractor{
 		root:          root,
 		windows:       windows,
-		matchAll:      opts.Match == "",
-		wants:         pathMatcher(opts.Match),
+		wants:         pathMatcher(opts.Match, opts.Paths),
 		limit:         opts.Limit,
 		onExtract:     opts.OnExtract,
 		onSkip:        opts.OnSkip,
@@ -332,14 +330,6 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 }
 
 func (x *extractor) close() error { return x.root.Close() }
-
-func pathMatcher(match string) func(path string) bool {
-	if match == "" {
-		return func(string) bool { return true }
-	}
-	match = strings.ToLower(match)
-	return func(p string) bool { return strings.Contains(strings.ToLower(p), match) }
-}
 
 func (x *extractor) full() bool {
 	return x.limit > 0 && x.totals.Extracted >= x.limit

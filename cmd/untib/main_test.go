@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -214,7 +215,7 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 
 	// Extract with -match, -limit, -v.
 	dest := filepath.Join(t.TempDir(), "out")
-	code, out, errOut = runCLI("", nil, "extract", "-password", "tibpass", "-match", "hello", "-limit", "1", "-v", encVol, dest)
+	code, out, errOut = runCLI("", nil, "extract", "-password", "tibpass", "-match", "hello", "-limit", "1", "-v", "-C", dest, encVol)
 	if code != 0 {
 		t.Fatalf("extract failed: %s", errOut)
 	}
@@ -238,7 +239,7 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	if code != 0 || !strings.HasSuffix(out, " HELLO.TXT\n") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("list -partition 1: code=%d out=%s err=%s", code, out, errOut)
 	}
-	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", diskVol, t.TempDir())
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", "-C", t.TempDir(), diskVol)
 	if code != 0 || !strings.Contains(out, "skipped: 0\n") || !strings.Contains(errOut, "2 alternate data streams") {
 		t.Fatalf("extract -partition 1: code=%d out=%s err=%s", code, out, errOut)
 	}
@@ -279,7 +280,7 @@ func TestInterspersedFlagsAndValidation(t *testing.T) {
 	}
 
 	dest := filepath.Join(t.TempDir(), "out")
-	code, out, errOut = runCLI("", nil, "extract", vol, dest, "-match", "hello", "-limit", "1", "-v")
+	code, out, errOut = runCLI("", nil, "extract", vol, "-C", dest, "-match", "hello", "-limit", "1", "-v")
 	if code != 0 || !strings.Contains(out, "extracted files: 1, skipped: 0") {
 		t.Fatalf("interspersed extract: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -562,7 +563,7 @@ func TestCLIExtractNamedStreamsSummary(t *testing.T) {
 
 	// Default mode summarizes skipped alternate data streams without per-stream warnings.
 	dest1 := filepath.Join(t.TempDir(), "out1")
-	code, _, errOut := runCLI("", nil, "extract", "-password", "tibpass", vol, dest1)
+	code, _, errOut := runCLI("", nil, "extract", "-password", "tibpass", "-C", dest1, vol)
 	if code != 0 {
 		t.Fatalf("extract: code=%d err=%s", code, errOut)
 	}
@@ -575,7 +576,7 @@ func TestCLIExtractNamedStreamsSummary(t *testing.T) {
 
 	// Verbose mode lists each named stream and summarizes without the -v hint.
 	dest2 := filepath.Join(t.TempDir(), "out2")
-	code, _, errOut = runCLI("", nil, "extract", "-v", "-password", "tibpass", vol, dest2)
+	code, _, errOut = runCLI("", nil, "extract", "-v", "-password", "tibpass", "-C", dest2, vol)
 	if code != 0 {
 		t.Fatalf("extract -v: code=%d err=%s", code, errOut)
 	}
@@ -718,7 +719,7 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 	// 3. Extract reports skipped extended attributes on stderr.
 	filesPath := filepath.Join(fix, "mac-files.tib")
 	dest := filepath.Join(t.TempDir(), "out")
-	code, out, errOut = runCLI("", nil, "extract", "-v", filesPath, dest)
+	code, out, errOut = runCLI("", nil, "extract", "-v", "-C", dest, filesPath)
 	if code != 0 {
 		t.Fatalf("extract failed (%d): %s", code, errOut)
 	}
@@ -837,9 +838,87 @@ func TestCLITibxCommands(t *testing.T) {
 		t.Fatalf("list .tibx failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	dest := t.TempDir()
-	code, out, errOut = runCLI("", nil, "extract", "-slice", "1", "-match", "hello.txt", linuxFiles, dest)
+	code, out, errOut = runCLI("", nil, "extract", "-slice", "1", "-match", "hello.txt", "-C", dest, linuxFiles)
 	if code != 0 || !strings.Contains(out, "extracted files: 1") {
 		t.Fatalf("extract .tibx failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+// TestCLIPaths names files and folders to list and extract.
+func TestCLIPaths(t *testing.T) {
+	fix := fixturesDir(t)
+	disk := []string{"-partition", "1", filepath.Join(fix, "windows-gpt-disk.tib")}
+	files := []string{filepath.Join(fix, "files.tib")}
+	seq := []string{filepath.Join(fix, "files-4468-ntfs.tib")}
+	tibx := []string{"-slice", "1", filepath.Join(fix, "tibx-linux-files.tibx")}
+	for _, tc := range []struct {
+		archive []string
+		paths   []string
+		want    []string // files and folders below the destination
+		missing string
+	}{
+		{disk, []string{"BIG/LINES.TXT"}, []string{"BIG", "BIG/LINES.TXT"}, ""},
+		{disk, []string{"DEEP/A/B/", "HELLO.TXT"}, []string{"DEEP", "DEEP/A", "DEEP/A/B", "DEEP/A/B/C", "DEEP/A/B/C/BOTTOM.TXT", "HELLO.TXT"}, ""},
+		{disk, []string{"BIG/LINES"}, nil, "BIG/LINES"},
+		{disk, []string{"HELLO.TXT", "out/"}, []string{"HELLO.TXT"}, "out/"},
+		{files, []string{"C:/BIG/TEXT.TXT"}, []string{"C", "C/BIG", "C/BIG/TEXT.TXT"}, ""},
+		{files, []string{"C:/big"}, nil, "C:/big"},
+		{seq, []string{"C:/BIG"}, []string{"C", "C/BIG", "C/BIG/LINES.TXT"}, ""},
+		{seq, []string{"C:/DEEP/A/B/C/BOTTOM.TXT", "C:/nope"}, []string{"C", "C/DEEP", "C/DEEP/A", "C/DEEP/A/B", "C/DEEP/A/B/C", "C/DEEP/A/B/C/BOTTOM.TXT"}, "C:/nope"},
+		{tibx, []string{`sda1/tree/back\slash.txt`}, nil, ""},
+	} {
+		wantCode := 0
+		if tc.missing != "" {
+			wantCode = 1
+		}
+		dest := t.TempDir()
+		args := append(append([]string{"extract", "-C", dest}, tc.archive...), tc.paths...)
+		code, out, errOut := runCLI("", nil, args...)
+		if code != wantCode || tc.missing != "" && !strings.Contains(errOut, "not in the backup: "+tc.missing) {
+			t.Errorf("%q: code=%d out=%s err=%s", args, code, out, errOut)
+		}
+		if tc.want != nil || tc.missing != "" {
+			var got []string
+			filepath.WalkDir(dest, func(p string, _ os.DirEntry, _ error) error {
+				if rel, _ := filepath.Rel(dest, p); rel != "." {
+					got = append(got, filepath.ToSlash(rel))
+				}
+				return nil
+			})
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%q extracted %q, want %q", args, got, tc.want)
+			}
+		} else if !strings.Contains(out, "extracted files: 1,") {
+			t.Errorf("%q: %s", args, out)
+		}
+		args = append(append([]string{"list"}, tc.archive...), tc.paths...)
+		code, out, errOut = runCLI("", nil, args...)
+		if code != wantCode || tc.missing != "" && !strings.Contains(errOut, "not in the backup: "+tc.missing) {
+			t.Errorf("%q: code=%d out=%s err=%s", args, code, out, errOut)
+		}
+	}
+
+	// A path that -match excludes, or that -limit stops short of, is not missing.
+	for _, args := range [][]string{
+		{"list", files[0], "C:/BIG", "-match", "zzz"},
+		{"list", files[0], "C:/HELLO.TXT", "D:/BIG", "-limit", "1"},
+		{"extract", "-C", t.TempDir(), files[0], "C:/HELLO.TXT", "D:/BIG", "-limit", "1"},
+	} {
+		if code, _, errOut := runCLI("", nil, args...); code != 0 {
+			t.Errorf("%q: code=%d err=%s", args, code, errOut)
+		}
+	}
+
+	archive, err := filepath.Abs(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if code, _, errOut := runCLI("", nil, "extract", archive, "C:/HELLO.TXT"); code != 0 {
+		t.Fatal(errOut)
+	}
+	if _, err := os.Stat("C/HELLO.TXT"); err != nil {
+		t.Errorf("the default destination is not the current folder: %v", err)
 	}
 }
 
@@ -848,7 +927,7 @@ func TestCLITibxCommands(t *testing.T) {
 func TestCLIDamagedImage(t *testing.T) {
 	fixture := filepath.Join(fixturesDir(t), "fat16-partition-no-compression.tib")
 	healthy := t.TempDir()
-	if code, _, errOut := runCLI("", nil, "extract", "-match", "lines", fixture, healthy); code != 0 {
+	if code, _, errOut := runCLI("", nil, "extract", "-match", "lines", "-C", healthy, fixture); code != 0 {
 		t.Fatal(errOut)
 	}
 	lines, err := os.ReadFile(filepath.Join(healthy, "BIG", "LINES.TXT"))
@@ -865,12 +944,16 @@ func TestCLIDamagedImage(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Naming a healthy file avoids the damaged folder.
+	if code, out, errOut := runCLI("", nil, "extract", "-C", t.TempDir(), path, "BIG/TEXT.TXT"); code != 0 {
+		t.Errorf("healthy file: code=%d out=%s err=%s", code, out, errOut)
+	}
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"list", path}, " BIG/TEXT.TXT\n"},
-		{[]string{"extract", path, t.TempDir()}, ", skipped: 0, failed: "},
+		{[]string{"extract", "-C", t.TempDir(), path}, ", skipped: 0, failed: "},
 	} {
 		code, out, errOut := runCLI("", nil, tc.args...)
 		if code != 1 || !strings.Contains(out, tc.want) || !strings.Contains(errOut, "error: DEEP: ") ||

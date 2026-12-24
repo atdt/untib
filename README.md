@@ -25,8 +25,8 @@ go install github.com/atdt/untib/cmd/untib@latest
 | `untib info <archive>` | Show backup type, slices, partitions, and volumes |
 | `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
 | `untib serve <archive>` | Serve a disk or partition image read-only over NBD |
-| `untib list <archive>` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
-| `untib extract <archive> <dir>` | Extract files from either |
+| `untib list <archive> [path...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
+| `untib extract <archive> [path...]` | Extract files from either |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 | `untib version` | Print the version string |
 
@@ -105,9 +105,15 @@ multi-core bulk reads.
 
 ```sh
 untib list backup.tib
-untib extract backup.tib out/
-untib extract -match taxes backup.tib out/
+untib extract -C out backup.tib
+untib extract -C out backup.tib C:/Users/me/Documents
+untib extract -C out -match taxes backup.tib
 ```
+
+Name files and folders by their paths as `list` prints them. A folder
+includes everything in it. `-match` instead selects every path that
+contains some text, ignoring case. Files keep their folders, and go into
+the current directory unless `-C` names another.
 
 This works for file-level backups and for NTFS, FAT and exFAT
 partitions in disk images. If a disk image has several partitions, pass
@@ -115,7 +121,7 @@ partitions in disk images. If a disk image has several partitions, pass
 
 ```sh
 untib list -partition 2 backup.tib
-untib extract -partition 2 -match taxes backup.tib out/
+untib extract -partition 2 -C out backup.tib Documents
 ```
 
 If part of a disk image is damaged, `extract` reports the files and
