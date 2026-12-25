@@ -217,6 +217,7 @@ type ExtractOptions struct {
 	Password      PasswordFunc
 	OnExtract     func(path string)
 	OnSkip        func(path, reason string)
+	OnExisting    func(path string, differs bool) // files that existed before the run; OnSkip omits them
 	OnNamedStream func(path, name string)
 	OnXattr       func(path, name string)
 	OnError       ErrorFunc
@@ -227,6 +228,8 @@ type ExtractOptions struct {
 type ExtractSummary struct {
 	Extracted           int
 	Skipped             int
+	Existing            int // skipped files that existed before the run
+	Differing           int // existing files whose size or time differs from the archive
 	Failed              int // files and folders passed to OnError
 	SkippedNamedStreams int
 	SkippedXattrs       int

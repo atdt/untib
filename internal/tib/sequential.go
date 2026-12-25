@@ -83,7 +83,7 @@ func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time
 		_, err := readSeqField(chain, seqDefaultMaxOutput, nil, true)
 		return err
 	}
-	if skipped, err := x.skipIfExists(rel, disp); err != nil {
+	if skipped, err := x.skipIfExists(rel, disp, -1, mtime); err != nil {
 		return err
 	} else if skipped {
 		// Advance past the payload field in the sequential volume stream.
@@ -654,7 +654,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 			}
 			continue
 		}
-		if skipped, err := x.skipIfExists(rel, path); err != nil {
+		if skipped, err := x.skipIfExists(rel, path, -1, unixMilliUTC(e.timestampMs)); err != nil {
 			return err
 		} else if skipped {
 			continue

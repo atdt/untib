@@ -63,6 +63,61 @@ func TestExtractKeepsTimesOfExistingFolders(t *testing.T) {
 	}
 }
 
+func TestExtractExistingFiles(t *testing.T) {
+	mtime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	tooOld := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC)
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "f"), []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dest, "f"), mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dest, "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		size  int64
+		mtime time.Time
+		want  ExtractSummary
+	}{
+		{"f", 3, mtime, ExtractSummary{Skipped: 1, Existing: 1}},
+		{"f", 3, mtime.Add(2 * time.Second), ExtractSummary{Skipped: 1, Existing: 1}},
+		{"f", 3, mtime.Add(-3 * time.Second), ExtractSummary{Skipped: 1, Existing: 1, Differing: 1}},
+		{"f", 4, mtime, ExtractSummary{Skipped: 1, Existing: 1, Differing: 1}},
+		{"f", -1, time.Time{}, ExtractSummary{Skipped: 1, Existing: 1}},
+		{"f", 3, tooOld, ExtractSummary{Skipped: 1, Existing: 1}},
+		{"d", 3, mtime, ExtractSummary{Skipped: 1}},
+	} {
+		x, err := newExtractor(ExtractOptions{Dest: dest}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := fileEntry(tc.name, "")
+		e.size, e.mtime = tc.size, tc.mtime
+		sum, err := x.extractEntries(t.Context(), slices.Values([]extractEntry{e}))
+		x.close()
+		if err != nil || sum != tc.want {
+			t.Errorf("%s, size %d, time %v: got %+v, %v; want %+v", tc.name, tc.size, tc.mtime, sum, err, tc.want)
+		}
+	}
+
+	// A path repeated within one run is not a file that existed before it.
+	var reasons []string
+	x, err := newExtractor(ExtractOptions{Dest: dest, OnSkip: func(_, reason string) {
+		reasons = append(reasons, reason)
+	}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	sum, err := x.extractEntries(t.Context(), slices.Values([]extractEntry{fileEntry("new", "a"), fileEntry("new", "b")}))
+	if err != nil || sum != (ExtractSummary{Extracted: 1, Skipped: 1}) || len(reasons) != 1 || reasons[0] != "name conflict" {
+		t.Errorf("repeated path: got %+v, %v, reasons %q", sum, err, reasons)
+	}
+}
+
 func TestExtractDoesNotFollowLinks(t *testing.T) {
 	dest := t.TempDir()
 	real := filepath.Join(dest, "real")

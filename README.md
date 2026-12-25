@@ -143,7 +143,10 @@ Links, encrypted files and cloud files that were not downloaded are
 skipped. Permissions and alternate data streams are not restored.
 
 Re-running `extract` into the same directory skips existing files, so an
-interrupted extraction can be resumed.
+interrupted extraction can be resumed. To extract another slice, use an
+empty folder: files kept from the first slice are not replaced. `extract`
+warns if existing files have a different size or date than in the
+backup.
 
 ## Options
 

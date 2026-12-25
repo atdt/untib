@@ -202,6 +202,7 @@ func imageEntries(ctx context.Context, fsys fs.FS, x *extractor) iter.Seq[extrac
 				x.fail(p, trimPathError(err))
 				return true
 			}
+			e.size = info.Size()
 			e.mtime = info.ModTime()
 			e.write = func(dst *os.File) error { return copySparse(ctx, dst, f, info.Size()) }
 			if s, ok := f.(interface{ NamedStreams() []string }); ok {

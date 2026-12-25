@@ -364,6 +364,7 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 				afterMeta:  func() { a.reportSkippedFileMeta(x, f, sliceID) },
 				components: f.components,
 				path:       f.path,
+				size:       f.size,
 				mtime:      f.meta.mtime(),
 			}
 			switch f.entry.subtype {

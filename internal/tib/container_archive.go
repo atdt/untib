@@ -292,6 +292,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 				afterMeta:  func() { reportSkippedXattrs(cr, x, e) },
 				components: e.components,
 				path:       e.path,
+				size:       int64(e.info.size),
 				mtime:      e.info.mtime,
 			}
 			switch e.info.itemType {

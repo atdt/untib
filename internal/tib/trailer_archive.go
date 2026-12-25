@@ -765,7 +765,8 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 	}
 	listingDir := e.flags&listingDirectoryFlag != 0
 	if !listingDir {
-		if skipped, err := x.skipIfExists(rel, path); err != nil || skipped {
+		// The listing size can differ from the size of the stored data.
+		if skipped, err := x.skipIfExists(rel, path, -1, e.timestamp()); err != nil || skipped {
 			return err
 		}
 	}

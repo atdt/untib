@@ -738,7 +738,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.IntVar(&partNum, "partition", 0, partitionUsage)
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
-	fs.BoolVar(&verbose, "v", false, "print each extracted path, skipped alternate data stream, and skipped extended attribute")
+	fs.BoolVar(&verbose, "v", false, "print each extracted path, existing file, skipped alternate data stream, and skipped extended attribute")
 
 	pos, err := fs.parseAtLeast(args, 1)
 	if err != nil {
@@ -789,6 +789,13 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		opts.OnExtract = func(path string) {
 			fmt.Fprintf(a.stdout, "extract %s\n", printable(path))
 		}
+		opts.OnExisting = func(path string, differs bool) {
+			reason := "already exists"
+			if differs {
+				reason += " (different size or date)"
+			}
+			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), reason)
+		}
 		opts.OnNamedStream = func(path, name string) {
 			fmt.Fprintf(a.stderr, "warning: named stream %q of %s is not extracted\n", name, printable(path))
 		}
@@ -800,22 +807,30 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if err != nil && sum == (tib.ExtractSummary{}) {
 		return describePartitions(err)
 	}
-	reportSkipped := func(count int, singular, plural string) {
+	report := func(count int, singular, plural string) {
 		if count == 0 {
 			return
 		}
-		noun := plural
+		what := plural
 		if count == 1 {
-			noun = singular
+			what = singular
 		}
 		if verbose {
-			fmt.Fprintf(a.stderr, "%d %s not extracted\n", count, noun)
+			fmt.Fprintf(a.stderr, "%d %s\n", count, what)
 		} else {
-			fmt.Fprintf(a.stderr, "%d %s not extracted (pass -v to list)\n", count, noun)
+			fmt.Fprintf(a.stderr, "%d %s (pass -v to list)\n", count, what)
 		}
 	}
-	reportSkipped(sum.SkippedNamedStreams, "alternate data stream", "alternate data streams")
-	reportSkipped(sum.SkippedXattrs, "extended attribute", "extended attributes")
+	report(sum.SkippedNamedStreams, "alternate data stream not extracted", "alternate data streams not extracted")
+	report(sum.SkippedXattrs, "extended attribute not extracted", "extended attributes not extracted")
+	report(sum.Existing, "file already exists and was kept", "files already exist and were kept")
+	if sum.Differing > 0 {
+		differ, were := "differ", "were"
+		if sum.Differing == 1 {
+			differ, were = "differs", "was"
+		}
+		fmt.Fprintf(a.stderr, "warning: %d of these files %s in size or date from the backup and %s not replaced; to get the backup's versions, extract to an empty folder\n", sum.Differing, differ, were)
+	}
 	fmt.Fprintf(a.stdout, "extracted files: %d, skipped: %d", sum.Extracted, sum.Skipped)
 	if sum.Failed > 0 {
 		fmt.Fprintf(a.stdout, ", failed: %d", sum.Failed)

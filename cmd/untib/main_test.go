@@ -1033,6 +1033,28 @@ func TestCLIDestination(t *testing.T) {
 	}
 }
 
+func TestCLIExistingFiles(t *testing.T) {
+	archive := filepath.Join(fixturesDir(t), "tibx-windows-files.tibx")
+	dest := t.TempDir()
+	if code, _, errOut := runCLI("", nil, "extract", archive, "-d", dest); code != 0 {
+		t.Fatalf("first extract: code=%d err=%s", code, errOut)
+	}
+	for _, tc := range []struct {
+		args    []string
+		want    string
+		wantNot string
+	}{
+		{nil, "23 files already exist and were kept (pass -v to list)\n", "differ"},
+		{[]string{"-slice", "1"}, "warning: 9 of these files differ in size or date from the backup and were not replaced; ", "evolving.txt"},
+		{[]string{"-slice", "1", "-v"}, "skip S:/tree/evolving.txt: already exists (different size or date)\n", "pass -v"},
+	} {
+		code, _, errOut := runCLI("", nil, append([]string{"extract", archive, "-d", dest}, tc.args...)...)
+		if code != 0 || !strings.Contains(errOut, tc.want) || strings.Contains(errOut, tc.wantNot) {
+			t.Errorf("%q: code=%d err=%s", tc.args, code, errOut)
+		}
+	}
+}
+
 // TestCLIDamagedImage checks the summary and exit status after a partial
 // recovery.
 func TestCLIDamagedImage(t *testing.T) {

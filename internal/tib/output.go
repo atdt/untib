@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io/fs"
 	"iter"
 	"os"
@@ -19,6 +20,9 @@ import (
 )
 
 const tempPrefix = ".untib-"
+
+// FAT stores modification times in 2-second steps.
+const modTimeTolerance = 2 * time.Second
 
 func isDrive(component string) bool {
 	if len(component) != 2 && len(component) != 3 {
@@ -282,6 +286,7 @@ type extractor struct {
 	limit         int
 	onExtract     func(path string)
 	onSkip        func(path, reason string)
+	onExisting    func(path string, differs bool)
 	onNamedStream func(path, name string)
 	onXattr       func(path, name string)
 	onError       ErrorFunc
@@ -291,8 +296,11 @@ type extractor struct {
 	keepGoing bool
 	// dirs holds the folders known to exist. The value is true for those that
 	// this extractor created.
-	dirs   map[string]bool
-	totals ExtractSummary
+	dirs map[string]bool
+	// written holds hashes of the normalized paths of files this run created.
+	written map[uint64]struct{}
+	seed    maphash.Seed
+	totals  ExtractSummary
 }
 
 // CheckDestination reports whether dest already exists and rejects non-directories.
@@ -340,11 +348,14 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 		limit:         opts.Limit,
 		onExtract:     opts.OnExtract,
 		onSkip:        opts.OnSkip,
+		onExisting:    opts.OnExisting,
 		onNamedStream: opts.OnNamedStream,
 		onXattr:       opts.OnXattr,
 		onError:       opts.OnError,
 		warn:          opts.Warn,
 		dirs:          make(map[string]bool),
+		written:       make(map[uint64]struct{}),
+		seed:          maphash.MakeSeed(),
 	}, nil
 }
 
@@ -512,10 +523,14 @@ func (x *extractor) mkdirAll(components []string) error {
 	return nil
 }
 
+func canSetModTime(mtime time.Time) bool {
+	return time.Unix(0, mtime.UnixNano()).Equal(mtime)
+}
+
 // setModTime rejects times that overflow int64 nanoseconds, because
 // Root.Chtimes would silently set a different date.
 func setModTime(root *os.Root, rel string, mtime time.Time) error {
-	if !time.Unix(0, mtime.UnixNano()).Equal(mtime) {
+	if !canSetModTime(mtime) {
 		return fmt.Errorf("%s is outside the supported range (1677 to 2262)", mtime.UTC().Format(time.RFC3339))
 	}
 	return root.Chtimes(rel, mtime, mtime)
@@ -533,17 +548,43 @@ func (x *extractor) setModTime(components []string, mtime time.Time) error {
 	return setModTime(x.root, rel, mtime)
 }
 
-func (x *extractor) skipIfExists(rel, dispPath string) (bool, error) {
+func (x *extractor) pathHash(rel string) uint64 {
+	return maphash.String(x.seed, normalizePath(rel))
+}
+
+// skipIfExists compares an existing file with the archive's size and mtime. A
+// negative size or zero mtime is unknown.
+func (x *extractor) skipIfExists(rel, dispPath string, size int64, mtime time.Time) (bool, error) {
 	if x.root == nil {
 		return false, nil
 	}
-	if _, err := x.root.Lstat(rel); err == nil {
-		x.skip(dispPath, fmt.Sprintf("%s already exists", rel))
-		return true, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	info, err := x.root.Lstat(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
-	return false, nil
+	if !info.Mode().IsRegular() {
+		x.skip(dispPath, fmt.Sprintf("%s already exists and is not an ordinary file", rel))
+		return true, nil
+	}
+	// Archive paths that differ only in case can name the same file on disk.
+	if _, ok := x.written[x.pathHash(rel)]; ok {
+		x.skip(dispPath, "name conflict")
+		return true, nil
+	}
+	differs := size >= 0 && info.Size() != size ||
+		!mtime.IsZero() && canSetModTime(mtime) && info.ModTime().Sub(mtime).Abs() > modTimeTolerance
+	x.totals.Skipped++
+	x.totals.Existing++
+	if differs {
+		x.totals.Differing++
+	}
+	if x.onExisting != nil {
+		x.onExisting(dispPath, differs)
+	}
+	return true, nil
 }
 
 func (x *extractor) createFile(components []string) (*atomicFile, error) {
@@ -566,6 +607,7 @@ func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) err
 			warnf(x.warn, "%s: modification time not set: %v", af.rel, err)
 		}
 	}
+	x.written[x.pathHash(af.rel)] = struct{}{}
 	x.totals.Extracted++
 	if x.onExtract != nil {
 		x.onExtract(dispPath)
@@ -577,6 +619,7 @@ type extractEntry struct {
 	components []string
 	path       string
 	kind       string // "dir", "file", or another kind (requires skipReason)
+	size       int64  // -1 if unknown; used only for files
 	mtime      time.Time
 	skipReason string
 	write      func(f *os.File) error
@@ -593,7 +636,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 	var dirTimes []dirTime
 
 	extractFile := func(e extractEntry, rel string, renamed bool) error {
-		if skipped, err := x.skipIfExists(rel, e.path); skipped || err != nil {
+		if skipped, err := x.skipIfExists(rel, e.path, e.size, e.mtime); skipped || err != nil {
 			return err
 		}
 		af, err := x.createAt(rel)
