@@ -61,7 +61,7 @@ func (a *tibxArchive) warnArchive(warn WarnFunc) {
 		})
 	}
 	if a.store.trailingBytes > 0 {
-		warnf(warn, "ignoring %d bytes of uncommitted data after the last commit record", a.store.trailingBytes)
+		warnf(warn, "newer slices may be missing: %d bytes follow the last valid commit record, because a backup was interrupted or the archive is damaged", a.store.trailingBytes)
 	}
 	if a.store.header.InProgressSlice != 0 {
 		warnf(warn, "ignoring in-progress slice %d", a.store.header.InProgressSlice)

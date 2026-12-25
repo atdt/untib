@@ -1415,7 +1415,7 @@ func TestTibxSyntheticLZ4LSMExtentsAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Verify: %v", err)
 		}
-		if rep.SliceCount != 1 || len(warns) == 0 || !strings.Contains(warns[0], "uncommitted") {
+		if rep.SliceCount != 1 || len(warns) == 0 || !strings.Contains(warns[0], "newer slices may be missing") {
 			t.Fatalf("unexpected verify result: rep=%+v warns=%v", rep, warns)
 		}
 	})
@@ -1499,7 +1499,7 @@ func TestTibxVolumeDiscoveryEdgeCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rep.SliceCount != 3 || len(warnings) != 1 || !strings.Contains(warnings[0], "12288 bytes of uncommitted data") {
+			if rep.SliceCount != 3 || len(warnings) != 1 || !strings.Contains(warnings[0], "12288 bytes follow the last valid commit record") {
 				t.Fatalf("%s: %d slices, warnings %q", name, rep.SliceCount, warnings)
 			}
 		}
@@ -1917,6 +1917,28 @@ func TestTibxPayloadDecryption(t *testing.T) {
 				t.Fatal("no error for truncated payload")
 			}
 		})
+	}
+}
+
+func TestTibxDamagedLastCommit(t *testing.T) {
+	const name = "tibx-linux-files.tibx"
+	raw, err := os.ReadFile(filepath.Join(fixturesDir(t), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last page holds the last commit record.
+	raw[len(raw)-tibxPageSize+100] ^= 0xa5
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	rep, err := openArchive(t, path).Info(InfoOptions{Warn: func(msg string) { warnings = append(warnings, msg) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Slices) != 2 || len(warnings) != 1 || !strings.Contains(warnings[0], "newer slices may be missing") {
+		t.Errorf("got %d slices, warnings %q", len(rep.Slices), warnings)
 	}
 }
 
