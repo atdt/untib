@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -179,8 +180,8 @@ func resolveTibxSliceItems(all []tibxItemEntry, sl tibxSlice) []tibxItemEntry {
 		}
 	}
 	out := make([]tibxItemEntry, 0, len(best))
-	for _, e := range best {
-		if !e.deleted {
+	for _, p := range slices.Sorted(maps.Keys(best)) {
+		if e := best[p]; !e.deleted {
 			out = append(out, e)
 		}
 	}
