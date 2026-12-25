@@ -9,9 +9,8 @@ Identify the layout from the volume header and, for `0x44686EB4` and
 | [Container](#container-archives) | `ce 24 b9 a2` with bit 0 of the variant set |
 | [Sequential file-level](#sequential-file-level) | `b4 6e 68 44` without a `b4 31 96 17` volume trailer |
 
-Both Windows and Mac backups can be container archives. The variant
-identifies the storage layout. It does not identify the operating
-system that produced the archive.
+The variant indicates the storage layout, not the source operating
+system. Both Windows and Mac backups can use the container layout.
 
 ## Shared structures
 
@@ -73,7 +72,7 @@ includes the count itself.
 | 0x22 | Volume label in UTF-16LE for NTFS, 11-byte OEM text for FAT or 8-bit text (including UTF-8) for other filesystems |
 | 0x48 | Marks a disk record |
 | 0x58 | ASCII disk model or name |
-| 0x5a | Empty tag marking a sector-by-sector partition backup |
+| 0x5a | Sector-by-sector partition backup (zero-length value) |
 | 0x69 | Marks a disk group record |
 | 0x6b | Drive letter, sometimes empty |
 | 0x81 | One-byte length followed by a device identifier such as `hda`, `sda`, `C`, `\Device\HarddiskVolume2`, `disk4` or `disk4s1` |
@@ -88,7 +87,7 @@ length, append one zero byte before decoding.
 
 #### Filesystem tags
 
-A partition record names its filesystem with one empty tag.
+In a partition record, one zero-length field indicates the filesystem.
 
 | Tag | Filesystem |
 |-----|------------|
@@ -153,13 +152,12 @@ follow. The payload size excludes the name.
 An unnamed stream with ID 1 holds file data. For a sparse stream
 (bit 3 of the stream attributes), read the `BACKUP_SPARSE_BLOCK`
 records with ID 9. Each payload starts with an i64 file offset followed
-by `payload_size - 8` data bytes. Stream ID 3 carries a security
-descriptor.
+by `payload_size - 8` data bytes. Stream ID 3 is a security descriptor.
 
 ### Encryption header
 
 Trailer-based and container archives use the same key information
-format. The first byte selects the protection scheme.
+format. The first byte is the protection scheme code.
 
 | Byte | Scheme | Remaining bytes |
 |------|--------|-----------------|
@@ -168,9 +166,9 @@ format. The first byte selects the protection scheme.
 | 0x02 | Password only (CRC-32) | u32 CRC-32 of the password bytes |
 | 0x03 | GOST 28147-89 CBC | Encryption entries and checksum |
 
-The password-only forms occupy 21 bytes (0x00) or 5 bytes (0x02),
-including the scheme byte. Both leave the data in plaintext. The
-following rules apply to encrypted data (0x01 and 0x03).
+The password-only forms are 21 bytes (0x00) or 5 bytes (0x02), including
+the scheme byte, and the archive data is unencrypted. The following
+rules apply to encrypted data (0x01 and 0x03).
 
 AES has block size *b* = 16 and key length *k* = 16, 24 or 32 bytes.
 GOST has *b* = 8 and *k* = 32 and uses the RFC 4357 CryptoPro-A S-box
@@ -435,10 +433,10 @@ one of them, and allocated regions of a sparse file can be missing.
 
 #### File-level encryption
 
-Config record 101 carries the [encryption header](#encryption-header).
+Config record 101 contains the [encryption header](#encryption-header).
 File records, record 105 and the 103 listing at the encrypted listing
 offset are encrypted. The 101 config records and the trailing 104
-record remain plaintext.
+record are plaintext.
 
 In a password-protected, unencrypted archive, the encryption-header
 blob, when present, uses scheme `0x00` or `0x02`, and the 103 listing
@@ -489,8 +487,9 @@ Each occupies one full block.
 | 0x20 | 8 | Logical data stream length in bytes |
 | 0x28 | *H* − 0x28 | Unknown |
 
-Each root carries its own checksum and sequence number (`H + 3T ≤ B`).
-The active root is the valid copy with the larger sequence number.
+A valid root has a matching checksum, a nonzero sequence number, and
+`H + 3T ≤ B`. The active root is the valid copy with the larger
+sequence number.
 
 The tree at *H* maps logical blocks to physical blocks. The remaining
 two trees at `H + T` and `H + 2T` are not needed for reading.
@@ -540,9 +539,8 @@ unit starts at offset zero.
 For an encrypted stream, round the end of the key information up to
 a cipher block boundary. The next block is the IV. The first unit
 starts immediately after it. Offsets include the prefix, padding and IV.
-The container stream and metadata stream each carry their own key
-information (salt, wrapped key and verification challenge) and are
-unwrapped and verified independently.
+Each stream has its own key information and is unwrapped and verified
+independently.
 
 ### Compression units
 
@@ -590,8 +588,8 @@ the end of the unit.
 | 0x90 | Data | Standalone unit (such as hash blocks or sector payloads) |
 | 0xa0, 0xb0, 0xc0 | Data | First, intermediate and final units of a multi-unit stream |
 
-A `0x10` or `0x40` unit can unpack to zero bytes with no unpacked length
-prefix; `0x40` units are omitted from the data unit index.
+A `0x10` or `0x40` unit can have an empty unpacked payload with no
+length prefix. `0x40` units do not appear in the data unit index.
 
 ### Metadata sessions
 
@@ -599,7 +597,7 @@ Metadata units start at offset 0 (unencrypted), at
 `4 + key_info_size` (password-only), or immediately after the IV block
 (encrypted). Between units, a stream can contain zero alignment padding,
 short-header `0x40` padding units (even when `0x10` and `0x80` units use
-`0x77` extended headers), or—in encrypted streams—a one-block CBC IV
+`0x77` extended headers), or, in encrypted streams, a one-block CBC IV
 preceding the next unit. A `0x10` unit marks a rolled-back preceding
 unit. Concatenating the substream payloads of the non-reverted `0x80`
 units in stream order yields a sequence of sessions, each containing
@@ -746,9 +744,9 @@ bytes. A data substream begins with a `0xb0` length word, then byte
 within the unit. A part can start in the middle of a value or end
 before the substream does. If a part continues into another unit, skip
 that unit's unpacked length and substream word and resume with the
-substream payload. Follow continuable units (`0xa0` → `0xb0` → `0xc0`)
-until the requested byte count is read; do not bound reads by offset
-`0x10`.
+substream payload. Continue reading across multi-unit streams
+(`0xa0` → `0xb0` → `0xc0`) until the requested byte count is read. Do
+not bound reads by the stored range hint at offset `0x10`.
 
 ### Continuous backup updates
 
@@ -794,7 +792,7 @@ millisecond timestamps: creation time (offset 4), last access time
 
 ### POSIX and macOS attributes
 
-POSIX file metadata occupies the following nonresident attributes.
+POSIX file metadata is stored in the following nonresident attributes.
 Access control lists (ACLs) can appear in binary form in attribute 7
 or as text in attribute 9.
 
@@ -819,9 +817,9 @@ format produced by `acl_copy_ext`.
 
 The stored hash offset points to the first byte of the hash payload
 within the unpacked unit. Subtract four to locate the substream word.
-Like nonresident attribute parts, the hash locator's trailing u32 stored
-range hint is not used to bound reading; a hash payload can itself span
-continuation units (`0xa0` → `0xb0` → `0xc0`).
+Like the stored range hint on a nonresident attribute part, the hash
+locator's trailing u32 stored span does not bound reading. A hash
+payload can span a multi-unit stream (`0xa0` → `0xb0` → `0xc0`).
 
 The hash payload begins with byte `0x20`, the u64 ID of the item
 being checked and a u32 attribute count. Each attribute has a u32 ID
@@ -842,7 +840,7 @@ cover only part of an attribute.
 
 ### Disk information
 
-A disk backup can carry two attributes with ID 0xa0 on the same slice.
+A slice in a disk backup can have two attributes with ID 0xa0.
 The resident value describes the disk and partitions. The nonresident
 value holds selected sectors and boot data.
 
@@ -860,8 +858,8 @@ The nonresident value contains one payload per disk or partition in
 the order of the corresponding records. Each payload starts with a
 u32 byte count followed by that many bytes. The disk payload contains
 initial sectors including the MBR. Partition payloads contain boot
-sectors. On macOS, an HFS+ partition can store its blessed file path in
-this position (or a zero-length payload).
+sectors. For an HFS+ partition on macOS, this entry can instead be the
+blessed file path or zero bytes.
 
 Additional length-prefixed records can follow the last payload.
 
