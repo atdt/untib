@@ -384,11 +384,11 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 					return sm.writeToFile(ctx, dst)
 				}
 			case tibxSubtypeSymlink, tibxSubtypeReparse:
-				ee.skipReason = "symbolic links are not extracted"
+				ee.skipReason = "symbolic link"
 			case tibxSubtypeCharDev, tibxSubtypeBlockDev:
-				ee.skipReason = "device nodes are not extracted"
+				ee.skipReason = "device node"
 			case tibxSubtypeFIFO, tibxSubtypeSocket:
-				ee.skipReason = "special files are not extracted"
+				ee.skipReason = "special file"
 			default:
 				ee.skipReason = fmt.Sprintf("unsupported item type 0x%02x", f.entry.subtype)
 			}

@@ -180,7 +180,7 @@ func imageEntries(ctx context.Context, fsys fs.FS, x *extractor) iter.Seq[extrac
 			}
 			e := extractEntry{components: strings.Split(p, "/"), path: p, kind: imageKind(d)}
 			if e.kind == "symlink" {
-				e.skipReason = "symbolic links are not extracted"
+				e.skipReason = "symbolic link"
 				return yield(e)
 			}
 			f, err := fsys.Open(p)

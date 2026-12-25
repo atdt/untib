@@ -305,11 +305,11 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 					return cr.extractFile(sl, e, f, onNamed)
 				}
 			case itemTypeSymlink:
-				ee.skipReason = "symbolic links are not extracted"
+				ee.skipReason = "symbolic link"
 			case itemTypeBlockDev, itemTypeCharDev:
-				ee.skipReason = "device nodes are not extracted"
+				ee.skipReason = "device node"
 			case itemTypeFIFO, itemTypeSocket:
-				ee.skipReason = "special files are not extracted"
+				ee.skipReason = "special file"
 			default:
 				ee.skipReason = fmt.Sprintf("unsupported item type %d", e.info.itemType)
 			}
