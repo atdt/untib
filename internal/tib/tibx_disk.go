@@ -71,7 +71,25 @@ func decodeTibxItemTags(st *tibxStore, e tibxItemEntry, sliceID uint32, kind str
 	return decodeDiskDescriptor(tags, kind)
 }
 
-func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]tibxDiskItem, string, error) {
+// readTibxMetaXML returns the XML of the item "meta", or "" if there is none.
+func readTibxMetaXML(st *tibxStore, items []tibxItemEntry, sliceID uint32) (string, error) {
+	i := slices.IndexFunc(items, func(e tibxItemEntry) bool { return e.rawPath == "meta" })
+	if i < 0 {
+		return "", nil
+	}
+	s0, ok := items[i].stream(0)
+	if !ok || s0.Size == 0 {
+		return "", nil
+	}
+	sm, err := st.openStream(s0, sliceID)
+	if err != nil {
+		return "", err
+	}
+	raw, err := sm.readAll(defaultMaxRecordSize)
+	return string(raw), err
+}
+
+func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]tibxDiskItem, error) {
 	byDisk := make(map[int]*tibxDiskItem)
 	getDisk := func(n int) *tibxDiskItem {
 		d, ok := byDisk[n]
@@ -82,18 +100,7 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		return d
 	}
 
-	var metaXML string
 	for _, e := range items {
-		if e.rawPath == "meta" {
-			if s0, ok := e.stream(0); ok && s0.Size > 0 && s0.Size <= uint64(defaultMaxRecordSize) {
-				if sm, err := st.openStream(s0, sliceID); err == nil {
-					if raw, err := sm.readAll(defaultMaxRecordSize); err == nil {
-						metaXML = string(raw)
-					}
-				}
-			}
-			continue
-		}
 		dIdx, pIdx, ok := parseTibxDiskPath(e.rawPath)
 		if !ok {
 			continue
@@ -102,7 +109,7 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		if pIdx == 0 {
 			desc, err := decodeTibxItemTags(st, e, sliceID, "disk")
 			if err != nil {
-				return nil, "", fmt.Errorf("%s: %w", e.rawPath, err)
+				return nil, fmt.Errorf("%s: %w", e.rawPath, err)
 			}
 			d.hasDisk = true
 			d.entry = e
@@ -110,7 +117,7 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		} else {
 			desc, err := decodeTibxItemTags(st, e, sliceID, "partition")
 			if err != nil {
-				return nil, "", fmt.Errorf("%s: %w", e.rawPath, err)
+				return nil, fmt.Errorf("%s: %w", e.rawPath, err)
 			}
 			d.parts = append(d.parts, tibxPartItem{
 				partIndex: pIdx,
@@ -138,7 +145,7 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		}
 		disks[i] = *d
 	}
-	return disks, metaXML, nil
+	return disks, nil
 }
 
 func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, partNum int, sizeOverride *int64) (diskLayout, error) {

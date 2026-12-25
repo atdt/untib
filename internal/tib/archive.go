@@ -21,7 +21,8 @@ func StaticPassword(pw string) PasswordFunc {
 // WarnFunc receives non-fatal diagnostic messages.
 type WarnFunc func(message string)
 
-// ProgressFunc receives periodic progress updates during disk rebuilds.
+// ProgressFunc receives periodic progress updates during a rebuild or
+// verification. Chunks are disk chunks or .tibx segments.
 type ProgressFunc func(doneChunks, totalChunks int, doneBytes, totalBytes int64, elapsed time.Duration)
 
 // ErrorFunc receives an error that affected one path. Listing or extraction
@@ -270,7 +271,7 @@ type VerifyOptions struct {
 	Jobs     int // <= 1 runs sequentially
 	Password PasswordFunc
 	Warn     WarnFunc
-	Progress ProgressFunc // disk chunk verification only; restarts for each slice
+	Progress ProgressFunc // not called for file-level .tib slices; restarts for each .tib slice
 }
 
 // VerifyReport holds verification counts across verified slices.

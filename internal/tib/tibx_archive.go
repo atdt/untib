@@ -153,7 +153,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			live := resolveTibxSliceItems(allItems, sl)
 			switch a.store.scheme {
 			case "disk":
-				disks, metaXML, err := resolveTibxDisks(a.store, live, sl.id)
+				disks, err := resolveTibxDisks(a.store, live, sl.id)
 				if err != nil {
 					si.Err = err
 				}
@@ -166,7 +166,10 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 					}
 				}
 				if opts.Verbose {
-					si.XML = metaXML
+					si.XML, err = readTibxMetaXML(a.store, live, sl.id)
+					if err != nil {
+						warnf(opts.Warn, "slice %d: metadata XML could not be read: %v", sl.number, err)
+					}
 				}
 			case "file":
 				files, _ := resolveTibxFileItems(live)
@@ -416,7 +419,7 @@ func (a *tibxArchive) resolveDisks(sliceNum int, pwFunc PasswordFunc, warn WarnF
 	if err != nil {
 		return nil, 0, err
 	}
-	disks, _, err = resolveTibxDisks(a.store, live, sliceID)
+	disks, err = resolveTibxDisks(a.store, live, sliceID)
 	return disks, sliceID, err
 }
 

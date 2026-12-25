@@ -339,7 +339,7 @@ func copySeqFileContent(r io.Reader, dst io.Writer) error {
 		if err != nil {
 			return err
 		}
-		hdr, _ := decodeWin32StreamHeader(hdrBuf[:])
+		hdr := decodeWin32StreamHeader(&hdrBuf)
 		if hdr.nameSize > seqFileEnvelopeMax || (hdr.size > seqFileEnvelopeMax && hdr.id != seqContentStream) {
 			return fmt.Errorf("auxiliary stream type %d length %d exceeds limit", hdr.id, hdr.size)
 		}

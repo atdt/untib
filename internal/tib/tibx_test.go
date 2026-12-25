@@ -230,10 +230,10 @@ func parseWin32StreamRecords(raw []byte) (decodedWinStreams, error) {
 	}
 
 	for pos < len(raw) {
-		hdr, ok := decodeWin32StreamHeader(raw[pos:])
-		if !ok {
+		if len(raw)-pos < win32StreamHeaderSize {
 			return out, io.ErrUnexpectedEOF
 		}
+		hdr := decodeWin32StreamHeader((*[win32StreamHeaderSize]byte)(raw[pos:]))
 		pos += win32StreamHeaderSize
 		if uint64(hdr.nameSize) > uint64(len(raw)-pos) {
 			return out, io.ErrUnexpectedEOF
@@ -1939,6 +1939,34 @@ func TestTibxDamagedLastCommit(t *testing.T) {
 	}
 	if len(rep.Slices) != 2 || len(warnings) != 1 || !strings.Contains(warnings[0], "newer slices may be missing") {
 		t.Errorf("got %d slices, warnings %q", len(rep.Slices), warnings)
+	}
+}
+
+func TestTibxDamagedMetaXML(t *testing.T) {
+	const name = "tibx-mbr-disk-arch-v7.tibx"
+	raw, err := os.ReadFile(filepath.Join(fixturesDir(t), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Page 59 holds only the XML.
+	raw[59*tibxPageSize+100] ^= 0xa5
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	rep, err := openArchive(t, path).Info(InfoOptions{
+		Verbose: true,
+		Warn:    func(msg string) { warnings = append(warnings, msg) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Slices) != 1 || rep.Slices[0].Err != nil || len(rep.Slices[0].Disks) != 3 || rep.Slices[0].XML != "" {
+		t.Errorf("unexpected report: %+v", rep.Slices)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "slice 1: metadata XML could not be read") {
+		t.Errorf("warnings %q", warnings)
 	}
 }
 

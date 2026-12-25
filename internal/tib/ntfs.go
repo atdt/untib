@@ -28,16 +28,13 @@ type win32StreamHeader struct {
 	nameSize uint32
 }
 
-func decodeWin32StreamHeader(b []byte) (win32StreamHeader, bool) {
-	if len(b) < win32StreamHeaderSize {
-		return win32StreamHeader{}, false
-	}
+func decodeWin32StreamHeader(b *[win32StreamHeaderSize]byte) win32StreamHeader {
 	return win32StreamHeader{
 		id:       binary.LittleEndian.Uint32(b[0:4]),
 		attrs:    binary.LittleEndian.Uint32(b[4:8]),
 		size:     binary.LittleEndian.Uint64(b[8:16]),
 		nameSize: binary.LittleEndian.Uint32(b[16:20]),
-	}, true
+	}
 }
 
 type ntfsDecodeState uint8
@@ -202,7 +199,7 @@ func (d *ntfsStreamDecoder) Write(p []byte) (int, error) {
 			if d.hdrHave < win32StreamHeaderSize {
 				continue
 			}
-			d.hdr, _ = decodeWin32StreamHeader(d.hdrBuf[:])
+			d.hdr = decodeWin32StreamHeader(&d.hdrBuf)
 			d.hdrHave = 0
 			if d.hdr.nameSize > maxNTFSStreamNameSize {
 				return origLen - len(p), fmt.Errorf("NTFS stream name length %d exceeds limit", d.hdr.nameSize)

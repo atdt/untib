@@ -29,18 +29,6 @@ func (c *cursor) remaining() int {
 	return len(c.data) - c.pos
 }
 
-func (c *cursor) peek(ahead int) cursor {
-	if c.err != nil {
-		return cursor{err: c.err}
-	}
-	if ahead < 0 || ahead > len(c.data)-c.pos {
-		return cursor{
-			err: fmt.Errorf("peek %d bytes past end of data at %d", ahead, c.pos),
-		}
-	}
-	return cursor{data: c.data, pos: c.pos + ahead}
-}
-
 func (c *cursor) take(n int) []byte {
 	if c.err != nil {
 		return nil
