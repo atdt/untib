@@ -367,6 +367,8 @@ type SliceInfo struct {
 
 	Disks []DiskDescriptor
 	Maps  []MapInfo
+
+	Err error // why the disks and partitions could not be read (.tibx only)
 }
 
 // InfoReport is the structured result of Archive.Info.

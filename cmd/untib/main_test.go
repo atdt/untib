@@ -1101,6 +1101,31 @@ func TestCLIDamagedImage(t *testing.T) {
 	}
 }
 
+func TestCLIInfoDamagedSlice(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(fixturesDir(t), "tibx-mbr-disk-incremental.tibx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Page 60 holds disk metadata that only slice 1 uses.
+	copy(raw[60*4096+100:], bytes.Repeat([]byte{0xa5}, 300))
+	path := filepath.Join(t.TempDir(), "damaged.tibx")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI("", nil, "info", path)
+	if code != 1 || errOut != "untib: 1 slice could not be read\n" {
+		t.Errorf("code=%d err=%q", code, errOut)
+	}
+	_, slices, _ := strings.Cut(out, "slice 1: ")
+	first, rest, ok := strings.Cut(slices, "slice 2: ")
+	if !ok || !strings.Contains(first, "\n  error: disk1: ") || strings.Contains(first, "partition") {
+		t.Errorf("slice 1 should show only an error:\n%s", out)
+	}
+	if strings.Contains(rest, "error:") || strings.Count(rest, "\n  partition ") != 4 {
+		t.Errorf("slices 2 and 3 should each show 2 partitions:\n%s", out)
+	}
+}
+
 func TestPrintable(t *testing.T) {
 	for in, want := range map[string]string{
 		"C:/tax\u00e9s \u05e9\U0001f600.txt": "C:/tax\u00e9s \u05e9\U0001f600.txt",

@@ -590,7 +590,7 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 	method := rep.SkippedEncryption()
 	if pwFunc != nil || method == "" || a.isTTY == nil || !a.isTTY() {
 		printInfoReport(a.stdout, rep, verbose, pwFunc == nil)
-		return nil
+		return sliceErrors(rep)
 	}
 
 	// Interactive TTY with encrypted archive: print header summary, then offer unlock.
@@ -609,7 +609,24 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 		return err
 	}
 	printInfoSlices(a.stdout, unlocked, verbose, false)
-	return nil
+	return sliceErrors(unlocked)
+}
+
+// sliceErrors counts the slices whose errors the report has already shown.
+func sliceErrors(rep *tib.InfoReport) error {
+	count := 0
+	for _, s := range rep.Slices {
+		if s.Err != nil {
+			count++
+		}
+	}
+	switch count {
+	case 0:
+		return nil
+	case 1:
+		return errors.New("1 slice could not be read")
+	}
+	return fmt.Errorf("%d slices could not be read", count)
 }
 
 func (a *app) cmdVerify(ctx context.Context, args []string) error {

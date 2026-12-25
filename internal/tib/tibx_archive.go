@@ -155,7 +155,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			case "disk":
 				disks, metaXML, err := resolveTibxDisks(a.store, live, sl.id)
 				if err != nil {
-					return nil, err
+					si.Err = err
 				}
 				for _, d := range disks {
 					if d.hasDisk {

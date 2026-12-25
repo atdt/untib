@@ -305,6 +305,9 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 			fmt.Fprintf(w, "  entries: %d (%d files%s, %d directories)\n",
 				s.EntryCount, s.FileCount, sizeStr, s.DirCount)
 		}
+		if s.Err != nil {
+			fmt.Fprintf(w, "  error: %s\n", printable(s.Err.Error()))
+		}
 		if len(s.Disks) > 0 {
 			printSliceDisks(w, s.Disks, verbose)
 		}
