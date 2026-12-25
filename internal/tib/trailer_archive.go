@@ -599,7 +599,6 @@ func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[L
 			yield(ListItem{}, err)
 			return
 		}
-		matches := pathMatcher(opts.Match, opts.Paths)
 		stopped := false
 		err = fs.forEachEntry(ctx, func(e winEntry) error {
 			isDir := e.flags&listingDirectoryFlag != 0
@@ -613,7 +612,7 @@ func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[L
 				item.Kind = "dir"
 				item.Size = -1
 			}
-			if matches(item.Path) && !yield(item, nil) {
+			if opts.Patterns.Match(item.Path) && !yield(item, nil) {
 				stopped = true
 				return errStopListing
 			}
@@ -662,7 +661,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		}
 		comps := e.components()
 		path := displayPath(comps)
-		if !x.wants(path) {
+		if !x.patterns.Match(path) {
 			return nil
 		}
 		return extractWinEntry(ctx, fs.reader, e, comps, path, x)
@@ -760,12 +759,13 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, _, ok := x.checkPath(comps, path); !ok {
+	rel, _, ok := x.checkPath(comps, path)
+	if !ok {
 		return nil
 	}
 	listingDir := e.flags&listingDirectoryFlag != 0
 	if !listingDir {
-		if skipped, err := x.skipIfExists(comps, path); err != nil || skipped {
+		if skipped, err := x.skipIfExists(rel, path); err != nil || skipped {
 			return err
 		}
 	}

@@ -78,11 +78,12 @@ func (e seqEntry) kindName() string {
 
 func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time.Time) error {
 	disp := entry.displayPath()
-	if _, _, ok := x.checkPath(entry.components, disp); !ok {
+	rel, _, ok := x.checkPath(entry.components, disp)
+	if !ok {
 		_, err := readSeqField(chain, seqDefaultMaxOutput, nil, true)
 		return err
 	}
-	if skipped, err := x.skipIfExists(entry.components, disp); err != nil {
+	if skipped, err := x.skipIfExists(rel, disp); err != nil {
 		return err
 	} else if skipped {
 		// Advance past the payload field in the sequential volume stream.
@@ -117,7 +118,7 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 				yield(seqEntry{}, err)
 				return
 			}
-			wantCurrent := x != nil && current != nil && current.kind == seqKindFile && x.wants(current.displayPath())
+			wantCurrent := x != nil && current != nil && current.kind == seqKindFile && x.patterns.Match(current.displayPath())
 			if wantCurrent && tag == seqTagPayload {
 				if err := extractSeqPayload(chain, *current, x, time.Time{}); err != nil {
 					yield(seqEntry{}, err)
@@ -485,7 +486,6 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 			yield(ListItem{}, err)
 			return
 		}
-		matches := pathMatcher(opts.Match, opts.Paths)
 		_, snap, err := a.openSlice(opts.Slice, opts.Warn, true)
 		if err != nil {
 			yield(ListItem{}, err)
@@ -508,7 +508,7 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 					return
 				}
 				path := e.displayPath()
-				if matches(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Path: path}, nil) {
+				if opts.Patterns.Match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Path: path}, nil) {
 					return
 				}
 			}
@@ -517,7 +517,7 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 		sorted := sortSeqEntries(snap.entries)
 		for _, e := range sorted {
 			path := e.displayPath()
-			if matches(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: path}, nil) {
+			if opts.Patterns.Match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: path}, nil) {
 				return
 			}
 		}
@@ -634,10 +634,15 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		if x.limit > 0 && len(targets) >= x.limit {
 			break
 		}
-		if !x.wants(e.displayPath()) || e.kind != seqKindDir && e.kind != seqKindFile {
+		if !x.patterns.Match(e.displayPath()) {
 			continue
 		}
-		if _, _, ok := x.checkPath(e.components, e.displayPath()); !ok {
+		if e.kind != seqKindDir && e.kind != seqKindFile {
+			x.skip(e.displayPath(), fmt.Sprintf("unsupported item type %d", e.kind))
+			continue
+		}
+		rel, _, ok := x.checkPath(e.components, e.displayPath())
+		if !ok {
 			continue
 		}
 		if e.kind == seqKindDir {
@@ -649,7 +654,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 			}
 			continue
 		}
-		if skipped, err := x.skipIfExists(e.components, e.displayPath()); err != nil {
+		if skipped, err := x.skipIfExists(rel, e.displayPath()); err != nil {
 			return err
 		} else if skipped {
 			continue
@@ -746,11 +751,20 @@ func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (E
 		if err := ctx.Err(); err != nil {
 			return x.summary(), err
 		}
-		if e.kind == seqKindDir && x.wants(e.displayPath()) {
-			if _, _, ok := x.checkPath(e.components, e.displayPath()); ok {
-				if err := x.mkdirAll(e.components); err != nil {
-					return x.summary(), err
+		switch e.kind {
+		case seqKindFile:
+			// Handled inside walkBaseSeqChain when its payload arrives.
+		case seqKindDir:
+			if x.patterns.Match(e.displayPath()) {
+				if _, _, ok := x.checkPath(e.components, e.displayPath()); ok {
+					if err := x.mkdirAll(e.components); err != nil {
+						return x.summary(), err
+					}
 				}
+			}
+		default:
+			if x.patterns.Match(e.displayPath()) {
+				x.skip(e.displayPath(), fmt.Sprintf("unsupported item type %d", e.kind))
 			}
 		}
 		if x.full() {

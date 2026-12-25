@@ -743,9 +743,9 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		dest := t.TempDir()
 		var xattrs []string
 		sum, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{
-			Dest:  dest,
-			Slice: 1,
-			Match: "back\\slash",
+			Dest:     dest,
+			Slice:    1,
+			Patterns: mustPatterns(t, `back\slash.txt`),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, path+":"+name)
 			},
@@ -770,9 +770,9 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 
 		// Extract xattr-small.txt and verify skipped xattr reporting + resume skip.
 		sum2, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{
-			Dest:  dest,
-			Slice: 1,
-			Match: "xattr-small.txt",
+			Dest:     dest,
+			Slice:    1,
+			Patterns: mustPatterns(t, "xattr-small.txt"),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, path+":"+name)
 			},
@@ -785,9 +785,9 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		}
 		// Re-extracting skips existing file.
 		sum3, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{
-			Dest:  dest,
-			Slice: 1,
-			Match: "xattr-small.txt",
+			Dest:     dest,
+			Slice:    1,
+			Patterns: mustPatterns(t, "xattr-small.txt"),
 		})
 		if err != nil || sum3.Extracted != 0 || sum3.Skipped != 1 {
 			t.Fatalf("resume extract: sum=%+v err=%v", sum3, err)
@@ -803,9 +803,9 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		defer arch.Close()
 		var xattrs []string
 		sum, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{
-			Dest:  t.TempDir(),
-			Slice: 1,
-			Match: "resfork.txt",
+			Dest:     t.TempDir(),
+			Slice:    1,
+			Patterns: mustPatterns(t, "resfork.txt"),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, name)
 			},
@@ -827,9 +827,9 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		defer arch.Close()
 		var streams []string
 		sum, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{
-			Dest:  t.TempDir(),
-			Slice: 1,
-			Match: "ads/",
+			Dest:     t.TempDir(),
+			Slice:    1,
+			Patterns: mustPatterns(t, "ads/"),
 			OnNamedStream: func(path, name string) {
 				streams = append(streams, path+"|"+name)
 			},

@@ -405,12 +405,36 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}, dirErrs: map[string]error{"other": errors.New("damaged")}}
 
 	dest := t.TempDir()
-	if _, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Match: "TAX"}); err != nil {
+	if _, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}); err != nil {
 		t.Fatal(err)
 	}
 	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
 		"Tax": "dir", "Tax/2020": "x", "Tax/2021": "x", "empty tax": "dir",
 	})
+
+	// Anchored pattern skips unrelated folders (never calls ReadDir on "other").
+	var prunedErrs int
+	anchored := mustPatterns(t, "/Tax")
+	dest = t.TempDir()
+	if _, err := extractImage(t.Context(), fsys, ExtractOptions{
+		Dest:     dest,
+		Patterns: anchored,
+		OnError:  func(string, error) { prunedErrs++ },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if prunedErrs != 0 || anchored.DirErrors() {
+		t.Errorf("anchored /Tax read unrelated folder: errs=%d dirErrors=%v", prunedErrs, anchored.DirErrors())
+	}
+
+	// Unanchored unmatched pattern hits the damaged folder and records DirErrors.
+	unmatched := mustPatterns(t, "nosuch")
+	listImage(t.Context(), fsys, ListOptions{Patterns: unmatched, OnError: func(string, error) {}}, func(ListItem, error) bool {
+		return true
+	})
+	if !unmatched.DirErrors() || len(unmatched.Unmatched()) != 1 {
+		t.Errorf("damaged list: dirErrors=%v unmatched=%q", unmatched.DirErrors(), unmatched.Unmatched())
+	}
 
 	dest = t.TempDir()
 	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Limit: 1})

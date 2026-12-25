@@ -394,9 +394,9 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		kDest := t.TempDir()
 		var extWarns []string
 		kSum, err := kFA.Extract(context.Background(), ExtractOptions{
-			Dest:  kDest,
-			Match: "d000/f00000.txt",
-			Warn:  func(msg string) { extWarns = append(extWarns, msg) },
+			Dest:     kDest,
+			Patterns: mustPatterns(t, "d000/f00000.txt"),
+			Warn:     func(msg string) { extWarns = append(extWarns, msg) },
 		})
 		if err != nil {
 			t.Fatalf("Extract(killed): %v", err)
@@ -501,17 +501,17 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			// Extract boundary files sampled across every tenth directory
 			// (spanning every intermediate flush and grouped 0x60 data unit).
 			dest := t.TempDir()
-			for _, match := range []string{"0/f00000.txt", "9/f00199.txt"} {
+			for _, pat := range []string{"*0/f00000.txt", "*9/f00199.txt"} {
 				sum, err := fa.Extract(context.Background(), ExtractOptions{
-					Dest:  dest,
-					Slice: tc.slice,
-					Match: match,
+					Dest:     dest,
+					Slice:    tc.slice,
+					Patterns: mustPatterns(t, pat),
 				})
 				if err != nil {
-					t.Fatalf("Extract(slice %d, %s): %v", tc.slice, match, err)
+					t.Fatalf("Extract(slice %d, %s): %v", tc.slice, pat, err)
 				}
 				if sum.Extracted != 10 || sum.Skipped != 0 {
-					t.Fatalf("Extract(slice %d, %s) = %+v, want 10 extracted", tc.slice, match, sum)
+					t.Fatalf("Extract(slice %d, %s) = %+v, want 10 extracted", tc.slice, pat, sum)
 				}
 			}
 			for g := range 10 {

@@ -224,6 +224,9 @@ func (a *app) run(ctx context.Context, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		if errors.Is(err, errReported) {
+			return 1
+		}
 		if err == context.Canceled {
 			fmt.Fprintln(a.stderr, "untib: interrupted")
 			return 1
@@ -268,6 +271,7 @@ type commandFlags struct {
 	app          *app
 	name         string
 	usage        string
+	notes        string
 	password     string
 	passwordFile string
 }
@@ -276,15 +280,18 @@ func (a *app) newFlagSet(name, posUsage string) *commandFlags {
 	usage := fmt.Sprintf("untib %s [flags] %s", name, posUsage)
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
-	fs.Usage = func() {
-		fmt.Fprintf(a.stderr, "Usage: %s\n", usage)
-		fs.PrintDefaults()
-	}
 	cf := &commandFlags{
 		FlagSet: fs,
 		app:     a,
 		name:    name,
 		usage:   usage,
+	}
+	fs.Usage = func() {
+		fmt.Fprintf(a.stderr, "Usage: %s\n", usage)
+		fs.PrintDefaults()
+		if cf.notes != "" {
+			fmt.Fprint(a.stderr, cf.notes)
+		}
 	}
 	fs.StringVar(&cf.password, "password", "", "password for an encrypted archive (or set UNTIB_PASSWORD)")
 	fs.StringVar(&cf.passwordFile, "password-file", "", "read password from a file (or '-' for stdin)")
@@ -447,12 +454,28 @@ func (r *readErrors) err() error {
 	return fmt.Errorf("%d files or folders could not be processed completely", r.count)
 }
 
-func missingPaths(paths *tib.PathSet) error {
-	missing := paths.Missing()
-	if len(missing) == 0 {
-		return nil
+// errReported indicates the command already printed its error lines to stderr.
+var errReported = errors.New("")
+
+func (a *app) finishMatched(patterns *tib.Patterns, failed *readErrors) error {
+	unmatched := patterns.Unmatched()
+	if len(unmatched) == 0 {
+		return failed.err()
 	}
-	return fmt.Errorf("not in the backup: %s", strings.Join(missing, ", "))
+	suffix := ""
+	if patterns.DirErrors() {
+		suffix = " (some folders could not be read)"
+	}
+	for _, pat := range unmatched {
+		fmt.Fprintf(a.stderr, "untib: no paths match \"%s\"%s\n", printable(pat), suffix)
+		if hint := patterns.Hint(pat); hint != "" {
+			fmt.Fprintf(a.stderr, "  %s\n", printable(hint))
+		}
+	}
+	if err := failed.err(); err != nil {
+		return err
+	}
+	return errReported
 }
 
 // describePartitions adds the partitions to an error that asks for one.
@@ -469,6 +492,15 @@ func describePartitions(err error) error {
 }
 
 const partitionUsage = "partition number from 1, for a disk image (default: the only one)"
+
+const patternHelp = `
+Patterns match whole path components, ignoring case, with / as the separator.
+* and ? match within one name; ** matches zero or more folders. Quote wildcards
+so the shell does not expand them. A folder matches everything inside it.
+A leading / anchors to the path as 'untib list' prints it (macOS .tibx backups
+start with root/ and Linux ones with a device such as sda1/; omit the leading /
+to match at any depth).
+`
 
 type boolFlag interface {
 	IsBoolFlag() bool
@@ -615,13 +647,12 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 }
 
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
-	fs := a.newFlagSet("list", "<archive> [path...]")
+	fs := a.newFlagSet("list", "<archive> [pattern...]")
+	fs.notes = patternHelp
 	var sliceNum, partNum, limit int
-	var match string
 	var exactBytes bool
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.IntVar(&partNum, "partition", 0, partitionUsage)
-	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
 
@@ -634,6 +665,10 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		fs.checkMin("partition", partNum, 1),
 		fs.checkMin("limit", limit, 0),
 	); err != nil {
+		return err
+	}
+	patterns, err := tib.ParsePatterns(pos[1:])
+	if err != nil {
 		return err
 	}
 
@@ -654,13 +689,11 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		}
 	}()
 	count := 0
-	paths := tib.NewPathSet(pos[1:])
 	failed := readErrors{app: a}
 	for item, err := range fa.List(ctx, tib.ListOptions{
 		Slice:     sliceNum,
 		Partition: partNum,
-		Match:     match,
-		Paths:     paths,
+		Patterns:  patterns,
 		Password:  pwFunc,
 		Warn:      a.warnFunc(),
 		OnError:   failed.report,
@@ -689,18 +722,21 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 			return failed.err()
 		}
 	}
-	return errors.Join(failed.err(), missingPaths(paths))
+	if err := out.Flush(); err != nil {
+		return err
+	}
+	return a.finishMatched(patterns, &failed)
 }
 
 func (a *app) cmdExtract(ctx context.Context, args []string) error {
-	fs := a.newFlagSet("extract", "<archive> [path...]")
+	fs := a.newFlagSet("extract", "<archive> [pattern...] -d <folder>")
+	fs.notes = patternHelp
 	var sliceNum, partNum, limit int
-	var dest, match string
-	fs.StringVar(&dest, "C", ".", "extract into this `directory`, creating it if needed")
+	var dest string
+	fs.StringVar(&dest, "d", "", "extract into this `folder`, creating it if needed (required)")
 	var verbose bool
 	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
 	fs.IntVar(&partNum, "partition", 0, partitionUsage)
-	fs.StringVar(&match, "match", "", "include only paths containing this text (case-insensitive)")
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, skipped alternate data stream, and skipped extended attribute")
 
@@ -715,6 +751,19 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	); err != nil {
 		return err
 	}
+	if !anyFlagSet(fs.FlagSet, "d") {
+		return errors.New("choose where to put the files with -d, for example: -d recovered")
+	}
+	if dest == "" {
+		return errors.New("-d cannot be empty")
+	}
+	if _, err := tib.CheckDestination(dest); err != nil {
+		return err
+	}
+	patterns, err := tib.ParsePatterns(pos[1:])
+	if err != nil {
+		return err
+	}
 
 	fa, pwFunc, err := openArchiveAs[tib.FileArchive](ctx, fs, pos[0])
 	if err != nil {
@@ -723,13 +772,11 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	defer fa.Close()
 
 	failed := readErrors{app: a}
-	paths := tib.NewPathSet(pos[1:])
 	opts := tib.ExtractOptions{
 		Dest:      dest,
 		Slice:     sliceNum,
 		Partition: partNum,
-		Match:     match,
-		Paths:     paths,
+		Patterns:  patterns,
 		Limit:     limit,
 		Password:  pwFunc,
 		Warn:      a.warnFunc(),
@@ -780,11 +827,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if limit > 0 && sum.Extracted >= limit {
 		return failed.err()
 	}
-	err = missingPaths(paths)
-	if err != nil && !anyFlagSet(fs.FlagSet, "C") {
-		err = fmt.Errorf("%w (use -C to choose the destination)", err)
-	}
-	return errors.Join(failed.err(), err)
+	return a.finishMatched(patterns, &failed)
 }
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {

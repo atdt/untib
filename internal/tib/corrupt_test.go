@@ -474,11 +474,11 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		assertNoTempFiles(t, filepath.Join(destAll, "C"))
 
 		// Healthy files in the same archive — including EMPTY.TXT immediately
-		// preceding the corrupted HELLO.TXT — remain recoverable via -match.
+		// preceding the corrupted HELLO.TXT — remain recoverable by pattern.
 		destHealthy := t.TempDir()
 		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
-			Dest:  destHealthy,
-			Match: "EMPTY.TXT",
+			Dest:     destHealthy,
+			Patterns: mustPatterns(t, "EMPTY.TXT"),
 		})
 		if err != nil {
 			t.Fatalf("Extract adjacent healthy file: %v", err)
@@ -555,11 +555,11 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		assertNotExist(t, filepath.Join(destAll, "C", "bad.txt"))
 		assertNoTempFiles(t, filepath.Join(destAll, "C"))
 
-		// Healthy blob-backed file in the same archive remains recoverable via -match.
+		// Healthy blob-backed file in the same archive remains recoverable by pattern.
 		destHealthy := t.TempDir()
 		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
-			Dest:  destHealthy,
-			Match: "good.txt",
+			Dest:     destHealthy,
+			Patterns: mustPatterns(t, "good.txt"),
 		})
 		if err != nil || sum.Extracted != 1 {
 			t.Fatalf("Extract healthy file: sum=%+v err=%v", sum, err)

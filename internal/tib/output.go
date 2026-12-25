@@ -275,9 +275,10 @@ func (a *atomicFile) close() error {
 
 // extractor writes extracted archive files confined within an os.Root.
 type extractor struct {
+	dest          string
 	root          *os.Root
 	windows       bool
-	wants         func(path string) bool
+	patterns      *Patterns
 	limit         int
 	onExtract     func(path string)
 	onSkip        func(path, reason string)
@@ -294,30 +295,48 @@ type extractor struct {
 	totals ExtractSummary
 }
 
+// CheckDestination reports whether dest already exists and rejects non-directories.
+func CheckDestination(dest string) (bool, error) {
+	info, err := os.Stat(dest)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(dest); err == nil {
+			return false, fmt.Errorf("destination is a broken symbolic link: %s", dest)
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("destination is not a directory: %s", dest)
+	}
+	return true, nil
+}
+
 func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
+	if opts.Dest == "" {
+		return nil, errors.New("destination directory is required")
+	}
 	dest, err := filepath.Abs(opts.Dest)
 	if err != nil {
 		return nil, err
 	}
-	if info, err := os.Lstat(dest); err == nil {
-		if !info.IsDir() {
-			return nil, fmt.Errorf("destination is not a directory: %s", dest)
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dest, 0o700); err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, err
-	}
-	root, err := os.OpenRoot(dest)
+	exists, err := CheckDestination(dest)
 	if err != nil {
 		return nil, err
 	}
+	var root *os.Root
+	if exists {
+		root, err = os.OpenRoot(dest)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &extractor{
+		dest:          dest,
 		root:          root,
 		windows:       windows,
-		wants:         pathMatcher(opts.Match, opts.Paths),
+		patterns:      opts.Patterns,
 		limit:         opts.Limit,
 		onExtract:     opts.OnExtract,
 		onSkip:        opts.OnSkip,
@@ -329,7 +348,12 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 	}, nil
 }
 
-func (x *extractor) close() error { return x.root.Close() }
+func (x *extractor) close() error {
+	if x.root == nil {
+		return nil
+	}
+	return x.root.Close()
+}
 
 func (x *extractor) full() bool {
 	return x.limit > 0 && x.totals.Extracted >= x.limit
@@ -415,6 +439,9 @@ func isLink(mode fs.FileMode) bool {
 // linkIn returns the first part of rel that exists as a link, or "". Without
 // this check, os.Root would follow links that stay inside the destination.
 func (x *extractor) linkIn(rel string) string {
+	if x.root == nil {
+		return ""
+	}
 	for p := range prefixes(rel) {
 		if _, ok := x.dirs[p]; ok {
 			continue
@@ -435,6 +462,19 @@ func (x *extractor) linkIn(rel string) string {
 }
 
 func (x *extractor) makeDirs(rel string) error {
+	if x.root == nil {
+		if err := os.MkdirAll(x.dest, 0o700); err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(x.dest)
+		if err != nil {
+			return err
+		}
+		x.root = root
+	}
+	if rel == "." {
+		return nil
+	}
 	for p := range prefixes(rel) {
 		if _, ok := x.dirs[p]; ok {
 			continue
@@ -452,10 +492,8 @@ func (x *extractor) makeDirs(rel string) error {
 }
 
 func (x *extractor) createAt(rel string) (*atomicFile, error) {
-	if dir := path.Dir(rel); dir != "." {
-		if err := x.makeDirs(dir); err != nil {
-			return nil, err
-		}
+	if err := x.makeDirs(path.Dir(rel)); err != nil {
+		return nil, err
 	}
 	return createAtomicFileIn(x.root, rel)
 }
@@ -495,10 +533,9 @@ func (x *extractor) setModTime(components []string, mtime time.Time) error {
 	return setModTime(x.root, rel, mtime)
 }
 
-func (x *extractor) skipIfExists(components []string, dispPath string) (bool, error) {
-	rel, _, err := hostSafeRelPath(components, x.windows)
-	if err != nil {
-		return false, err
+func (x *extractor) skipIfExists(rel, dispPath string) (bool, error) {
+	if x.root == nil {
+		return false, nil
 	}
 	if _, err := x.root.Lstat(rel); err == nil {
 		x.skip(dispPath, fmt.Sprintf("%s already exists", rel))
@@ -555,10 +592,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 	var dirTimes []dirTime
 
 	extractFile := func(e extractEntry, rel string, renamed bool) error {
-		if _, err := x.root.Lstat(rel); err == nil {
-			x.skip(e.path, fmt.Sprintf("%s already exists", rel))
-			return nil
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if skipped, err := x.skipIfExists(rel, e.path); skipped || err != nil {
 			return err
 		}
 		af, err := x.createAt(rel)
@@ -595,7 +629,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 		if x.full() {
 			break
 		}
-		if !x.wants(e.path) {
+		if !x.patterns.Match(e.path) {
 			continue
 		}
 		if e.skipReason != "" {

@@ -25,8 +25,8 @@ go install github.com/atdt/untib/cmd/untib@latest
 | `untib info <archive>` | Show backup type, slices, partitions, and volumes |
 | `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
 | `untib serve <archive>` | Serve a disk or partition image read-only over NBD |
-| `untib list <archive> [path...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
-| `untib extract <archive> [path...]` | Extract files from either |
+| `untib list <archive> [pattern...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
+| `untib extract <archive> [pattern...] -d <folder>` | Extract files from either |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 | `untib version` | Print the version string |
 
@@ -105,15 +105,28 @@ multi-core bulk reads.
 
 ```sh
 untib list backup.tib
-untib extract -C out backup.tib
-untib extract -C out backup.tib C:/Users/me/Documents
-untib extract -C out -match taxes backup.tib
+untib list backup.tib "*.jpg"
+untib extract backup.tib -d recovered
+untib extract backup.tib C:/Users/me/Documents -d recovered
+untib extract backup.tib "*taxes*" -d recovered
 ```
 
-Name files and folders by their paths as `list` prints them. A folder
-includes everything in it. `-match` instead selects every path that
-contains some text, ignoring case. Files keep their folders, and go into
-the current directory unless `-C` names another.
+`-d <folder>` chooses where to put the extracted files (it is required,
+and is created only when something matches).
+
+Patterns are optional and work the same way for `list` and `extract`:
+
+- Patterns match consecutive whole path components, ignoring case, with
+  `/` as the separator. A folder includes everything inside it.
+- `*` and `?` match within one name; `**` matches zero or more folders
+  (for example `"Users/me/**/*.pdf"`). Quote wildcards so the shell does
+  not expand them against local files (double quotes work in bash, zsh,
+  PowerShell, and Windows `cmd.exe`).
+- Without a leading `/`, a pattern matches starting at any depth. With a
+  leading `/`, it anchors to the path as `untib list` prints it (note
+  that macOS `.tibx` backups start with `root/` and Linux ones with a
+  device such as `sda1/`, so omit the leading `/` there). On disk images,
+  anchored patterns skip unrelated folders such as `Windows/`.
 
 This works for file-level backups and for NTFS, FAT and exFAT
 partitions in disk images. If a disk image has several partitions, pass
@@ -121,7 +134,7 @@ partitions in disk images. If a disk image has several partitions, pass
 
 ```sh
 untib list -partition 2 backup.tib
-untib extract -partition 2 -C out backup.tib Documents
+untib extract -partition 2 backup.tib /Users/me/Documents -d recovered
 ```
 
 If part of a disk image is damaged, `extract` reports the files and

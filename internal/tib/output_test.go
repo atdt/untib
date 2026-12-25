@@ -100,6 +100,75 @@ func TestExtractDoesNotFollowLinks(t *testing.T) {
 	}
 }
 
+func TestExtractLazyDest(t *testing.T) {
+	if _, err := newExtractor(ExtractOptions{}, false); err == nil {
+		t.Fatal("newExtractor with empty Dest succeeded, want error")
+	}
+
+	fileDest := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(fileDest, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newExtractor(ExtractOptions{Dest: fileDest}, false); err == nil {
+		t.Fatal("newExtractor with file Dest succeeded, want error")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		patterns *Patterns
+		entry    extractEntry
+		skipped  int
+	}{
+		{"no-match", mustPatterns(t, "nosuch"), fileEntry("a.txt", "x"), 0},
+		{"only-skipped", nil, extractEntry{path: "link", kind: "symlink", skipReason: "symbolic link"}, 1},
+	} {
+		dest := filepath.Join(t.TempDir(), tc.name)
+		x, err := newExtractor(ExtractOptions{Dest: dest, Patterns: tc.patterns}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := x.extractEntries(t.Context(), slices.Values([]extractEntry{tc.entry}))
+		if err := x.close(); err != nil {
+			t.Fatal(err)
+		}
+		if err != nil || sum.Skipped != tc.skipped {
+			t.Errorf("%s: sum=%+v err=%v", tc.name, sum, err)
+		}
+		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stat %s: got %v, want not found", dest, err)
+		}
+	}
+}
+
+func TestExtractDestinationSymlink(t *testing.T) {
+	realDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "link-dir")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+	x, err := newExtractor(ExtractOptions{Dest: linkDir}, false)
+	if err != nil {
+		t.Fatalf("newExtractor(symlink dir): %v", err)
+	}
+	if _, err := x.extractEntries(t.Context(), slices.Values([]extractEntry{fileEntry("ok.txt", "hi")})); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(realDir, "ok.txt")); err != nil || string(got) != "hi" {
+		t.Errorf("symlink dest file = (%q, %v), want %q", got, err, "hi")
+	}
+
+	broken := filepath.Join(t.TempDir(), "broken-link")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), broken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newExtractor(ExtractOptions{Dest: broken}, false); err == nil || !strings.Contains(err.Error(), "broken symbolic link") {
+		t.Errorf("newExtractor(broken symlink) = %v, want broken symbolic link error", err)
+	}
+}
+
 func TestIsLink(t *testing.T) {
 	for mode, want := range map[fs.FileMode]bool{
 		fs.ModeSymlink:                true,

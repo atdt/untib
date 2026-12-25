@@ -270,7 +270,6 @@ func (a *tibxArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[List
 		}
 		live := resolveTibxSliceItems(allItems, sl)
 		files, _ := resolveTibxFileItems(live)
-		matches := pathMatcher(opts.Match, opts.Paths)
 		for _, f := range files {
 			li := ListItem{
 				Kind: tibxItemKindName(f.entry.subtype),
@@ -278,7 +277,7 @@ func (a *tibxArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[List
 				Time: f.meta.mtime(),
 				Path: f.path,
 			}
-			if matches(f.path) && !yield(li, nil) {
+			if opts.Patterns.Match(f.path) && !yield(li, nil) {
 				return
 			}
 		}

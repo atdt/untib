@@ -206,9 +206,8 @@ type ListItem struct {
 // ListOptions controls file listing.
 type ListOptions struct {
 	Slice     int
-	Partition int    // disk images only; 0 means the only partition
-	Match     string // case-insensitive text that paths must contain
-	Paths     *PathSet
+	Partition int // disk images only; 0 means the only partition
+	Patterns  *Patterns
 	Password  PasswordFunc
 	Warn      WarnFunc
 	OnError   ErrorFunc
@@ -219,8 +218,7 @@ type ExtractOptions struct {
 	Dest          string
 	Slice         int
 	Partition     int // disk images only; 0 means the only partition
-	Match         string
-	Paths         *PathSet
+	Patterns      *Patterns
 	Limit         int // 0 means no limit
 	Password      PasswordFunc
 	OnExtract     func(path string)
