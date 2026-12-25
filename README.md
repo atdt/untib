@@ -15,7 +15,7 @@ Download a prebuilt binary for Linux, macOS, or Windows from
 from source with Go 1.26 or later:
 
 ```sh
-go install github.com/atdt/untib/cmd/untib@latest
+go install github.com/atdt/untib/cmd/untib@main
 ```
 
 ## Commands
