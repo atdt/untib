@@ -206,7 +206,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
-func (a *tibxArchive) resolveSlice(sliceNum int, pwFunc PasswordFunc, warn WarnFunc) ([]tibxItemEntry, uint32, error) {
+func (a *tibxArchive) resolveSlice(sliceNum int, pwFunc PasswordFunc, warn WarnFunc, onDefault SliceFunc) ([]tibxItemEntry, uint32, error) {
 	if _, err := a.store.ensureUnlocked(pwFunc, true); err != nil {
 		return nil, 0, err
 	}
@@ -223,6 +223,7 @@ func (a *tibxArchive) resolveSlice(sliceNum int, pwFunc PasswordFunc, warn WarnF
 	if err != nil {
 		return nil, 0, err
 	}
+	reportDefaultSlice(onDefault, sliceNum, len(sls))
 	return resolveTibxSliceItems(allItems, sl), sl.id, nil
 }
 
@@ -233,8 +234,8 @@ func (a *tibxArchive) checkFileScheme(partition int) error {
 	return rejectPartition(partition)
 }
 
-func (a *tibxArchive) openPartition(slice, partition int, pw PasswordFunc, warn WarnFunc) (fs.FS, error) {
-	disks, sliceID, err := a.resolveDisks(slice, pw, warn)
+func (a *tibxArchive) openPartition(slice, partition int, pw PasswordFunc, warn WarnFunc, onDefault SliceFunc) (fs.FS, error) {
+	disks, sliceID, err := a.resolveDisks(slice, pw, warn, onDefault)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +259,7 @@ func (a *tibxArchive) openPartition(slice, partition int, pw PasswordFunc, warn 
 func (a *tibxArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
 		if a.store.scheme == "disk" {
-			fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn)
+			fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice)
 			if err != nil {
 				yield(ListItem{}, err)
 				return
@@ -270,7 +271,7 @@ func (a *tibxArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[List
 			yield(ListItem{}, err)
 			return
 		}
-		live, _, err := a.resolveSlice(opts.Slice, opts.Password, opts.Warn)
+		live, _, err := a.resolveSlice(opts.Slice, opts.Password, opts.Warn, opts.OnDefaultSlice)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -334,7 +335,7 @@ func (a *tibxArchive) reportSkippedFileMeta(x *extractor, f tibxFileItem, sliceI
 
 func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
 	if a.store.scheme == "disk" {
-		fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn)
+		fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice)
 		if err != nil {
 			return ExtractSummary{}, err
 		}
@@ -343,7 +344,7 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 	if err := a.checkFileScheme(opts.Partition); err != nil {
 		return ExtractSummary{}, err
 	}
-	live, sliceID, err := a.resolveSlice(opts.Slice, opts.Password, opts.Warn)
+	live, sliceID, err := a.resolveSlice(opts.Slice, opts.Password, opts.Warn, opts.OnDefaultSlice)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
@@ -403,19 +404,19 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 	})
 }
 
-func (a *tibxArchive) prepareDiskLayout(sliceNum, diskNum, partNum int, sizeOverride *int64, pwFunc PasswordFunc, warn WarnFunc) (diskLayout, error) {
-	disks, sliceID, err := a.resolveDisks(sliceNum, pwFunc, warn)
+func (a *tibxArchive) prepareDiskLayout(sliceNum, diskNum, partNum int, sizeOverride *int64, pwFunc PasswordFunc, warn WarnFunc, onDefault SliceFunc) (diskLayout, error) {
+	disks, sliceID, err := a.resolveDisks(sliceNum, pwFunc, warn, onDefault)
 	if err != nil {
 		return diskLayout{}, err
 	}
 	return planTibxDisk(a.store, disks, sliceID, diskNum, partNum, sizeOverride)
 }
 
-func (a *tibxArchive) resolveDisks(sliceNum int, pwFunc PasswordFunc, warn WarnFunc) (disks []tibxDiskItem, sliceID uint32, err error) {
+func (a *tibxArchive) resolveDisks(sliceNum int, pwFunc PasswordFunc, warn WarnFunc, onDefault SliceFunc) (disks []tibxDiskItem, sliceID uint32, err error) {
 	if a.store.scheme != "disk" {
 		return nil, 0, errors.New("not a disk image")
 	}
-	live, sliceID, err := a.resolveSlice(sliceNum, pwFunc, warn)
+	live, sliceID, err := a.resolveSlice(sliceNum, pwFunc, warn, onDefault)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -424,7 +425,7 @@ func (a *tibxArchive) resolveDisks(sliceNum int, pwFunc PasswordFunc, warn WarnF
 }
 
 func (a *tibxArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	layout, err := a.prepareDiskLayout(opts.Slice, opts.Disk, opts.Partition, opts.Size, opts.Password, opts.Warn)
+	layout, err := a.prepareDiskLayout(opts.Slice, opts.Disk, opts.Partition, opts.Size, opts.Password, opts.Warn, opts.OnDefaultSlice)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
@@ -432,7 +433,7 @@ func (a *tibxArchive) Rebuild(ctx context.Context, opts RebuildOptions) (Rebuild
 }
 
 func (a *tibxArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
-	layout, err := a.prepareDiskLayout(opts.Slice, opts.Disk, opts.Partition, nil, opts.Password, opts.Warn)
+	layout, err := a.prepareDiskLayout(opts.Slice, opts.Disk, opts.Partition, nil, opts.Password, opts.Warn, opts.OnDefaultSlice)
 	if err != nil {
 		return nil, err
 	}

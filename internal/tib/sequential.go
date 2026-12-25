@@ -411,7 +411,7 @@ func scanSeqIndex(volumes []volume4468, requireSnapshots bool) (*seqIndex, error
 	return &seqIndex{sections: sections, snapshots: snapshots, incomplete: incomplete}, nil
 }
 
-func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, warnIncomplete bool) (*seqIndex, *seqSnapshot, error) {
+func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, onDefault SliceFunc, warnIncomplete bool) (*seqIndex, *seqSnapshot, error) {
 	idx, err := scanSeqIndex(a.volumes, sliceNum != 1)
 	if err != nil {
 		return nil, nil, err
@@ -426,6 +426,7 @@ func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, warnIncomplet
 	if err != nil {
 		return nil, nil, err
 	}
+	reportDefaultSlice(onDefault, sliceNum, len(idx.snapshots))
 	return idx, &snap, nil
 }
 
@@ -485,7 +486,7 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 			yield(ListItem{}, err)
 			return
 		}
-		_, snap, err := a.openSlice(opts.Slice, opts.Warn, true)
+		_, snap, err := a.openSlice(opts.Slice, opts.Warn, opts.OnDefaultSlice, true)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -524,7 +525,7 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 }
 
 func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
-	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, false)
+	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, nil, false)
 	if err != nil {
 		return VerifyReport{}, err
 	}
@@ -723,7 +724,7 @@ func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (E
 	if err := rejectPartition(opts.Partition); err != nil {
 		return ExtractSummary{}, err
 	}
-	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, true)
+	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, opts.OnDefaultSlice, true)
 	if err != nil {
 		return ExtractSummary{}, err
 	}

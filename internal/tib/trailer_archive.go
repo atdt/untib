@@ -132,8 +132,8 @@ func (a *trailerArchive) fileSlice(number int) (trailerSlice, bool, error) {
 	return s, s.form == formFile, err
 }
 
-func (a *trailerArchive) openPartition(slice, partition int, pw PasswordFunc, warn WarnFunc) (fs.FS, error) {
-	loaded, target, err := a.loadDiskSlicesFor(slice, 0, partition, pw)
+func (a *trailerArchive) openPartition(slice, partition int, pw PasswordFunc, warn WarnFunc, onDefault SliceFunc) (fs.FS, error) {
+	loaded, target, err := a.loadDiskSlicesFor(slice, 0, partition, pw, onDefault)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +587,7 @@ func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[L
 			return
 		}
 		if !isFile {
-			fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn)
+			fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice)
 			if err != nil {
 				yield(ListItem{}, err)
 				return
@@ -604,6 +604,7 @@ func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[L
 			yield(ListItem{}, err)
 			return
 		}
+		reportDefaultSlice(opts.OnDefaultSlice, opts.Slice, len(a.slices))
 		stopped := false
 		err = fs.forEachEntry(ctx, func(e winEntry) error {
 			isDir := e.flags&listingDirectoryFlag != 0
@@ -635,7 +636,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		return ExtractSummary{}, err
 	}
 	if !isFile {
-		fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn)
+		fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice)
 		if err != nil {
 			return ExtractSummary{}, err
 		}
@@ -648,6 +649,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 	if err != nil {
 		return ExtractSummary{}, err
 	}
+	reportDefaultSlice(opts.OnDefaultSlice, opts.Slice, len(a.slices))
 	if err := fs.validateListing(ctx); err != nil {
 		return ExtractSummary{}, err
 	}
@@ -851,7 +853,7 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 	return x.commit(af, path, e.timestamp())
 }
 
-func (a *trailerArchive) loadDiskSlicesFor(sliceNum, diskNum, partNum int, pw PasswordFunc) (loadedSectorArchive, int, error) {
+func (a *trailerArchive) loadDiskSlicesFor(sliceNum, diskNum, partNum int, pw PasswordFunc, onDefault SliceFunc) (loadedSectorArchive, int, error) {
 	if diskNum != 0 {
 		if partNum != 0 {
 			return loadedSectorArchive{}, 0, errors.New("cannot combine -disk and -partition")
@@ -860,7 +862,11 @@ func (a *trailerArchive) loadDiskSlicesFor(sliceNum, diskNum, partNum int, pw Pa
 	}
 	if a.isDiskOnly() {
 		loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), pw, true)
-		return loaded, sliceNum, err
+		if err != nil {
+			return loadedSectorArchive{}, 0, err
+		}
+		reportDefaultSlice(onDefault, sliceNum, len(loaded.slices))
+		return loaded, sliceNum, nil
 	}
 	s, err := pickSlice(a.slices, sliceNum)
 	if err != nil {
@@ -870,11 +876,15 @@ func (a *trailerArchive) loadDiskSlicesFor(sliceNum, diskNum, partNum int, pw Pa
 		return loadedSectorArchive{}, 0, errors.New("not a disk image")
 	}
 	loaded, err := loadSectorSlices(a.segs, []sliceBounds{{start: s.start, end: s.end}}, pw, true)
-	return loaded, 0, err
+	if err != nil {
+		return loadedSectorArchive{}, 0, err
+	}
+	reportDefaultSlice(onDefault, sliceNum, len(a.slices))
+	return loaded, 0, nil
 }
 
 func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password)
+	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password, opts.OnDefaultSlice)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
@@ -883,7 +893,7 @@ func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (Rebu
 }
 
 func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
-	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password)
+	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password, opts.OnDefaultSlice)
 	if err != nil {
 		return nil, err
 	}

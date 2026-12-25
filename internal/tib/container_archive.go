@@ -220,7 +220,7 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
-func (a *containerArchive) openSlice(slice, partition int, pw PasswordFunc, warn WarnFunc, needData bool) (*containerSlice, error) {
+func (a *containerArchive) openSlice(slice, partition int, pw PasswordFunc, warn WarnFunc, onDefault SliceFunc, needData bool) (*containerSlice, error) {
 	if err := rejectPartition(partition); err != nil {
 		return nil, err
 	}
@@ -238,12 +238,13 @@ func (a *containerArchive) openSlice(slice, partition int, pw PasswordFunc, warn
 	if slice == 0 && cat.incomplete {
 		warnf(warn, "ignoring %v", errUnterminatedSession)
 	}
+	reportDefaultSlice(onDefault, slice, len(cat.slices))
 	return sl, nil
 }
 
 func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, false)
+		sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice, false)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -267,7 +268,7 @@ func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[L
 }
 
 func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, true)
+	sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice, true)
 	if err != nil {
 		return ExtractSummary{}, err
 	}

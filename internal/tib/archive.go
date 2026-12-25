@@ -21,6 +21,16 @@ func StaticPassword(pw string) PasswordFunc {
 // WarnFunc receives non-fatal diagnostic messages.
 type WarnFunc func(message string)
 
+// SliceFunc receives the latest slice number when the archive has multiple
+// slices and the caller did not specify one.
+type SliceFunc func(number int)
+
+func reportDefaultSlice(fn SliceFunc, requested, count int) {
+	if fn != nil && requested == 0 && count > 1 {
+		fn(count)
+	}
+}
+
 // ProgressFunc receives periodic progress updates during a rebuild or
 // verification. Chunks are disk chunks or .tibx segments.
 type ProgressFunc func(doneChunks, totalChunks int, doneBytes, totalBytes int64, elapsed time.Duration)
@@ -200,29 +210,31 @@ type ListItem struct {
 
 // ListOptions controls file listing.
 type ListOptions struct {
-	Slice     int
-	Partition int // disk images only; 0 means the only partition
-	Patterns  *Patterns
-	Password  PasswordFunc
-	Warn      WarnFunc
-	OnError   ErrorFunc
+	Slice          int
+	Partition      int // disk images only; 0 means the only partition
+	Patterns       *Patterns
+	Password       PasswordFunc
+	Warn           WarnFunc
+	OnError        ErrorFunc
+	OnDefaultSlice SliceFunc
 }
 
 // ExtractOptions controls file extraction.
 type ExtractOptions struct {
-	Dest          string
-	Slice         int
-	Partition     int // disk images only; 0 means the only partition
-	Patterns      *Patterns
-	Limit         int // 0 means no limit
-	Password      PasswordFunc
-	OnExtract     func(path string, size int64)
-	OnSkip        func(path, reason string)
-	OnExisting    func(path string, differs bool) // files that existed before the run; OnSkip omits them
-	OnNamedStream func(path, name string)
-	OnXattr       func(path, name string)
-	OnError       ErrorFunc
-	Warn          WarnFunc
+	Dest           string
+	Slice          int
+	Partition      int // disk images only; 0 means the only partition
+	Patterns       *Patterns
+	Limit          int // 0 means no limit
+	Password       PasswordFunc
+	OnExtract      func(path string, size int64)
+	OnSkip         func(path, reason string)
+	OnExisting     func(path string, differs bool) // files that existed before the run; OnSkip omits them
+	OnNamedStream  func(path, name string)
+	OnXattr        func(path, name string)
+	OnError        ErrorFunc
+	Warn           WarnFunc
+	OnDefaultSlice SliceFunc
 }
 
 // ExtractSummary reports extraction counts.
@@ -238,24 +250,26 @@ type ExtractSummary struct {
 
 // DiskOptions controls random-access reads over a disk or partition image.
 type DiskOptions struct {
-	Slice     int
-	Disk      int
-	Partition int
-	Password  PasswordFunc
-	Warn      WarnFunc
+	Slice          int
+	Disk           int
+	Partition      int
+	Password       PasswordFunc
+	Warn           WarnFunc
+	OnDefaultSlice SliceFunc
 }
 
 // RebuildOptions controls disk or partition image reconstruction.
 type RebuildOptions struct {
-	Output    string
-	Slice     int
-	Disk      int
-	Partition int
-	Size      *int64 // non-nil to supply a missing image size (disables GPT reconstruction)
-	Jobs      int    // <= 1 runs sequentially
-	Password  PasswordFunc
-	Warn      WarnFunc
-	Progress  ProgressFunc
+	Output         string
+	Slice          int
+	Disk           int
+	Partition      int
+	Size           *int64 // non-nil to supply a missing image size (disables GPT reconstruction)
+	Jobs           int    // <= 1 runs sequentially
+	Password       PasswordFunc
+	Warn           WarnFunc
+	Progress       ProgressFunc
+	OnDefaultSlice SliceFunc
 }
 
 // RebuildSummary reports the rebuilt image's logical size and non-zero bytes written.

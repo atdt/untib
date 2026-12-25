@@ -458,6 +458,10 @@ func (a *app) warnFunc() tib.WarnFunc {
 	}
 }
 
+func (a *app) printDefaultSlice(number int) {
+	fmt.Fprintf(a.stderr, "reading slice %d (latest)\n", number)
+}
+
 // startStatus sends later output through the status line, so that they do not
 // overwrite each other. The caller must stop it.
 func (a *app) startStatus() *statusLine {
@@ -716,7 +720,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs.notes = patternHelp
 	var sliceNum, partNum, limit int
 	var exactBytes bool
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
 	fs.IntVar(&partNum, "partition", 0, partitionUsage)
 	fs.IntVar(&limit, "limit", 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
@@ -756,12 +760,13 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	count := 0
 	failed := readErrors{app: a}
 	for item, err := range arch.List(ctx, tib.ListOptions{
-		Slice:     sliceNum,
-		Partition: partNum,
-		Patterns:  patterns,
-		Password:  pwFunc,
-		Warn:      a.warnFunc(),
-		OnError:   failed.report,
+		Slice:          sliceNum,
+		Partition:      partNum,
+		Patterns:       patterns,
+		Password:       pwFunc,
+		Warn:           a.warnFunc(),
+		OnDefaultSlice: a.printDefaultSlice,
+		OnError:        failed.report,
 	}) {
 		if err != nil {
 			return describePartitions(err)
@@ -800,7 +805,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	var dest string
 	fs.StringVar(&dest, "d", "", "extract into this `folder`, creating it if needed (required)")
 	var verbose bool
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
 	fs.IntVar(&partNum, "partition", 0, partitionUsage)
 	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, existing file, skipped alternate data stream, and skipped extended attribute")
@@ -838,14 +843,15 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 	failed := readErrors{app: a}
 	opts := tib.ExtractOptions{
-		Dest:      dest,
-		Slice:     sliceNum,
-		Partition: partNum,
-		Patterns:  patterns,
-		Limit:     limit,
-		Password:  pwFunc,
-		Warn:      a.warnFunc(),
-		OnError:   failed.report,
+		Dest:           dest,
+		Slice:          sliceNum,
+		Partition:      partNum,
+		Patterns:       patterns,
+		Limit:          limit,
+		Password:       pwFunc,
+		Warn:           a.warnFunc(),
+		OnDefaultSlice: a.printDefaultSlice,
+		OnError:        failed.report,
 		OnSkip: func(path, reason string) {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
 		},
@@ -927,7 +933,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <image>")
 	var sliceNum, diskNum, partNum, jobs int
 	var mapOff, mapEnd, sizeFlag numFlag
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
 	fs.IntVar(&diskNum, "disk", 0, "rebuild only disk N from 'untib info' (.tibx only)")
 	fs.IntVar(&partNum, "partition", 0, "rebuild only partition N from 'untib info'")
 	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
@@ -960,13 +966,14 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	status := a.startStatus()
 	defer status.stop()
 	opts := tib.RebuildOptions{
-		Output:    pos[1],
-		Slice:     sliceNum,
-		Disk:      diskNum,
-		Partition: partNum,
-		Jobs:      jobs,
-		Warn:      a.warnFunc(),
-		Progress:  progressFunc(status),
+		Output:         pos[1],
+		Slice:          sliceNum,
+		Disk:           diskNum,
+		Partition:      partNum,
+		Jobs:           jobs,
+		Warn:           a.warnFunc(),
+		OnDefaultSlice: a.printDefaultSlice,
+		Progress:       progressFunc(status),
 	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)
@@ -1005,7 +1012,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	var listenAddr string
 	var sliceNum, diskNum, partNum int
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: last)")
+	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
 	fs.IntVar(&diskNum, "disk", 0, "serve only disk N from 'untib info' (.tibx only)")
 	fs.IntVar(&partNum, "partition", 0, "serve only partition N from 'untib info'")
 
@@ -1031,11 +1038,12 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	defer da.Close()
 
 	disk, err := da.OpenDisk(tib.DiskOptions{
-		Slice:     sliceNum,
-		Disk:      diskNum,
-		Partition: partNum,
-		Password:  pwFunc,
-		Warn:      a.warnFunc(),
+		Slice:          sliceNum,
+		Disk:           diskNum,
+		Partition:      partNum,
+		Password:       pwFunc,
+		Warn:           a.warnFunc(),
+		OnDefaultSlice: a.printDefaultSlice,
 	})
 	if err != nil {
 		return err

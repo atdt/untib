@@ -1079,6 +1079,44 @@ func TestCLIExistingFiles(t *testing.T) {
 	}
 }
 
+func TestCLIDefaultSlice(t *testing.T) {
+	fix := fixturesDir(t)
+	const (
+		latest2 = "reading slice 2 (latest)\n"
+		latest3 = "reading slice 3 (latest)\n"
+	)
+	for _, tc := range []struct {
+		archive string
+		args    []string
+		want    string
+	}{
+		{"tibx-windows-files.tibx", []string{"list"}, latest3},
+		{"tibx-windows-files.tibx", []string{"extract", "-d", t.TempDir()}, latest3},
+		{"tibx-windows-files.tibx", []string{"list", "-slice", "3"}, ""},
+		{"tibx-windows-files.tibx", []string{"verify"}, ""},
+		{"tibx-mbr-disk-incremental.tibx", []string{"rebuild", filepath.Join(t.TempDir(), "tibx.img")}, latest3},
+		{"mac-files-chain-3slices.tib", []string{"list"}, latest3},
+		{"files-incremental.tib", []string{"list"}, latest2},
+		{"files-incremental.tib", []string{"extract", "-d", t.TempDir()}, latest2},
+		{"files-4468-incremental.tib", []string{"list"}, latest2},
+		{"whole-disk-incremental.tib", []string{"rebuild", filepath.Join(t.TempDir(), "tib.img")}, latest2},
+		{"files.tib", []string{"list"}, ""},
+	} {
+		// The archive precedes the other operands, such as rebuild's image path.
+		args := append([]string{tc.args[0], filepath.Join(fix, tc.archive)}, tc.args[1:]...)
+		code, _, errOut := runCLI("", nil, args...)
+		var got string
+		for line := range strings.Lines(errOut) {
+			if strings.HasPrefix(line, "reading slice ") {
+				got += line
+			}
+		}
+		if code != 0 || got != tc.want {
+			t.Errorf("%s %q: code=%d, slice message %q, want %q\n%s", tc.archive, tc.args, code, got, tc.want, errOut)
+		}
+	}
+}
+
 // TestCLIDamagedImage checks the summary and exit status after a partial
 // recovery.
 func TestCLIDamagedImage(t *testing.T) {

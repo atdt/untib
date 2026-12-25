@@ -153,8 +153,9 @@ backup.
 ## Options
 
 - **Incremental chains:** `list`, `extract`, `rebuild`, and `serve` read
-  the latest slice by default. Pass `-slice N` (from `untib info`) to
-  read an earlier slice.
+  the latest slice by default and, if the archive has more than one, print
+  its number to stderr. Pass `-slice N` (from `untib info`) to read an
+  earlier slice.
 - **Passwords:** For non-interactive use, set `UNTIB_PASSWORD`, pass
   `-password-file PATH` (`-` reads stdin), or pass `-password PASSWORD`.
 
