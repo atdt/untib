@@ -637,8 +637,7 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 	}
 
 	// Apply directory timestamps bottom-up so child writes do not overwrite them.
-	for i := len(dirTimes) - 1; i >= 0; i-- {
-		dt := dirTimes[i]
+	for _, dt := range slices.Backward(dirTimes) {
 		if err := setModTime(x.root, dt.rel, dt.mtime); err != nil {
 			warnf(x.warn, "%s: modification time not set: %v", dt.path, err)
 		}

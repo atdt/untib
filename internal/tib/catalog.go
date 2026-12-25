@@ -308,8 +308,7 @@ func (b *catalogBuilder) resolveChildren(nodeID uint64) ([]uint64, error) {
 		cur = priorID
 	}
 
-	for i := len(chain) - 1; i >= 0; i-- {
-		id := chain[i]
+	for _, id := range slices.Backward(chain) {
 		var base []uint64
 		if priorID, hasPrior := b.priorLink[id]; hasPrior {
 			base = b.resolvedKids[priorID]

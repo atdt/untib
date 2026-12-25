@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -540,9 +541,7 @@ func TestTibxFileManifests(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%q stream %d parse: %v", want.Path, sid, err)
 						}
-						for k, v := range ws.ads {
-							gotADS[k] = v
-						}
+						maps.Copy(gotADS, ws.ads)
 						if ws.hasReparse {
 							gotReparse = ws.reparse
 						}

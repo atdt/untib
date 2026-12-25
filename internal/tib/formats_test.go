@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -356,8 +357,7 @@ func TestSequentialSnapshotExtractLimit(t *testing.T) {
 	cat = binary.LittleEndian.AppendUint32(cat, 1)
 	cat = binary.LittleEndian.AppendUint32(cat, 1)
 	cat = append(cat, make([]byte, 16)...)
-	for i := len(catEntries) - 1; i >= 0; i-- {
-		ce := catEntries[i]
+	for _, ce := range slices.Backward(catEntries) {
 		u := encodeUTF16LEBytes(ce.name)
 		for range 2 {
 			cat = binary.LittleEndian.AppendUint32(cat, uint32(len(u)/2))
