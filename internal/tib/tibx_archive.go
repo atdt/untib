@@ -351,6 +351,7 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 		return ExtractSummary{}, err
 	}
 	defer x.close()
+	x.keepGoing = true
 
 	return x.extractEntries(ctx, func(yield func(extractEntry) bool) {
 		for _, f := range files {
@@ -379,7 +380,7 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 					}
 					sm, err := a.store.openStream(s0, sliceID)
 					if err != nil {
-						return err
+						return sourceError{err}
 					}
 					return sm.writeToFile(ctx, dst)
 				}

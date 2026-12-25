@@ -281,7 +281,7 @@ func (s *tibxStream) writeToFile(ctx context.Context, f *os.File) error {
 		}
 		data, err := s.runData(r)
 		if err != nil {
-			return err
+			return sourceError{err}
 		}
 		if _, err := f.WriteAt(data, r.start); err != nil {
 			return err

@@ -1919,3 +1919,66 @@ func TestTibxPayloadDecryption(t *testing.T) {
 		})
 	}
 }
+
+// Damaging any one page either stops extraction before the first file, or
+// affects only the files that it reports.
+func TestTibxExtractDamagedFiles(t *testing.T) {
+	const name = "tibx-linux-files.tibx"
+	src := filepath.Join(fixturesDir(t), name)
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodDir := t.TempDir()
+	good, err := openArchive(t, src).Extract(t.Context(), ExtractOptions{Dest: goodDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := hashTree(t, goodDir)
+
+	partial := 0
+	for page := 1; page < len(raw)/tibxPageSize; page++ {
+		damaged := bytes.Clone(raw)
+		for i := range 64 {
+			damaged[page*tibxPageSize+100+i] ^= 0xa5
+		}
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, damaged, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		arch, err := Open(path)
+		if err != nil {
+			continue
+		}
+		dest := t.TempDir()
+		reported := 0
+		sum, err := arch.Extract(t.Context(), ExtractOptions{
+			Dest: dest,
+			// Without the last commit record, the latest slice is an older one.
+			Slice:   3,
+			OnError: func(string, error) { reported++ },
+		})
+		arch.Close()
+		if err != nil {
+			if sum != (ExtractSummary{}) {
+				t.Errorf("page %d: stopped after %d files: %v", page, sum.Extracted, err)
+			}
+			continue
+		}
+		// A file that is skipped for a name conflict can fail instead.
+		if sum.Failed != reported || sum.Extracted+sum.Skipped+sum.Failed != good.Extracted+good.Skipped {
+			t.Errorf("page %d: got %+v with %d reported, undamaged %+v", page, sum, reported, good)
+		}
+		for p, h := range hashTree(t, dest) {
+			if want[p] != h {
+				t.Errorf("page %d: %s has wrong contents", page, p)
+			}
+		}
+		if sum.Failed > 0 && sum.Extracted > 0 {
+			partial++
+		}
+	}
+	if partial == 0 {
+		t.Error("no damaged page affected only some of the files")
+	}
+}

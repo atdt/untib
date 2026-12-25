@@ -24,8 +24,8 @@ type WarnFunc func(message string)
 // ProgressFunc receives periodic progress updates during disk rebuilds.
 type ProgressFunc func(doneChunks, totalChunks int, doneBytes, totalBytes int64, elapsed time.Duration)
 
-// ErrorFunc receives an error that affected one path of a disk image. Listing
-// or extraction then continues.
+// ErrorFunc receives an error that affected one path. Listing or extraction
+// then continues.
 type ErrorFunc func(path string, err error)
 
 // reportError falls back to warn if fn is nil.
