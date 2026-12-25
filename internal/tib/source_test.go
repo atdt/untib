@@ -51,13 +51,11 @@ var (
 		{12936, 13039, "free NTFS clusters 1361-1373 holding stale data"},
 		{14335, 14335, "NTFS backup boot sector"},
 		{14372, 14373, "ext4 block bitmap"},
-		{14404, 14405, "ext4 inode bitmap"},
 	}
 	tibxGPTOmitted = []omitted{
 		{12936, 13039, "free NTFS clusters 1361-1373 holding stale data"},
 		{14335, 14335, "NTFS backup boot sector"},
 		{14372, 14373, "ext4 block bitmap"},
-		{14404, 14405, "ext4 inode bitmap"},
 	}
 	mbrNoPart2Omitted = []omitted{
 		{18494, 18494, "NTFS backup boot sector"},

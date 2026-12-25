@@ -25,6 +25,8 @@ const (
 	tagUncompressed  uint16 = 0x63
 	tagIndexed64     uint16 = 0xC7
 	tagEncryption    uint16 = 0xC9
+	tagInodeBits     uint16 = 0xCC
+	tagInodeBitsLen  uint16 = 0xCD
 	tagWidePerChunkA uint16 = 0xFA
 	tagWidePerChunkB uint16 = 0xF4
 )
@@ -73,6 +75,7 @@ type SliceMap struct {
 	DiskDescriptor
 	MapOffset int64
 	MapEnd    int64
+	tags      map[uint16][]byte
 }
 
 // sectorSlice holds one slice's timestamp and disk/partition maps.
@@ -113,7 +116,14 @@ func parseSliceMap(tags map[uint16][]byte) (SliceMap, bool, error) {
 		DiskDescriptor: desc,
 		MapOffset:      int64(offset),
 		MapEnd:         mapEnd,
+		tags:           tags,
 	}, true, nil
+}
+
+func (m SliceMap) inodeBitmapReader(r io.ReaderAt) func() ([]byte, error) {
+	return func() ([]byte, error) {
+		return readTaggedRange(r, m.tags, tagInodeBits, tagInodeBitsLen, "inode bitmap")
+	}
 }
 
 func parseSliceDirectory(data []byte) ([]sectorSlice, error) {

@@ -79,7 +79,8 @@ includes the count itself.
 | 0xa0 | UUID, interpreted in the context of the record |
 | 0xcb | UTF-16LE volume label, taking precedence over tag `0x22` |
 | 0xe9 | Marks an auxiliary non-partition record |
-| 0x5d/0x5e, 0x93/0x94, 0xcc/0xcd | Offset and length of undecoded blobs |
+| 0xcc/0xcd | On ext2, ext3 and ext4 partitions, stream offset and length of the [inode bitmap](#locating-the-map). Unknown on NTFS partitions |
+| 0x5d/0x5e, 0x93/0x94 | Offset and length of undecoded blobs |
 
 A UTF-16LE label in tag `0x22` or `0xcb` can omit the high byte of
 its last code unit when that byte is zero. If the value has odd
@@ -284,6 +285,15 @@ The last four data bytes of each slice identify its contents.
      leaving those sectors zeroed. If any FAT after the first is
      entirely zero, copy the first FAT over it. Skip this when FAT32
      mirroring is disabled (bit 7 of `BPB_ExtFlags`).
+   - **ext inode bitmaps.** Images of ext2, ext3 and ext4 volumes can
+     omit the inode bitmap blocks, leaving them zeroed. Tags `0xcc` and
+     `0xcd` of the partition record are then the offset and length of an
+     uncompressed copy of the bitmaps. The copy is the concatenation of
+     every group's bitmap (`s_inodes_per_group / 8` bytes each), in
+     group order. Zero bytes at the end of the copy are omitted. Copy
+     each group's part over its inode bitmap block and fill the rest of
+     the block with `0xff`. Skip groups marked `INODE_UNINIT` (bit 0 of
+     `bg_flags`).
 
 #### Chunk map header
 
@@ -337,7 +347,8 @@ as zeros. Images can omit redundant filesystem structures (such as the
 NTFS backup boot sector and secondary FAT copies), free blocks, and
 excluded files like `pagefile.sys`, so those regions read as zeros in
 rebuilt images. Some archives also omit the NTFS `$LogFile` and the
-ext4 block and inode bitmaps.
+ext2, ext3 and ext4 block bitmaps, inode bitmaps and unused inode table
+blocks.
 
 ### File-level backups
 

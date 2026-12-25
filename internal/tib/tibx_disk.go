@@ -289,9 +289,10 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 			return diskLayout{}, fmt.Errorf("%s: %w", p.entry.rawPath, err)
 		}
 		layers = append(layers, diskLayer{
-			offset: start,
-			size:   partSize,
-			src:    partStream,
+			offset:      start,
+			size:        partSize,
+			src:         partStream,
+			inodeBitmap: d.inodeBitmapReader(p.entry),
 		})
 	}
 
@@ -311,6 +312,20 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 		layers:     layers,
 		wantGPT:    sizeOverride == nil,
 	}, nil
+}
+
+func (d *tibxDiskImage) inodeBitmapReader(e tibxItemEntry) func() ([]byte, error) {
+	return func() ([]byte, error) {
+		s4, ok := e.stream(4)
+		if !ok {
+			return nil, nil
+		}
+		st, err := d.store.openStream(s4, d.sliceID)
+		if err != nil {
+			return nil, err
+		}
+		return st.readAll(defaultMaxRecordSize)
+	}
 }
 
 func (d *tibxDiskImage) partLayout(part tibxPartItem, sizeOverride *int64) (diskLayout, error) {
@@ -334,9 +349,10 @@ func (d *tibxDiskImage) partLayout(part tibxPartItem, sizeOverride *int64) (disk
 		size:       size,
 		sectorSize: part.desc.SectorSize,
 		layers: []diskLayer{{
-			offset: 0,
-			size:   size,
-			src:    stream,
+			offset:      0,
+			size:        size,
+			src:         stream,
+			inodeBitmap: d.inodeBitmapReader(part.entry),
 		}},
 		wantGPT: false,
 	}, nil

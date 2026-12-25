@@ -240,6 +240,7 @@ func (s *diskSlice) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSu
 type Disk struct {
 	layout     diskLayout
 	fatMirrors []fatMirror
+	extBitmaps []extInodeBitmap
 	gptOffset  int64
 	gptPatch   []byte
 }
@@ -254,6 +255,7 @@ func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
 	}
 	d := &Disk{layout: layout}
 	d.fatMirrors = findFATMirrors(d, layout.layers, warn)
+	d.extBitmaps = findExtInodeBitmaps(d, layout.layers, warn)
 	if layout.wantGPT {
 		warnMissingPartitionTable(d, layout, warn)
 		off, patch, err := backupGPT(d, layout.sectorSize, layout.size, warn)
@@ -333,8 +335,14 @@ func (d *Disk) ReadAt(p []byte, off int64) (int, error) {
 		}
 	}
 
+	sw := &sliceWriterAt{dst: dstBuf, base: off}
+	for _, b := range d.extBitmaps {
+		if b.offset < off+int64(n) && off < b.offset+b.blockSize {
+			_, _ = sw.WriteAt(b.block(), b.offset)
+		}
+	}
+
 	if len(d.gptPatch) > 0 {
-		sw := &sliceWriterAt{dst: dstBuf, base: off}
 		_, _ = sw.WriteAt(d.gptPatch, d.gptOffset)
 	}
 	return n, eofErr

@@ -83,30 +83,37 @@ func readSectorTrailer(r io.ReaderAt, end, sliceSize int64) (map[uint16][]byte, 
 	return readTags(buf)
 }
 
-func sliceDirsFromTags(r io.ReaderAt, tags map[uint16][]byte) ([]sectorSlice, error) {
-	if len(tags) == 0 {
-		return nil, nil
-	}
-	off, okOff, err := tagUint(tags, tagOffset)
+// readTaggedRange reads the bytes located by a pair of offset and length tags.
+// It returns nil if either tag is absent or the length is 0.
+func readTaggedRange(r io.ReaderAt, tags map[uint16][]byte, offTag, lenTag uint16, what string) ([]byte, error) {
+	off, okOff, err := tagUint(tags, offTag)
 	if err != nil {
-		return nil, fmt.Errorf("slice directory trailer: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	length, okLen, err := tagUint(tags, tagLength)
+	length, okLen, err := tagUint(tags, lenTag)
 	if err != nil {
-		return nil, fmt.Errorf("slice directory trailer: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if !okOff || !okLen || length == 0 {
 		return nil, nil
 	}
 	if length > uint64(defaultMaxRecordSize) {
-		return nil, fmt.Errorf("slice directory at 0x%x exceeds %d-byte limit", off, defaultMaxRecordSize)
+		return nil, fmt.Errorf("%s at 0x%x exceeds %d-byte limit", what, off, defaultMaxRecordSize)
 	}
 	if _, ok := checkedAddInt64(off, length); !ok {
-		return nil, fmt.Errorf("slice directory range 0x%x+0x%x overflows", off, length)
+		return nil, fmt.Errorf("%s range 0x%x+0x%x overflows", what, off, length)
 	}
 	buf := make([]byte, length)
 	if err := readFullAt(r, buf, int64(off)); err != nil {
-		return nil, fmt.Errorf("slice directory at 0x%x: %w", off, err)
+		return nil, fmt.Errorf("%s at 0x%x: %w", what, off, err)
+	}
+	return buf, nil
+}
+
+func sliceDirsFromTags(r io.ReaderAt, tags map[uint16][]byte) ([]sectorSlice, error) {
+	buf, err := readTaggedRange(r, tags, tagOffset, tagLength, "slice directory")
+	if err != nil {
+		return nil, err
 	}
 	return parseSliceDirectory(buf)
 }
@@ -432,6 +439,9 @@ type diskLayer struct {
 	offset int64
 	size   int64
 	src    diskLayerSource
+	// inodeBitmap reads the ext inode bitmaps stored apart from src. It can
+	// be nil or return no data.
+	inodeBitmap func() ([]byte, error)
 }
 
 // diskLayout holds the resolved image geometry and layers in rebuild order
@@ -521,7 +531,7 @@ func planSectorLayout(
 	}
 
 	layers := make([]diskLayer, 0, 1+len(placed))
-	layers = append(layers, diskLayer{offset: 0, size: size, src: newChunkMapLayer(r, m, size)})
+	layers = append(layers, diskLayer{offset: 0, size: size, src: newChunkMapLayer(r, m, size), inodeBitmap: base.inodeBitmapReader(r)})
 	for _, item := range placed {
 		pm, err := loadChunkMap(r, item.part.MapOffset, item.part.MapEnd)
 		if err != nil {
@@ -530,7 +540,12 @@ func planSectorLayout(
 		if err := checkChunks(pm, item.part.Size, item.part.Partition); err != nil {
 			return diskLayout{}, err
 		}
-		layers = append(layers, diskLayer{offset: item.offset, size: item.part.Size, src: newChunkMapLayer(r, pm, item.part.Size)})
+		layers = append(layers, diskLayer{
+			offset:      item.offset,
+			size:        item.part.Size,
+			src:         newChunkMapLayer(r, pm, item.part.Size),
+			inodeBitmap: item.part.inodeBitmapReader(r),
+		})
 	}
 	return diskLayout{
 		size:       size,
@@ -620,6 +635,11 @@ func rebuildDiskLayout(
 	}
 	if err := restoreFATMirrors(cw, layout.layers, warn); err != nil {
 		return RebuildSummary{}, err
+	}
+	for _, b := range findExtInodeBitmaps(cw, layout.layers, warn) {
+		if _, err := cw.WriteAt(b.block(), b.offset); err != nil {
+			return RebuildSummary{}, err
+		}
 	}
 	if layout.wantGPT {
 		warnMissingPartitionTable(cw, layout, warn)

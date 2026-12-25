@@ -644,8 +644,10 @@ leading `u16` record-length prefix.
     blocks in incremental slices) read as zeros via the extent map.
   - **Stream 1:** partition tags.
   - **Streams 2+:** auxiliary filesystem bitmaps and metadata present in
-    filesystem-aware backups (absent in sector-by-sector backups);
-    not needed for reading or reconstructing partition images.
+    filesystem-aware backups (absent in sector-by-sector backups).
+    Stream 4 of an ext2, ext3 or ext4 partition is a copy of its inode
+    bitmaps. It can be absent. No other stream numbered 2 or higher is
+    needed for reading or reconstructing partition images.
 
 Key tags in stream 1 (in addition to the filesystem and partition tags
 in [TIB_FORMAT.md](TIB_FORMAT.md#disk-and-partition-parameters)):
@@ -689,6 +691,11 @@ To reconstruct disk `diskN` at slice *S*:
    (same rule as [TIB_FORMAT.md](TIB_FORMAT.md#locating-the-map)).
 6. **Secondary FATs:** images of FAT volumes can omit the second FAT.
    Fill it from the first FAT (same rule as
+   [TIB_FORMAT.md](TIB_FORMAT.md#locating-the-map)). This also applies
+   when reconstructing a single partition.
+7. **ext inode bitmaps:** images of ext2, ext3 and ext4 volumes can omit
+   the inode bitmap blocks. Fill them from stream 4 of `diskN/partM`
+   (same layout and rule as
    [TIB_FORMAT.md](TIB_FORMAT.md#locating-the-map)). This also applies
    when reconstructing a single partition.
 

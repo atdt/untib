@@ -453,8 +453,8 @@ func TestDiskKDFs(t *testing.T) {
 		slice      int
 		wantSHA256 string
 	}{
-		{"aes256-pbkdf2-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, "539231da4cbb081acbe217e5fab5738e9392aec5f487e569883d1a01313edefd"},
-		{"gost-pbkdf2", "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, "c4de76aaeabbc1e1a3e2eee3c189564a057504941f72b88aed5ced6cc1742f38"},
+		{"aes256-pbkdf2-inc", "windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, "e37349f6989ab59e3ab45a613c9251abfe4ea0ce1faf3c92581f0b1c9f0cfd9c"},
+		{"gost-pbkdf2", "windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, "f9cec24debf6c2ff23708eb67752e29bf5e2c3c29627d20d425c5119208e02ff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "gost-pbkdf2" && testing.Short() {
