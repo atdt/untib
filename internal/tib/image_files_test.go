@@ -525,3 +525,45 @@ func TestChunkCache(t *testing.T) {
 		}
 	}
 }
+
+func TestOnExtractSize(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		partition int
+	}{
+		{"files.tib", 0},
+		{"files-4468.tib", 0},
+		{"mac-files-incremental.tib", 0},
+		{"tibx-mbr-disk-incremental.tibx", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := t.TempDir()
+			var total int64
+			sum, err := openArchive(t, filepath.Join(fixturesDir(t), tc.name)).Extract(t.Context(), ExtractOptions{
+				Dest:      dest,
+				Partition: tc.partition,
+				OnExtract: func(_ string, size int64) { total += size },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want int64
+			err = filepath.WalkDir(dest, func(_ string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				info, err := d.Info()
+				if err == nil {
+					want += info.Size()
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum.Extracted == 0 || want == 0 || total != want {
+				t.Errorf("extracted %d files, reported %d bytes, want %d", sum.Extracted, total, want)
+			}
+		})
+	}
+}

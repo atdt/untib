@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const progressInterval = 2 * time.Second
+const progressInterval = 100 * time.Millisecond
 
 // parallelDo runs fn(0..n-1) across up to jobs goroutines, stopping early on
 // context cancellation or the first error.

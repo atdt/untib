@@ -103,24 +103,38 @@ type app struct {
 	isTTY    func() bool
 	readPass func(ctx context.Context, prompt string) (string, error)
 	getenv   func(string) string
+	// termWidth returns the columns of stderr, or 0 if it is not a terminal.
+	termWidth func() int
 }
 
 func defaultApp() *app {
-	return &app{
+	a := new(app)
+	*a = app{
 		stdin:  os.Stdin,
 		stdout: os.Stdout,
 		stderr: os.Stderr,
 		isTTY:  func() bool { return term.IsTerminal(int(os.Stdin.Fd())) },
 		readPass: func(ctx context.Context, prompt string) (string, error) {
 			fd := int(os.Stdin.Fd())
-			return readPassword(ctx, prompt, os.Stderr,
+			return readPassword(ctx, prompt, a.stderr,
 				func() (*term.State, error) { return term.GetState(fd) },
 				func(s *term.State) error { return term.Restore(fd, s) },
 				func() ([]byte, error) { return term.ReadPassword(fd) },
 			)
 		},
 		getenv: os.Getenv,
+		termWidth: func() int {
+			if os.Getenv("TERM") == "dumb" {
+				return 0
+			}
+			width, _, err := term.GetSize(int(os.Stderr.Fd()))
+			if err != nil {
+				return 0
+			}
+			return width
+		},
 	}
+	return a
 }
 
 // readPassword prompts on stderr and reads a password, returning promptly with
@@ -444,9 +458,24 @@ func (a *app) warnFunc() tib.WarnFunc {
 	}
 }
 
-func (a *app) progressFunc() tib.ProgressFunc {
+// startStatus sends later output through the status line, so that they do not
+// overwrite each other. The caller must stop it.
+func (a *app) startStatus() *statusLine {
+	s := &statusLine{stderr: a.stderr, width: a.termWidth, done: make(chan struct{})}
+	if s.width == nil {
+		s.width = func() int { return 0 }
+	}
+	a.stdout = statusWriter{s, a.stdout}
+	a.stderr = statusWriter{s, a.stderr}
+	if s.width() > 0 {
+		go s.spin()
+	}
+	return s
+}
+
+func progressFunc(status *statusLine) tib.ProgressFunc {
 	return func(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) {
-		fmt.Fprintln(a.stderr, formatProgress(done, total, doneBytes, totalBytes, elapsed))
+		status.update(time.Now(), formatProgress(done, total, doneBytes, totalBytes, elapsed))
 	}
 }
 
@@ -666,13 +695,15 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	}
 	defer arch.Close()
 
+	status := a.startStatus()
 	rep, err := arch.Verify(ctx, tib.VerifyOptions{
 		Slice:    sliceNum,
 		Jobs:     jobs,
 		Password: pwFunc,
 		Warn:     a.warnFunc(),
-		Progress: a.progressFunc(),
+		Progress: progressFunc(status),
 	})
+	status.stop()
 	if err != nil {
 		return err
 	}
@@ -819,10 +850,21 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
 		},
 	}
-	if verbose {
-		opts.OnExtract = func(path string) {
+	status := a.startStatus()
+	var extracted int
+	var written int64
+	showCount := func() {
+		status.update(time.Now(), fmt.Sprintf("extracted files: %d, %s", extracted, formatSize(written)))
+	}
+	opts.OnExtract = func(path string, size int64) {
+		if verbose {
 			fmt.Fprintf(a.stdout, "extract %s\n", printable(path))
 		}
+		extracted++
+		written += size
+		showCount()
+	}
+	if verbose {
 		opts.OnExisting = func(path string, differs bool) {
 			reason := "already exists"
 			if differs {
@@ -837,7 +879,9 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.stderr, "warning: extended attribute %q of %s is not extracted\n", name, printable(path))
 		}
 	}
+	showCount()
 	sum, err := arch.Extract(ctx, opts)
+	status.stop()
 	if err != nil && sum == (tib.ExtractSummary{}) {
 		return describePartitions(err)
 	}
@@ -913,6 +957,8 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		return errors.New("cannot combine -map-offset/-map-end with -slice, -disk, or -partition")
 	}
 
+	status := a.startStatus()
+	defer status.stop()
 	opts := tib.RebuildOptions{
 		Output:    pos[1],
 		Slice:     sliceNum,
@@ -920,7 +966,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		Partition: partNum,
 		Jobs:      jobs,
 		Warn:      a.warnFunc(),
-		Progress:  a.progressFunc(),
+		Progress:  progressFunc(status),
 	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)

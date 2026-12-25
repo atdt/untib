@@ -284,7 +284,7 @@ type extractor struct {
 	windows       bool
 	patterns      *Patterns
 	limit         int
-	onExtract     func(path string)
+	onExtract     func(path string, size int64)
 	onSkip        func(path, reason string)
 	onExisting    func(path string, differs bool)
 	onNamedStream func(path, name string)
@@ -596,6 +596,10 @@ func (x *extractor) createFile(components []string) (*atomicFile, error) {
 }
 
 func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) error {
+	info, err := af.file.Stat()
+	if err != nil {
+		return err
+	}
 	if err := af.commit(); errors.Is(err, os.ErrExist) {
 		x.skip(dispPath, fmt.Sprintf("%s already exists", af.rel))
 		return nil
@@ -610,7 +614,7 @@ func (x *extractor) commit(af *atomicFile, dispPath string, mtime time.Time) err
 	x.written[x.pathHash(af.rel)] = struct{}{}
 	x.totals.Extracted++
 	if x.onExtract != nil {
-		x.onExtract(dispPath)
+		x.onExtract(dispPath, info.Size())
 	}
 	return nil
 }

@@ -215,7 +215,7 @@ type ExtractOptions struct {
 	Patterns      *Patterns
 	Limit         int // 0 means no limit
 	Password      PasswordFunc
-	OnExtract     func(path string)
+	OnExtract     func(path string, size int64)
 	OnSkip        func(path, reason string)
 	OnExisting    func(path string, differs bool) // files that existed before the run; OnSkip omits them
 	OnNamedStream func(path, name string)
