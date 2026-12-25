@@ -437,7 +437,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		v := newChunkVerifier()
 		rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen)}
 		for _, sl := range chosen {
-			counts, err := v.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs, opts.Progress)
+			counts, err := v.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs, opts.Progress, opts.Warn)
 			if err != nil {
 				return VerifyReport{}, err
 			}
@@ -474,7 +474,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			if len(loaded.slices) == 0 {
 				return VerifyReport{}, errors.New("no slice directory found to verify")
 			}
-			counts, err := cv.verifyMaps(ctx, loaded.reader, loaded.slices[len(loaded.slices)-1].maps, opts.Jobs, opts.Progress)
+			counts, err := cv.verifyMaps(ctx, loaded.reader, loaded.slices[len(loaded.slices)-1].maps, opts.Jobs, opts.Progress, opts.Warn)
 			if err != nil {
 				return VerifyReport{}, err
 			}

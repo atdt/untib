@@ -775,6 +775,7 @@ type chunkKey struct {
 	indexed      bool
 	perChunk     int
 	blockSize    int
+	md5          string
 }
 
 type chunkVerifier struct {
@@ -786,8 +787,9 @@ func newChunkVerifier() *chunkVerifier {
 }
 
 type verifyChunkWork struct {
-	chunk Chunk
-	m     *ChunkMap
+	chunk     Chunk
+	m         *ChunkMap
+	partition int
 }
 
 type verifyMapCounts struct {
@@ -796,11 +798,14 @@ type verifyMapCounts struct {
 	blocks int
 }
 
-func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, jobs int, progressFn ProgressFunc) (verifyMapCounts, error) {
+func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, jobs int, progressFn ProgressFunc, warn WarnFunc) (verifyMapCounts, error) {
 	var work []verifyChunkWork
 	for _, sm := range sliceMaps {
 		m, err := loadChunkMap(r, sm.MapOffset, sm.MapEnd)
 		if err != nil {
+			return verifyMapCounts{}, err
+		}
+		if err := sm.setChunkMD5s(r, m, warn); err != nil {
 			return verifyMapCounts{}, err
 		}
 		for _, c := range m.Chunks {
@@ -811,12 +816,13 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 				indexed:      m.Indexed,
 				perChunk:     m.PerChunk,
 				blockSize:    m.BlockSize,
+				md5:          string(c.md5),
 			}
 			if _, ok := v.seen[key]; ok {
 				continue
 			}
 			v.seen[key] = struct{}{}
-			work = append(work, verifyChunkWork{chunk: c, m: m})
+			work = append(work, verifyChunkWork{chunk: c, m: m, partition: sm.Partition})
 		}
 	}
 	var storedBytes int64
@@ -830,6 +836,9 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 		defer decodeBufPool.Put(bufs)
 		n, err := decodeChunk(r, work[i].chunk, work[i].m, bufs, nil)
 		if err != nil {
+			if work[i].partition != 0 {
+				return fmt.Errorf("partition %d: %w", work[i].partition, err)
+			}
 			return err
 		}
 		totalBlocks.Add(int64(n))

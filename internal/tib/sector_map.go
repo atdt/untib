@@ -3,6 +3,7 @@ package tib
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/md5"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ const (
 	tagPerChunk      uint16 = 0x04
 	tagSectorOffset  uint16 = 0x05
 	tagEntries       uint16 = 0x06
+	tagChunkMD5s     uint16 = 0x5D
+	tagChunkMD5sLen  uint16 = 0x5E
 	tagSliceTime     uint16 = 0x60
 	tagPasswordHash  uint16 = 0x62
 	tagUncompressed  uint16 = 0x63
@@ -36,6 +39,7 @@ type Chunk struct {
 	Block  uint64
 	Offset int64
 	Size   int
+	md5    []byte // nil disables verification
 }
 
 // ChunkMap holds the decoded header and entry table of a disk or partition map.
@@ -124,6 +128,42 @@ func (m SliceMap) inodeBitmapReader(r io.ReaderAt) func() ([]byte, error) {
 	return func() ([]byte, error) {
 		return readTaggedRange(r, m.tags, tagInodeBits, tagInodeBitsLen, "inode bitmap")
 	}
+}
+
+func (m SliceMap) setChunkMD5s(r io.ReaderAt, cm *ChunkMap, warn WarnFunc) error {
+	if cm.Indexed {
+		return nil
+	}
+	off, okOff, errOff := tagUint(m.tags, tagChunkMD5s)
+	length, okLen, errLen := tagUint(m.tags, tagChunkMD5sLen)
+	if err := errors.Join(errOff, errLen); err != nil {
+		warnf(warn, "partition %d: not checking chunk MD5s: %v", m.Partition, err)
+		return nil
+	}
+	if !okOff && !okLen {
+		return nil
+	}
+	if okOff != okLen {
+		warnf(warn, "partition %d: not checking chunk MD5s: table offset or length is missing", m.Partition)
+		return nil
+	}
+	// A 12-byte map entry has a 16-byte digest, so the MD5 table
+	// can exceed defaultMaxRecordSize even when the entry table fits.
+	if length != uint64(len(cm.Chunks))*md5.Size {
+		warnf(warn, "partition %d: not checking chunk MD5s: table is %d bytes for %d chunks", m.Partition, length, len(cm.Chunks))
+		return nil
+	}
+	if _, ok := checkedAddInt64(off, length); !ok {
+		return fmt.Errorf("partition %d: chunk MD5 table range 0x%x+0x%x overflows", m.Partition, off, length)
+	}
+	sums := make([]byte, length)
+	if err := readFullAt(r, sums, int64(off)); err != nil {
+		return fmt.Errorf("partition %d: chunk MD5 table at 0x%x: %w", m.Partition, off, err)
+	}
+	for i := range cm.Chunks {
+		cm.Chunks[i].md5 = sums[i*md5.Size:][:md5.Size]
+	}
+	return nil
 }
 
 func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
@@ -507,6 +547,14 @@ func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, bufs *decodeBuffers, emit 
 	}
 	if len(data) != present*bs {
 		return 0, fmt.Errorf("chunk at 0x%x holds %d bytes for %d blocks", c.Offset, len(data), present)
+	}
+	if c.md5 != nil {
+		h := md5.New()
+		h.Write(bitmap)
+		h.Write(data)
+		if !bytes.Equal(h.Sum(nil), c.md5) {
+			return 0, fmt.Errorf("chunk at 0x%x: MD5 mismatch", c.Offset)
+		}
 	}
 	if emit != nil {
 		k := 0

@@ -80,7 +80,8 @@ includes the count itself.
 | 0xcb | UTF-16LE volume label, taking precedence over tag `0x22` |
 | 0xe9 | Marks an auxiliary non-partition record |
 | 0xcc/0xcd | On ext2, ext3 and ext4 partitions, stream offset and length of the [inode bitmap](#locating-the-map). Unknown on NTFS partitions |
-| 0x5d/0x5e, 0x93/0x94 | Offset and length of undecoded blobs |
+| 0x5d/0x5e | Stream offset and length of the partition's [chunk MD5 table](#stored-chunk) |
+| 0x93/0x94 | Offset and length of undecoded blobs |
 
 A UTF-16LE label in tag `0x22` or `0xcb` can omit the high byte of
 its last code unit when that byte is zero. If the value has odd
@@ -338,6 +339,10 @@ In a partition map, a chunk holds a presence bitmap of ⌈*per* / 8⌉ bytes
 (bit *b* set: block *b* is stored), then a zlib stream of the stored blocks
 in order. With tag `0x63`, the chunk instead stores the raw blocks and their
 u32 Adler-32.
+
+The optional MD5 table (tags `0x5d` and `0x5e`) contains one 16-byte
+digest per stored chunk, in entry table order. The digest covers the
+presence bitmap followed by the uncompressed blocks.
 
 In a disk map, a chunk has no presence bitmap. The zlib stream (or
 uncompressed data plus u32 Adler-32 with tag `0x63`) holds `(u32 index,
