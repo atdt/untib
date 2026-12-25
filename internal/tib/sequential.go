@@ -107,7 +107,7 @@ func extractSeqPayload(chain *seqChain, entry seqEntry, x *extractor, mtime time
 
 func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[seqEntry, error] {
 	return func(yield func(seqEntry, error) bool) {
-		var current *seqEntry
+		var selected *seqEntry
 		var components []string
 		for {
 			if x != nil && x.full() {
@@ -118,13 +118,9 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 				yield(seqEntry{}, err)
 				return
 			}
-			wantCurrent := x != nil && current != nil && current.kind == seqKindFile && x.patterns.Match(current.displayPath())
-			if wantCurrent && tag == seqTagPayload {
-				if err := extractSeqPayload(chain, *current, x, time.Time{}); err != nil {
+			if selected != nil && tag == seqTagPayload {
+				if err := extractSeqPayload(chain, *selected, x, time.Time{}); err != nil {
 					yield(seqEntry{}, err)
-					return
-				}
-				if x.full() {
 					return
 				}
 				continue
@@ -144,9 +140,9 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 				yield(seqEntry{}, err)
 				return
 			}
-			if wantCurrent && tag == seqTagBlockMap {
-				warnf(warn, "%s: data stored in block-map fields is not supported; not extracted", current.displayPath())
-				current = nil
+			if selected != nil && tag == seqTagBlockMap {
+				warnf(warn, "%s: data stored in block-map fields is not supported; not extracted", selected.displayPath())
+				selected = nil
 			}
 			switch tag {
 			case seqTagPath:
@@ -156,7 +152,10 @@ func walkBaseSeqChain(chain *seqChain, x *extractor, warn WarnFunc) iter.Seq2[se
 				}
 				components = append(slices.Clone(components[:pathRec.depth]), pathRec.name)
 				e := seqEntry{components: components, kind: pathRec.kind}
-				current = &e
+				selected = nil
+				if x != nil && e.kind == seqKindFile && x.patterns.Match(e.displayPath()) {
+					selected = &e
+				}
 				if !yield(e, nil) {
 					return
 				}
@@ -634,14 +633,15 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 		if x.limit > 0 && len(targets) >= x.limit {
 			break
 		}
-		if !x.patterns.Match(e.displayPath()) {
+		path := e.displayPath()
+		if !x.patterns.Match(path) {
 			continue
 		}
 		if e.kind != seqKindDir && e.kind != seqKindFile {
-			x.skip(e.displayPath(), fmt.Sprintf("unsupported item type %d", e.kind))
+			x.skip(path, fmt.Sprintf("unsupported item type %d", e.kind))
 			continue
 		}
-		rel, _, ok := x.checkPath(e.components, e.displayPath())
+		rel, _, ok := x.checkPath(e.components, path)
 		if !ok {
 			continue
 		}
@@ -654,7 +654,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 			}
 			continue
 		}
-		if skipped, err := x.skipIfExists(rel, e.displayPath()); err != nil {
+		if skipped, err := x.skipIfExists(rel, path); err != nil {
 			return err
 		} else if skipped {
 			continue
@@ -751,24 +751,21 @@ func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (E
 		if err := ctx.Err(); err != nil {
 			return x.summary(), err
 		}
-		switch e.kind {
-		case seqKindFile:
-			// Handled inside walkBaseSeqChain when its payload arrives.
-		case seqKindDir:
-			if x.patterns.Match(e.displayPath()) {
-				if _, _, ok := x.checkPath(e.components, e.displayPath()); ok {
-					if err := x.mkdirAll(e.components); err != nil {
-						return x.summary(), err
-					}
-				}
-			}
-		default:
-			if x.patterns.Match(e.displayPath()) {
-				x.skip(e.displayPath(), fmt.Sprintf("unsupported item type %d", e.kind))
-			}
+		if e.kind == seqKindFile {
+			continue // walkBaseSeqChain extracts the payload.
 		}
-		if x.full() {
-			break
+		path := e.displayPath()
+		if !x.patterns.Match(path) {
+			continue
+		}
+		if e.kind != seqKindDir {
+			x.skip(path, fmt.Sprintf("unsupported item type %d", e.kind))
+			continue
+		}
+		if _, _, ok := x.checkPath(e.components, path); ok {
+			if err := x.mkdirAll(e.components); err != nil {
+				return x.summary(), err
+			}
 		}
 	}
 	return x.summary(), nil

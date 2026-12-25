@@ -38,7 +38,7 @@ func findContainerMetadataPath(vol1Path string) (string, error) {
 	return direct, nil
 }
 
-// containerArchive implements FileArchive for container-based 0xA2B924CE
+// containerArchive implements Archive for container-based 0xA2B924CE
 // (variant bit 0 set) archives.
 type containerArchive struct {
 	cont       *container
@@ -220,28 +220,33 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
+func (a *containerArchive) openSlice(slice, partition int, pw PasswordFunc, warn WarnFunc, needData bool) (*containerSlice, error) {
+	if err := rejectPartition(partition); err != nil {
+		return nil, err
+	}
+	cat, _, err := a.loadCatalog(pw, needData, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(cat.slices) == 0 && cat.incomplete {
+		return nil, errUnterminatedSession
+	}
+	sl, err := pickSlice(cat.slices, slice)
+	if err != nil {
+		return nil, err
+	}
+	if slice == 0 && cat.incomplete {
+		warnf(warn, "ignoring %v", errUnterminatedSession)
+	}
+	return sl, nil
+}
+
 func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		if err := rejectPartition(opts.Partition); err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		cat, _, err := a.loadCatalog(opts.Password, false, false)
+		sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, false)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
-		}
-		if len(cat.slices) == 0 && cat.incomplete {
-			yield(ListItem{}, errUnterminatedSession)
-			return
-		}
-		sl, err := pickSlice(cat.slices, opts.Slice)
-		if err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		if opts.Slice == 0 && cat.incomplete {
-			warnf(opts.Warn, "ignoring %v", errUnterminatedSession)
 		}
 		for _, e := range sl.entries {
 			size := int64(0)
@@ -262,24 +267,10 @@ func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[L
 }
 
 func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	if err := rejectPartition(opts.Partition); err != nil {
-		return ExtractSummary{}, err
-	}
-	cat, _, err := a.loadCatalog(opts.Password, true, false)
+	sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, true)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	if len(cat.slices) == 0 && cat.incomplete {
-		return ExtractSummary{}, errUnterminatedSession
-	}
-	sl, err := pickSlice(cat.slices, opts.Slice)
-	if err != nil {
-		return ExtractSummary{}, err
-	}
-	if opts.Slice == 0 && cat.incomplete {
-		warnf(opts.Warn, "ignoring %v", errUnterminatedSession)
-	}
-
 	x, err := newExtractor(opts, sl.isWindows)
 	if err != nil {
 		return ExtractSummary{}, err
@@ -289,36 +280,43 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 	cr := newContentReader(a.dataStream)
 	cr.ctx = ctx
 
-	entries := make([]extractEntry, len(sl.entries))
-	for i, e := range sl.entries {
-		ee := extractEntry{
-			components: e.components,
-			path:       e.path,
-			mtime:      e.info.mtime,
-		}
-		switch e.info.itemType {
-		case itemTypeDir:
-			ee.kind = "dir"
-			ee.afterMeta = func() { reportSkippedXattrs(cr, x, e) }
-		case itemTypeRegular, itemTypeRegularAlt:
-			ee.kind = "file"
-			ee.write = func(f *os.File) error {
-				onNamed := func(name string) { x.skipNamedStream(e.path, name) }
-				return cr.extractFile(sl, e, f, onNamed)
+	return x.extractEntries(ctx, func(yield func(extractEntry) bool) {
+		for _, e := range sl.entries {
+			if ctx.Err() != nil {
+				return
 			}
-			ee.afterMeta = func() { reportSkippedXattrs(cr, x, e) }
-		case itemTypeSymlink:
-			ee.skipReason = "symbolic links are not extracted"
-		case itemTypeBlockDev, itemTypeCharDev:
-			ee.skipReason = "device nodes are not extracted"
-		case itemTypeFIFO, itemTypeSocket:
-			ee.skipReason = "special files are not extracted"
-		default:
-			ee.skipReason = fmt.Sprintf("unsupported item type %d", e.info.itemType)
+			if !x.patterns.Match(e.path) {
+				continue
+			}
+			ee := extractEntry{
+				afterMeta:  func() { reportSkippedXattrs(cr, x, e) },
+				components: e.components,
+				path:       e.path,
+				mtime:      e.info.mtime,
+			}
+			switch e.info.itemType {
+			case itemTypeDir:
+				ee.kind = "dir"
+			case itemTypeRegular, itemTypeRegularAlt:
+				ee.kind = "file"
+				ee.write = func(f *os.File) error {
+					onNamed := func(name string) { x.skipNamedStream(e.path, name) }
+					return cr.extractFile(sl, e, f, onNamed)
+				}
+			case itemTypeSymlink:
+				ee.skipReason = "symbolic links are not extracted"
+			case itemTypeBlockDev, itemTypeCharDev:
+				ee.skipReason = "device nodes are not extracted"
+			case itemTypeFIFO, itemTypeSocket:
+				ee.skipReason = "special files are not extracted"
+			default:
+				ee.skipReason = fmt.Sprintf("unsupported item type %d", e.info.itemType)
+			}
+			if !yield(ee) {
+				return
+			}
 		}
-		entries[i] = ee
-	}
-	return x.extractEntries(ctx, slices.Values(entries))
+	})
 }
 
 func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry) {

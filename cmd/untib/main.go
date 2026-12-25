@@ -672,11 +672,11 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
-	fa, pwFunc, err := openArchiveAs[tib.FileArchive](ctx, fs, pos[0])
+	arch, pwFunc, err := openArchiveAs[tib.Archive](ctx, fs, pos[0])
 	if err != nil {
 		return err
 	}
-	defer fa.Close()
+	defer arch.Close()
 
 	width := 10
 	if exactBytes {
@@ -690,7 +690,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	}()
 	count := 0
 	failed := readErrors{app: a}
-	for item, err := range fa.List(ctx, tib.ListOptions{
+	for item, err := range arch.List(ctx, tib.ListOptions{
 		Slice:     sliceNum,
 		Partition: partNum,
 		Patterns:  patterns,
@@ -765,11 +765,11 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	fa, pwFunc, err := openArchiveAs[tib.FileArchive](ctx, fs, pos[0])
+	arch, pwFunc, err := openArchiveAs[tib.Archive](ctx, fs, pos[0])
 	if err != nil {
 		return err
 	}
-	defer fa.Close()
+	defer arch.Close()
 
 	failed := readErrors{app: a}
 	opts := tib.ExtractOptions{
@@ -796,7 +796,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.stderr, "warning: extended attribute %q of %s is not extracted\n", name, printable(path))
 		}
 	}
-	sum, err := fa.Extract(ctx, opts)
+	sum, err := arch.Extract(ctx, opts)
 	if err != nil && sum == (tib.ExtractSummary{}) {
 		return describePartitions(err)
 	}

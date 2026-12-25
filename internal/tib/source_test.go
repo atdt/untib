@@ -175,11 +175,7 @@ func TestRebuildMatchesSource(t *testing.T) {
 				want = want[tc.start*512 : (tc.start+tc.sectors)*512]
 			}
 
-			arch, err := Open(filepath.Join(fixturesDir(t), tc.file))
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
 			opts := RebuildOptions{
 				Output:    filepath.Join(t.TempDir(), "disk.img"),
 				Slice:     tc.slice,

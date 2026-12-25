@@ -172,11 +172,7 @@ func TestFATMirrorFixtures(t *testing.T) {
 		{"fat16-partition-no-compression.tib", 0},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			arch, err := Open(filepath.Join(fixturesDir(t), tc.file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
 			d, err := arch.(DiskArchive).OpenDisk(DiskOptions{Partition: tc.partition})
 			if err != nil {
 				t.Fatal(err)

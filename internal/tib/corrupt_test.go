@@ -118,11 +118,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 			// (inside zlib data or the trailing Adler-32 checksum).
 			flipFileByte(t, vol, hdrLen+c.Offset+int64(c.Size)-2)
 
-			arch, err := Open(vol)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, vol)
 
 			// Non-verbose Info still succeeds so the user can inspect the archive layout.
 			if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) == 0 {
@@ -252,11 +248,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 			}
 
 			// Normal Info, Verify, and Rebuild must fail cleanly.
-			arch, err := Open(vol)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, vol)
 
 			if _, err := arch.Info(InfoOptions{Password: pwFn}); err == nil {
 				t.Fatal("expected Info to fail on corrupt slice directory")
@@ -437,18 +429,14 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		// Corrupt a byte inside the file's record chain.
 		flipFileByte(t, vol, hdrLen+metaOff+2)
 
-		arch, err := Open(vol)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, vol)
 
 		// Info and List still succeed because slice metadata is intact.
 		if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) != 1 {
 			t.Fatalf("Info: rep=%+v err=%v", rep, err)
 		}
 		var listed int
-		for _, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
+		for _, err := range arch.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}
@@ -466,7 +454,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		// Full Extract fails naming HELLO.TXT and leaves neither the corrupt file
 		// nor a temporary file on disk.
 		destAll := t.TempDir()
-		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: destAll})
+		_, err = arch.Extract(context.Background(), ExtractOptions{Dest: destAll})
 		if err == nil || !strings.Contains(err.Error(), "HELLO.TXT") {
 			t.Fatalf("Extract err = %v, want error naming HELLO.TXT", err)
 		}
@@ -476,7 +464,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		// Healthy files in the same archive — including EMPTY.TXT immediately
 		// preceding the corrupted HELLO.TXT — remain recoverable by pattern.
 		destHealthy := t.TempDir()
-		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+		sum, err := arch.Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
 			Patterns: mustPatterns(t, "EMPTY.TXT"),
 		})
@@ -512,7 +500,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		var blobOff int64 = -1
 		if err := fs.forEachEntry(context.Background(), func(e winEntry) error {
 			if e.name == "bad.txt" {
-				item, err := readWinItem(fs.reader, e)
+				item, err := scanWinItem(t.Context(), fs.reader, e, false, nil)
 				if err != nil {
 					return err
 				}
@@ -535,11 +523,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		// Corrupt a byte inside bad.txt's compressed blob (past the 1-byte type tag).
 		flipFileByte(t, vol, hdrLen+blobOff+4)
 
-		arch, err := Open(vol)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, vol)
 
 		// Verify fails naming bad.txt.
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "bad.txt") {
@@ -548,7 +532,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 
 		// Full Extract fails naming bad.txt and leaves no partial/final file.
 		destAll := t.TempDir()
-		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: destAll})
+		_, err = arch.Extract(context.Background(), ExtractOptions{Dest: destAll})
 		if err == nil || !strings.Contains(err.Error(), "bad.txt") {
 			t.Fatalf("Extract err = %v, want error naming bad.txt", err)
 		}
@@ -557,7 +541,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 
 		// Healthy blob-backed file in the same archive remains recoverable by pattern.
 		destHealthy := t.TempDir()
-		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+		sum, err := arch.Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
 			Patterns: mustPatterns(t, "good.txt"),
 		})
@@ -596,11 +580,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 			t.Fatal("listing record not found")
 		}
 		flipFileByte(t, vol, hdrLen+listingStart+5)
-		arch2, err := Open(vol)
-		if err != nil {
-			t.Fatalf("Open should defer metadata reading: %v", err)
-		}
-		defer arch2.Close()
+		arch2 := openArchive(t, vol)
 		if _, err := arch2.Info(InfoOptions{}); err == nil {
 			t.Fatal("expected Info to fail on corrupt listing metadata")
 		}
@@ -638,11 +618,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		hdrLen := volumeHeaderLen(t, inc)
 		flipFileByte(t, inc, hdrLen+(listingCRCStreamOff-s2.start))
 
-		arch2, err := Open(inc)
-		if err != nil {
-			t.Fatalf("Open(%s): %v", inc, err)
-		}
-		defer arch2.Close()
+		arch2 := openArchive(t, inc)
 
 		if _, err := arch2.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("expected full Verify to fail on corrupt slice 2 listing")
@@ -652,7 +628,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 
 		listed := 0
-		for _, err := range arch2.(FileArchive).List(t.Context(), ListOptions{Slice: 1}) {
+		for _, err := range arch2.List(t.Context(), ListOptions{Slice: 1}) {
 			if err != nil {
 				t.Fatalf("List slice 1: %v", err)
 			}
@@ -663,7 +639,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 
 		dest := t.TempDir()
-		sum, err := arch2.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Slice: 1})
+		sum, err := arch2.Extract(context.Background(), ExtractOptions{Dest: dest, Slice: 1})
 		if err != nil || sum.Extracted != len(sourceFilesSHA256) {
 			t.Fatalf("Extract slice 1 = (%+v, %v)", sum, err)
 		}
@@ -699,11 +675,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		arch2, err := Open(inc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch2.Close()
+		arch2 := openArchive(t, inc)
 		if _, err := arch2.Verify(context.Background(), VerifyOptions{Slice: 2}); err == nil || !strings.Contains(err.Error(), "outside slice") {
 			t.Fatalf("Verify slice 2 err = %v, want outside-slice error", err)
 		}
@@ -748,11 +720,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		shortCRC := rewriteEnd(t, func(body []byte) []byte {
 			return body[:len(body)-1]
 		})
-		arch1, err := Open(shortCRC)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch1.Close()
+		arch1 := openArchive(t, shortCRC)
 		if _, err := arch1.Verify(context.Background(), VerifyOptions{Password: pw}); err == nil {
 			t.Fatal("expected Verify to reject record 104 missing its final CRC byte")
 		}
@@ -761,11 +729,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		withGarbage := rewriteEnd(t, func(body []byte) []byte {
 			return append(body, 0xDE, 0xAD, 0xBE, 0xEF)
 		})
-		arch2, err := Open(withGarbage)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch2.Close()
+		arch2 := openArchive(t, withGarbage)
 		if _, err := arch2.Verify(context.Background(), VerifyOptions{Password: pw}); err == nil || !strings.Contains(err.Error(), "trailing bytes") {
 			t.Fatalf("Verify with trailing garbage err = %v, want trailing bytes error", err)
 		}
@@ -902,11 +866,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		arch, err := Open(vol1)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, vol1)
 
 		// Info lists the complete slice 1 and warns about the incomplete trailing snapshot.
 		var infoWarns []string
@@ -921,7 +881,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		// List warns and falls back to slice 1.
 		var listWarns []string
 		var paths []string
-		for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{Warn: func(m string) { listWarns = append(listWarns, m) }}) {
+		for item, err := range arch.List(t.Context(), ListOptions{Warn: func(m string) { listWarns = append(listWarns, m) }}) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}
@@ -934,7 +894,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		// Extract warns and recovers slice 1 cleanly.
 		dest := t.TempDir()
 		var extWarns []string
-		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+		sum, err := arch.Extract(context.Background(), ExtractOptions{
 			Dest: dest,
 			Warn: func(m string) { extWarns = append(extWarns, m) },
 		})
@@ -967,18 +927,14 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		arch, err := Open(vol1)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, vol1)
 
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("expected Verify to fail on corrupt payload")
 		}
 
 		dest := t.TempDir()
-		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+		_, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err == nil {
 			t.Fatal("expected Extract to fail on corrupt payload")
 		}
@@ -1007,14 +963,10 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		arch, err := Open(vol1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, vol1)
 
 		dest := t.TempDir()
-		_, err = arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+		_, err := arch.Extract(context.Background(), ExtractOptions{
 			Dest:  dest,
 			Slice: 1,
 		})
@@ -1062,11 +1014,7 @@ func TestTruncatedIncrementalRejectedAndBaseRecoverable(t *testing.T) {
 			}
 
 			// Opening the intact base volume directly still works without moving the truncated file.
-			arch, err := Open(basePath)
-			if err != nil {
-				t.Fatalf("Open(%s): %v", tc.base, err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, basePath)
 
 			rep, err := arch.Info(InfoOptions{})
 			if err != nil {
@@ -1180,17 +1128,13 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		p := buildArchive(t, "nodata", winEntry{
 			path: "C:/missing.txt", name: "missing.txt", size: 7, flags: 0,
 		}, 0x20, nil)
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "no file data found") {
 			t.Fatalf("Verify err = %v, want no file data found", err)
 		}
 		dest := t.TempDir()
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil || !strings.Contains(err.Error(), "no file data found") {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil || !strings.Contains(err.Error(), "no file data found") {
 			t.Fatalf("Extract err = %v, want no file data found", err)
 		}
 		assertNotExist(t, filepath.Join(dest, "C", "missing.txt"))
@@ -1229,16 +1173,12 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		if err := os.WriteFile(p, wrapSingleWinVolume(stream, false), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "no file data found") {
 			t.Fatalf("Verify err = %v, want no file data found", err)
 		}
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no file data found") {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no file data found") {
 			t.Fatalf("Extract err = %v, want no file data found", err)
 		}
 	})
@@ -1247,16 +1187,12 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		p := buildArchive(t, "file-as-dir", winEntry{
 			path: "C:/mismatch", name: "mismatch", size: 0, flags: 0,
 		}, fileAttrDirectory, nil)
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
 			t.Fatalf("Verify err = %v, want mismatch error", err)
 		}
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
 			t.Fatalf("Extract err = %v, want mismatch error", err)
 		}
 	})
@@ -1265,16 +1201,12 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		p := buildArchive(t, "dir-as-file", winEntry{
 			path: "C:/mismatch", name: "mismatch", size: 0, flags: listingDirectoryFlag,
 		}, 0x20, nil)
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
 			t.Fatalf("Verify err = %v, want mismatch error", err)
 		}
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
 			t.Fatalf("Extract err = %v, want mismatch error", err)
 		}
 	})
@@ -1283,18 +1215,14 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		p := buildArchive(t, "empty", winEntry{
 			path: "C:/empty.txt", name: "empty.txt", size: 0, flags: 0,
 		}, 0x20, nil)
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 
 		rep, err := arch.Verify(context.Background(), VerifyOptions{})
 		if err != nil || rep.Files != 1 || rep.Dirs != 0 {
 			t.Fatalf("Verify = %+v, err = %v, want 1 file", rep, err)
 		}
 		dest := t.TempDir()
-		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+		sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil || sum.Extracted != 1 {
 			t.Fatalf("Extract = %+v, err = %v, want 1 extracted", sum, err)
 		}

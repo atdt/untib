@@ -17,20 +17,12 @@ func TestDiskBoundsAndErrors(t *testing.T) {
 	fix := fixturesDir(t)
 
 	// File-level archive rejected by OpenDisk.
-	farch, err := Open(filepath.Join(fix, "files.tib"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer farch.Close()
+	farch := openArchive(t, filepath.Join(fix, "files.tib"))
 	if _, err := farch.(DiskArchive).OpenDisk(DiskOptions{}); err == nil || !strings.Contains(err.Error(), "not a disk image") {
 		t.Fatalf("OpenDisk on file-level archive err = %v", err)
 	}
 
-	arch, err := Open(filepath.Join(fix, "windows-gpt-disk.tib"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, filepath.Join(fix, "windows-gpt-disk.tib"))
 	disk, err := arch.(DiskArchive).OpenDisk(DiskOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +57,35 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 	nonzero := bytes.Repeat([]byte{0xAA}, bs)
 	zero := make([]byte, bs)
 
+	check := func(t *testing.T, stream []byte, slices []sectorSlice, blocks ...[]byte) RebuildSummary {
+		t.Helper()
+		r := bytes.NewReader(stream)
+		out := filepath.Join(t.TempDir(), "disk.img")
+		sum, err := rebuildDiskImage(t.Context(), r, slices, nil, RebuildOptions{Output: out, Jobs: 2})
+		if err != nil {
+			t.Fatalf("rebuildDiskImage: %v", err)
+		}
+		rebuilt, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		disk, err := openDisk(r, slices, DiskOptions{})
+		if err != nil {
+			t.Fatalf("openDisk: %v", err)
+		}
+		want := bytes.Join(blocks, nil)
+		served := make([]byte, len(want))
+		if n, err := disk.ReadAt(served, 0); err != nil || n != len(served) {
+			t.Fatalf("ReadAt = (%d, %v)", n, err)
+		}
+		for name, got := range map[string][]byte{"rebuild": rebuilt, "serve": served} {
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s: disk contents differ", name)
+			}
+		}
+		return sum
+	}
+
 	t.Run("overlapping wide chunks", func(t *testing.T) {
 		b3Old := bytes.Repeat([]byte{0x22}, bs)
 		b3New := bytes.Repeat([]byte{0x33}, bs)
@@ -95,7 +116,6 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 		}, 20, false, true)...)
 		mapEnd := int64(len(stream))
 
-		r := bytes.NewReader(stream)
 		size := int64(6 * bs)
 		slices := []sectorSlice{{
 			maps: []SliceMap{{
@@ -105,33 +125,7 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 			}},
 		}}
 
-		out := filepath.Join(t.TempDir(), "wide.img")
-		if _, err := rebuildDiskImage(context.Background(), r, slices, nil, RebuildOptions{Output: out, Jobs: 2}); err != nil {
-			t.Fatalf("rebuildDiskImage: %v", err)
-		}
-		rebuilt, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		disk, err := openDisk(r, slices, DiskOptions{})
-		if err != nil {
-			t.Fatalf("openDisk: %v", err)
-		}
-		served := make([]byte, size)
-		if n, err := disk.ReadAt(served, 0); err != nil || n != len(served) {
-			t.Fatalf("ReadAt = (%d, %v)", n, err)
-		}
-
-		for name, got := range map[string][]byte{"rebuild": rebuilt, "serve": served} {
-			if !bytes.Equal(got[0:bs], nonzero) ||
-				!isAllZero(got[bs:2*bs]) ||
-				!isAllZero(got[2*bs:3*bs]) ||
-				!bytes.Equal(got[3*bs:4*bs], b3New) ||
-				!bytes.Equal(got[4*bs:5*bs], b4New) ||
-				!isAllZero(got[5*bs:6*bs]) {
-				t.Errorf("%s: overlapping wide chunk contents mismatch", name)
-			}
-		}
+		check(t, stream, slices, nonzero, zero, zero, b3New, b4New, zero)
 	})
 
 	t.Run("indexed duplicate block", func(t *testing.T) {
@@ -163,7 +157,6 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 		}, 16, true, true)...)
 		mapEnd := int64(len(stream))
 
-		r := bytes.NewReader(stream)
 		size := int64(2 * bs)
 		slices := []sectorSlice{{
 			maps: []SliceMap{{
@@ -173,28 +166,7 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 			}},
 		}}
 
-		out := filepath.Join(t.TempDir(), "indexed.img")
-		if _, err := rebuildDiskImage(context.Background(), r, slices, nil, RebuildOptions{Output: out, Jobs: 2}); err != nil {
-			t.Fatalf("rebuildDiskImage: %v", err)
-		}
-		rebuilt, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		disk, err := openDisk(r, slices, DiskOptions{})
-		if err != nil {
-			t.Fatalf("openDisk: %v", err)
-		}
-		served := make([]byte, size)
-		if n, err := disk.ReadAt(served, 0); err != nil || n != len(served) {
-			t.Fatalf("ReadAt = (%d, %v)", n, err)
-		}
-
-		for name, got := range map[string][]byte{"rebuild": rebuilt, "serve": served} {
-			if !bytes.Equal(got[0:bs], nonzero) || !isAllZero(got[bs:2*bs]) {
-				t.Errorf("%s: explicit zero block did not overwrite stale data at block 1", name)
-			}
-		}
+		check(t, stream, slices, nonzero, zero)
 	})
 
 	t.Run("partition layer overwrites base disk layer", func(t *testing.T) {
@@ -245,7 +217,6 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 		}, 12, false, true)...)
 		p2MapEnd := int64(len(stream))
 
-		r := bytes.NewReader(stream)
 		diskSize := int64(6 * bs)
 		slices := []sectorSlice{{
 			maps: []SliceMap{
@@ -267,34 +238,7 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 			},
 		}}
 
-		out := filepath.Join(t.TempDir(), "layered.img")
-		sum, err := rebuildDiskImage(context.Background(), r, slices, nil, RebuildOptions{Output: out, Jobs: 2})
-		if err != nil {
-			t.Fatalf("rebuildDiskImage: %v", err)
-		}
-		rebuilt, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		disk, err := openDisk(r, slices, DiskOptions{})
-		if err != nil {
-			t.Fatalf("openDisk: %v", err)
-		}
-		served := make([]byte, diskSize)
-		if n, err := disk.ReadAt(served, 0); err != nil || n != len(served) {
-			t.Fatalf("ReadAt = (%d, %v)", n, err)
-		}
-
-		for name, got := range map[string][]byte{"rebuild": rebuilt, "serve": served} {
-			if !bytes.Equal(got[0:bs], nonzero) ||
-				!isAllZero(got[bs:2*bs]) ||
-				!isAllZero(got[2*bs:3*bs]) ||
-				!bytes.Equal(got[3*bs:4*bs], nonzero) ||
-				!isAllZero(got[4*bs:5*bs]) ||
-				!bytes.Equal(got[5*bs:6*bs], nonzero) {
-				t.Errorf("%s: layered disk image contents mismatch", name)
-			}
-		}
+		sum := check(t, stream, slices, nonzero, zero, zero, nonzero, zero, nonzero)
 		// Base disk wrote 2 blocks (sectors 0 and 2), partition 1 wrote 2 blocks
 		// (sectors 2 and 3, skipZero disabled), partition 2 wrote 1 block (sector 5,
 		// sector 4 stayed sparse).
@@ -307,11 +251,7 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 func TestDiskConcurrentReads(t *testing.T) {
 	t.Parallel()
 	volPath := filepath.Join(fixturesDir(t), "whole-disk-aes256-password-tibpass.tib")
-	arch, err := Open(volPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, volPath)
 	da := arch.(DiskArchive)
 	pw := StaticPassword("tibpass")
 

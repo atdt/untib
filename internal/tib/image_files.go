@@ -175,9 +175,6 @@ func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions) (Extract
 func imageEntries(ctx context.Context, fsys fs.FS, x *extractor) iter.Seq[extractEntry] {
 	return func(yield func(extractEntry) bool) {
 		walkImage(ctx, fsys, ".", x.patterns, x.fail, func(p string, d fs.DirEntry) bool {
-			if x.full() {
-				return false
-			}
 			if !x.patterns.Match(p) {
 				return true
 			}

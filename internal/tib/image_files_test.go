@@ -21,16 +21,6 @@ import (
 	"github.com/atdt/untib/internal/ntfs"
 )
 
-func openFileArchive(t *testing.T, path string) FileArchive {
-	t.Helper()
-	arch, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { arch.Close() })
-	return arch.(FileArchive)
-}
-
 // contents returns the contents of the files in fsys, and "dir" for folders.
 func contents(t *testing.T, fsys fs.FS) map[string]string {
 	t.Helper()
@@ -149,7 +139,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 			}
 			want := contents(t, source)
 
-			arch := openFileArchive(t, filepath.Join(fixturesDir(t), tc.file))
+			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
 			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
 			listed := make(map[string]string)
 			for item, err := range arch.List(t.Context(), ListOptions{
@@ -220,7 +210,7 @@ func TestPartitionChoice(t *testing.T) {
 		{"mac-disk.tib", 1, "file-level backup"},
 		{"tibx-windows-files.tibx", 1, "file-level backup"},
 	} {
-		arch := openFileArchive(t, filepath.Join(fixturesDir(t), tc.file))
+		arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
 		for _, err := range arch.List(t.Context(), ListOptions{Partition: tc.partition}) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s: List = %v, want %q", tc.file, err, tc.want)
@@ -266,7 +256,7 @@ func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
 
 	dest := t.TempDir()
 	var failed []string
-	sum, err := openFileArchive(t, path).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+	sum, err := openArchive(t, path).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		failed = append(failed, p)
 	}})
 	if err != nil || !slices.Contains(failed, victim) || sum.Failed != len(failed) || sum.Extracted == 0 {
@@ -349,13 +339,18 @@ func TestExtractImageFaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed, skipped := make(map[string]error), make(map[string]string)
+	patterns := mustPatterns(t, "**", "a/opening", "b/cloud", "b/link")
 	sum, err := extractImage(t.Context(), fsys, ExtractOptions{
-		Dest:    dest,
-		OnError: func(p string, err error) { failed[p] = err },
-		OnSkip:  func(p, reason string) { skipped[p] = reason },
+		Dest:     dest,
+		Patterns: patterns,
+		OnError:  func(p string, err error) { failed[p] = err },
+		OnSkip:   func(p, reason string) { skipped[p] = reason },
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if missing := patterns.Unmatched(); len(missing) != 0 {
+		t.Errorf("failed or skipped paths reported as missing: %q", missing)
 	}
 	wantFailed := []string{"a", "a/opening", "a/reading", "b/" + long, "c", "c/inside"}
 	if got := slices.Sorted(maps.Keys(failed)); !slices.Equal(got, wantFailed) {
@@ -498,7 +493,7 @@ func TestCopySparse(t *testing.T) {
 
 func TestChunkCache(t *testing.T) {
 	t.Parallel()
-	arch := openFileArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib"))
+	arch := openArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib"))
 	open := func() *Disk {
 		d, err := arch.(DiskArchive).OpenDisk(DiskOptions{Partition: 1})
 		if err != nil {

@@ -21,6 +21,16 @@ import (
 	"unicode/utf16"
 )
 
+func openArchive(t *testing.T, path string) Archive {
+	t.Helper()
+	arch, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(%s): %v", path, err)
+	}
+	t.Cleanup(func() { arch.Close() })
+	return arch
+}
+
 func fixturesDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join("..", "..", "testdata", "fixtures")

@@ -109,17 +109,11 @@ func cachePassword(fn PasswordFunc) PasswordFunc {
 	}
 }
 
-// Archive is the common interface implemented by all .tib archive formats.
+// Archive is the common interface implemented by all archive formats.
 type Archive interface {
 	Close() error
 	Info(opts InfoOptions) (*InfoReport, error)
 	Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error)
-}
-
-// FileArchive is implemented by archives that can list and extract files,
-// either from a file-level backup or from a partition of a disk image.
-type FileArchive interface {
-	Archive
 	List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error]
 	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
 }

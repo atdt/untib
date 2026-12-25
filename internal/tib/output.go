@@ -583,6 +583,7 @@ type extractEntry struct {
 	afterMeta  func()
 }
 
+// The caller selects paths before opening files or preparing their contents.
 func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extractEntry]) (ExtractSummary, error) {
 	type dirTime struct {
 		rel   string
@@ -626,12 +627,6 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 		if err := ctx.Err(); err != nil {
 			return x.summary(), err
 		}
-		if x.full() {
-			break
-		}
-		if !x.patterns.Match(e.path) {
-			continue
-		}
 		if e.skipReason != "" {
 			x.skip(e.path, e.skipReason)
 			continue
@@ -663,6 +658,9 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 			}
 		default:
 			x.skip(e.path, fmt.Sprintf("unsupported item kind %q", e.kind))
+		}
+		if x.full() {
+			break
 		}
 	}
 

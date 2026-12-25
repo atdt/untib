@@ -11,7 +11,6 @@ import (
 	"sync"
 )
 
-// tibxArchive implements Archive, FileArchive, and DiskArchive for .tibx archives.
 type tibxArchive struct {
 	store  *tibxStore
 	slices func() ([]tibxSlice, error)
@@ -204,6 +203,26 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
+func (a *tibxArchive) resolveSlice(sliceNum int, pwFunc PasswordFunc, warn WarnFunc) ([]tibxItemEntry, uint32, error) {
+	if _, err := a.store.ensureUnlocked(pwFunc, true); err != nil {
+		return nil, 0, err
+	}
+	a.warnArchive(warn)
+	sls, err := a.slices()
+	if err != nil {
+		return nil, 0, err
+	}
+	sl, err := pickSlice(sls, sliceNum)
+	if err != nil {
+		return nil, 0, err
+	}
+	allItems, err := a.items()
+	if err != nil {
+		return nil, 0, err
+	}
+	return resolveTibxSliceItems(allItems, sl), sl.id, nil
+}
+
 func (a *tibxArchive) checkFileScheme(partition int) error {
 	if a.store.scheme != "file" {
 		return fmt.Errorf("scheme %q is not a file-level backup", a.store.scheme)
@@ -248,27 +267,11 @@ func (a *tibxArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[List
 			yield(ListItem{}, err)
 			return
 		}
-		if _, err := a.store.ensureUnlocked(opts.Password, true); err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		a.warnArchive(opts.Warn)
-		sls, err := a.slices()
+		live, _, err := a.resolveSlice(opts.Slice, opts.Password, opts.Warn)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		sl, err := pickSlice(sls, opts.Slice)
-		if err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		allItems, err := a.items()
-		if err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		live := resolveTibxSliceItems(allItems, sl)
 		files, _ := resolveTibxFileItems(live)
 		for _, f := range files {
 			li := ListItem{
@@ -337,23 +340,10 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 	if err := a.checkFileScheme(opts.Partition); err != nil {
 		return ExtractSummary{}, err
 	}
-	if _, err := a.store.ensureUnlocked(opts.Password, true); err != nil {
-		return ExtractSummary{}, err
-	}
-	a.warnArchive(opts.Warn)
-	sls, err := a.slices()
+	live, sliceID, err := a.resolveSlice(opts.Slice, opts.Password, opts.Warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	sl, err := pickSlice(sls, opts.Slice)
-	if err != nil {
-		return ExtractSummary{}, err
-	}
-	allItems, err := a.items()
-	if err != nil {
-		return ExtractSummary{}, err
-	}
-	live := resolveTibxSliceItems(allItems, sl)
 	files, isWindows := resolveTibxFileItems(live)
 
 	x, err := newExtractor(opts, isWindows)
@@ -362,43 +352,50 @@ func (a *tibxArchive) Extract(ctx context.Context, opts ExtractOptions) (Extract
 	}
 	defer x.close()
 
-	entries := make([]extractEntry, len(files))
-	for i, f := range files {
-		ee := extractEntry{
-			components: f.components,
-			path:       f.path,
-			mtime:      f.meta.mtime(),
-		}
-		switch f.entry.subtype {
-		case tibxSubtypeDir:
-			ee.kind = "dir"
-			ee.afterMeta = func() { a.reportSkippedFileMeta(x, f, sl.id) }
-		case tibxSubtypeRegular:
-			ee.kind = "file"
-			ee.write = func(dst *os.File) error {
-				s0, ok := f.entry.stream(0)
-				if !ok {
-					return dst.Truncate(0)
-				}
-				sm, err := a.store.openStream(s0, sl.id)
-				if err != nil {
-					return err
-				}
-				return sm.writeToFile(ctx, dst)
+	return x.extractEntries(ctx, func(yield func(extractEntry) bool) {
+		for _, f := range files {
+			if ctx.Err() != nil {
+				return
 			}
-			ee.afterMeta = func() { a.reportSkippedFileMeta(x, f, sl.id) }
-		case tibxSubtypeSymlink, tibxSubtypeReparse:
-			ee.skipReason = "symbolic links are not extracted"
-		case tibxSubtypeCharDev, tibxSubtypeBlockDev:
-			ee.skipReason = "device nodes are not extracted"
-		case tibxSubtypeFIFO, tibxSubtypeSocket:
-			ee.skipReason = "special files are not extracted"
-		default:
-			ee.skipReason = fmt.Sprintf("unsupported item type 0x%02x", f.entry.subtype)
+			if !x.patterns.Match(f.path) {
+				continue
+			}
+			ee := extractEntry{
+				afterMeta:  func() { a.reportSkippedFileMeta(x, f, sliceID) },
+				components: f.components,
+				path:       f.path,
+				mtime:      f.meta.mtime(),
+			}
+			switch f.entry.subtype {
+			case tibxSubtypeDir:
+				ee.kind = "dir"
+			case tibxSubtypeRegular:
+				ee.kind = "file"
+				ee.write = func(dst *os.File) error {
+					s0, ok := f.entry.stream(0)
+					if !ok {
+						return dst.Truncate(0)
+					}
+					sm, err := a.store.openStream(s0, sliceID)
+					if err != nil {
+						return err
+					}
+					return sm.writeToFile(ctx, dst)
+				}
+			case tibxSubtypeSymlink, tibxSubtypeReparse:
+				ee.skipReason = "symbolic links are not extracted"
+			case tibxSubtypeCharDev, tibxSubtypeBlockDev:
+				ee.skipReason = "device nodes are not extracted"
+			case tibxSubtypeFIFO, tibxSubtypeSocket:
+				ee.skipReason = "special files are not extracted"
+			default:
+				ee.skipReason = fmt.Sprintf("unsupported item type 0x%02x", f.entry.subtype)
+			}
+			if !yield(ee) {
+				return
+			}
 		}
-		entries[i] = ee
-	}
-	return x.extractEntries(ctx, slices.Values(entries))
+	})
 }
 
 func (a *tibxArchive) prepareDiskLayout(sliceNum, diskNum, partNum int, sizeOverride *int64, pwFunc PasswordFunc, warn WarnFunc) (diskLayout, error) {
@@ -413,25 +410,12 @@ func (a *tibxArchive) resolveDisks(sliceNum int, pwFunc PasswordFunc, warn WarnF
 	if a.store.scheme != "disk" {
 		return nil, 0, errors.New("not a disk image")
 	}
-	if _, err := a.store.ensureUnlocked(pwFunc, true); err != nil {
-		return nil, 0, err
-	}
-	a.warnArchive(warn)
-	sls, err := a.slices()
+	live, sliceID, err := a.resolveSlice(sliceNum, pwFunc, warn)
 	if err != nil {
 		return nil, 0, err
 	}
-	sl, err := pickSlice(sls, sliceNum)
-	if err != nil {
-		return nil, 0, err
-	}
-	allItems, err := a.items()
-	if err != nil {
-		return nil, 0, err
-	}
-	live := resolveTibxSliceItems(allItems, sl)
-	disks, _, err = resolveTibxDisks(a.store, live, sl.id)
-	return disks, sl.id, err
+	disks, _, err = resolveTibxDisks(a.store, live, sliceID)
+	return disks, sliceID, err
 }
 
 func (a *tibxArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {

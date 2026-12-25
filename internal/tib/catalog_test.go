@@ -66,11 +66,7 @@ func TestRealMacFixtures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(fix, tc.file)
-			arch, err := Open(path)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, path)
 			if !SupportsEncryption(arch) {
 				t.Fatal("SupportsEncryption = false")
 			}
@@ -138,9 +134,8 @@ func TestRealMacFixtures(t *testing.T) {
 				t.Fatalf("unexpected verify report: %+v", rep)
 			}
 
-			fa := arch.(FileArchive)
 			listed := 0
-			for _, err := range fa.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
+			for _, err := range arch.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
 				if err != nil {
 					t.Fatalf("List: %v", err)
 				}
@@ -152,7 +147,7 @@ func TestRealMacFixtures(t *testing.T) {
 
 			dest := t.TempDir()
 			var xattrs []string
-			sum, err := fa.Extract(context.Background(), ExtractOptions{
+			sum, err := arch.Extract(context.Background(), ExtractOptions{
 				Dest:     dest,
 				Slice:    tc.slice,
 				Password: pwFn,
@@ -211,11 +206,7 @@ func TestRealMacFixtures(t *testing.T) {
 		t.Run(tc.file, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(fix, tc.file)
-			arch, err := Open(path)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, path)
 			var pwFn PasswordFunc
 			if tc.pw != "" {
 				pwFn = StaticPassword(tc.pw)
@@ -239,9 +230,8 @@ func TestRealMacFixtures(t *testing.T) {
 			}
 
 			// Extract latest slice and confirm no errors.
-			fa := arch.(FileArchive)
 			dest := t.TempDir()
-			sum, err := fa.Extract(context.Background(), ExtractOptions{Dest: dest, Password: pwFn})
+			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Password: pwFn})
 			if err != nil {
 				t.Fatalf("Extract: %v", err)
 			}
@@ -351,11 +341,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		if err := os.WriteFile(killedTib+".metadata", metaRaw[:killedMetaPrefixLen], 0o600); err != nil {
 			t.Fatal(err)
 		}
-		kArch, err := Open(killedTib)
-		if err != nil {
-			t.Fatalf("Open(killed): %v", err)
-		}
-		defer kArch.Close()
+		kArch := openArchive(t, killedTib)
 
 		var infoWarns []string
 		kInfo, err := kArch.Info(InfoOptions{Warn: func(msg string) { infoWarns = append(infoWarns, msg) }})
@@ -369,10 +355,9 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			t.Fatalf("Info(killed) warns = %v, want 1 unterminated-session warning", infoWarns)
 		}
 
-		kFA := kArch.(FileArchive)
 		var listWarns []string
 		kListed := 0
-		for _, err := range kFA.List(t.Context(), ListOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }}) {
+		for _, err := range kArch.List(t.Context(), ListOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }}) {
 			if err != nil {
 				t.Fatalf("List(killed): %v", err)
 			}
@@ -382,7 +367,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			t.Fatalf("List(killed): count=%d warns=%v", kListed, listWarns)
 		}
 		var listSlice1Warns []string
-		for _, err := range kFA.List(t.Context(), ListOptions{Slice: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }}) {
+		for _, err := range kArch.List(t.Context(), ListOptions{Slice: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }}) {
 			if err != nil {
 				t.Fatalf("List(killed, slice 1): %v", err)
 			}
@@ -393,7 +378,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 
 		kDest := t.TempDir()
 		var extWarns []string
-		kSum, err := kFA.Extract(context.Background(), ExtractOptions{
+		kSum, err := kArch.Extract(context.Background(), ExtractOptions{
 			Dest:     kDest,
 			Patterns: mustPatterns(t, "d000/f00000.txt"),
 			Warn:     func(msg string) { extWarns = append(extWarns, msg) },
@@ -426,11 +411,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 	t.Run("resumed", func(t *testing.T) {
 		t.Parallel()
 
-		arch, err := Open(tibPath)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, tibPath)
 
 		info, err := arch.Info(InfoOptions{})
 		if err != nil {
@@ -471,7 +452,6 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			}
 		}
 
-		fa := arch.(FileArchive)
 		for _, tc := range []struct {
 			slice    int
 			suffix   string
@@ -482,7 +462,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		} {
 			var count int
 			var sawFirst, sawLast bool
-			for item, err := range fa.List(t.Context(), ListOptions{Slice: tc.slice}) {
+			for item, err := range arch.List(t.Context(), ListOptions{Slice: tc.slice}) {
 				if err != nil {
 					t.Fatalf("List(slice %d): %v", tc.slice, err)
 				}
@@ -502,7 +482,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			// (spanning every intermediate flush and grouped 0x60 data unit).
 			dest := t.TempDir()
 			for _, pat := range []string{"*0/f00000.txt", "*9/f00199.txt"} {
-				sum, err := fa.Extract(context.Background(), ExtractOptions{
+				sum, err := arch.Extract(context.Background(), ExtractOptions{
 					Dest:     dest,
 					Slice:    tc.slice,
 					Patterns: mustPatterns(t, pat),
@@ -747,22 +727,18 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	if err := os.WriteFile(untermTib+".metadata", uMeta, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	uArch, err := Open(untermTib)
-	if err != nil {
-		t.Fatalf("Open(unterm-only): %v", err)
-	}
-	defer uArch.Close()
+	uArch := openArchive(t, untermTib)
 	var uWarns []string
 	uInfo, err := uArch.Info(InfoOptions{Warn: func(msg string) { uWarns = append(uWarns, msg) }})
 	if err != nil || len(uInfo.Slices) != 0 || len(uWarns) != 1 {
 		t.Fatalf("Info(unterm-only) = (slices=%d, warns=%v, err=%v)", len(uInfo.Slices), uWarns, err)
 	}
-	for _, err := range uArch.(FileArchive).List(t.Context(), ListOptions{}) {
+	for _, err := range uArch.List(t.Context(), ListOptions{}) {
 		if !errors.Is(err, errUnterminatedSession) {
 			t.Fatalf("List(unterm-only) err = %v, want errUnterminatedSession", err)
 		}
 	}
-	if _, err := uArch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, errUnterminatedSession) {
+	if _, err := uArch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, errUnterminatedSession) {
 		t.Fatalf("Extract(unterm-only) err = %v, want errUnterminatedSession", err)
 	}
 	for _, slice := range []int{0, 1} {
@@ -1042,17 +1018,13 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arch, err := Open(tibPath)
-	if err != nil {
-		t.Fatalf("Open(win-container): %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, tibPath)
 	if _, err := arch.Verify(context.Background(), VerifyOptions{}); err != nil {
 		t.Fatalf("Verify(win-container): %v", err)
 	}
 	var namedStreams []string
 	dest := t.TempDir()
-	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+	sum, err := arch.Extract(context.Background(), ExtractOptions{
 		Dest: dest,
 		OnNamedStream: func(path, name string) {
 			namedStreams = append(namedStreams, path+name)
@@ -1246,16 +1218,12 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	// Finding 1a: redirected part descriptor rejected by BOTH Verify and Extract.
 	t.Run("redirected part descriptor", func(t *testing.T) {
 		p := buildArchive(t, synthSpec{fileContent: sample, redirectPartOff: 1})
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("Verify accepted redirected part descriptor")
 		}
 		dest := t.TempDir()
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
 			t.Fatal("Extract accepted redirected part descriptor")
 		}
 		if _, err := os.Stat(filepath.Join(dest, "file.bin")); !errors.Is(err, os.ErrNotExist) {
@@ -1266,16 +1234,12 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	// Finding 1b: corrupted file byte recompressed with valid zlib rejected by Extract too.
 	t.Run("corrupted content rejected by Extract", func(t *testing.T) {
 		p := buildArchive(t, synthSpec{fileContent: sample, corruptDataByte: true})
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("Verify accepted corrupted content")
 		}
 		dest := t.TempDir()
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
 			t.Fatal("Extract published corrupted file content")
 		}
 		if _, err := os.Stat(filepath.Join(dest, "file.bin")); !errors.Is(err, os.ErrNotExist) {
@@ -1287,15 +1251,11 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	// Finding 3: shortened file-data part rejected by BOTH Verify and Extract.
 	t.Run("shortened part size mismatch", func(t *testing.T) {
 		p := buildArchive(t, synthSpec{fileContent: sample, storedPartLen: uint32(len(sample) - 1)})
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("Verify accepted shortened file part")
 		}
-		if _, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil {
+		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil {
 			t.Fatal("Extract accepted shortened file part")
 		}
 	})
@@ -1303,11 +1263,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	// Finding 4: invalid volume header checksum rejected by Verify.
 	t.Run("invalid volume header checksum", func(t *testing.T) {
 		p := buildArchive(t, synthSpec{fileContent: sample, corruptVolCRC: true})
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("Verify accepted invalid volume header checksum")
 		}
@@ -1316,11 +1272,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	// Finding 5: corrupted continuation unit index rejected by Verify -slice 1.
 	t.Run("corrupted continuation unit index in slice verify", func(t *testing.T) {
 		p := buildArchive(t, synthSpec{fileContent: sample, multiUnit: true, corruptContIdx: true})
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, p)
 		if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil {
 			t.Fatal("Verify(Slice: 1) accepted corrupted continuation unit index entry")
 		}
@@ -1452,17 +1404,13 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		arch, err := Open(tibPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, tibPath)
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("Verify should reject corrupt extended attributes")
 		}
 		var warns []string
 		dest := t.TempDir()
-		sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{
+		sum, err := arch.Extract(context.Background(), ExtractOptions{
 			Dest: dest,
 			Warn: func(msg string) { warns = append(warns, msg) },
 		})
@@ -1484,11 +1432,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	// across all 3 slices, and direct extraction of slice 3.
 	t.Run("windows nonstop files 3 slices", func(t *testing.T) {
 		cdpPath := filepath.Join(fixturesDir(t), "windows-nonstop-files-3slices", "cdp1.data")
-		arch, err := Open(cdpPath)
-		if err != nil {
-			t.Fatalf("Open(cdp1.data): %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, cdpPath)
 
 		info, err := arch.Info(InfoOptions{})
 		if err != nil {
@@ -1542,7 +1486,6 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		slice3Want["Users/test/Src/evolving.txt"] = "35f7095d3b40fbab0f368784a90d05130b095c7a4e7f32cab57584123e6f1889"
 		slice3Want["Users/test/Src/fresh/new.txt"] = "65c76653ae3a921d760dc92dcf22dbe836d01bdf8e05abc3e00c6316b86dd2c5"
 
-		fa := arch.(FileArchive)
 		for _, tc := range []struct {
 			slice    int
 			want     map[string]string
@@ -1554,7 +1497,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		} {
 			dest := t.TempDir()
 			var named []string
-			sum, err := fa.Extract(context.Background(), ExtractOptions{
+			sum, err := arch.Extract(context.Background(), ExtractOptions{
 				Dest:  dest,
 				Slice: tc.slice,
 				OnNamedStream: func(path, name string) {
@@ -1582,13 +1525,9 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 
 		// Direct extraction of the latest slice (default Slice: 0) on a fresh
 		// archive handle must not depend on extracting earlier slices first.
-		freshArch, err := Open(cdpPath)
-		if err != nil {
-			t.Fatalf("reopen cdp1.data: %v", err)
-		}
-		defer freshArch.Close()
+		freshArch := openArchive(t, cdpPath)
 		directDest := t.TempDir()
-		if _, err := freshArch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: directDest}); err != nil {
+		if _, err := freshArch.Extract(context.Background(), ExtractOptions{Dest: directDest}); err != nil {
 			t.Fatalf("direct Extract(slice 3): %v", err)
 		}
 		if got := hashTree(t, directDest); !maps.Equal(got, slice3Want) {
@@ -1598,11 +1537,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 
 	t.Run("windows nonstop disk container", func(t *testing.T) {
 		cdpPath := filepath.Join(fixturesDir(t), "windows-nonstop-disk", "cdp1.data")
-		arch, err := Open(cdpPath)
-		if err != nil {
-			t.Fatalf("Open(cdp1.data): %v", err)
-		}
-		defer arch.Close()
+		arch := openArchive(t, cdpPath)
 
 		info, err := arch.Info(InfoOptions{Verbose: true})
 		if err != nil {
@@ -1618,9 +1553,8 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		if rep.Files != 3 || rep.Dirs != 1 || rep.Chunks == 0 {
 			t.Fatalf("unexpected verify report: %+v", rep)
 		}
-		fa := arch.(FileArchive)
 		dest := t.TempDir()
-		sum, err := fa.Extract(context.Background(), ExtractOptions{Dest: dest})
+		sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil {
 			t.Fatalf("Extract: %v", err)
 		}

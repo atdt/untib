@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -113,26 +114,18 @@ func TestExtractLazyDest(t *testing.T) {
 		t.Fatal("newExtractor with file Dest succeeded, want error")
 	}
 
+	fsys := fstest.MapFS{"a.txt": {}, "link": {Mode: fs.ModeSymlink}}
 	for _, tc := range []struct {
-		name     string
-		patterns *Patterns
-		entry    extractEntry
-		skipped  int
+		pattern string
+		skipped int
 	}{
-		{"no-match", mustPatterns(t, "nosuch"), fileEntry("a.txt", "x"), 0},
-		{"only-skipped", nil, extractEntry{path: "link", kind: "symlink", skipReason: "symbolic link"}, 1},
+		{"nosuch", 0},
+		{"link", 1},
 	} {
-		dest := filepath.Join(t.TempDir(), tc.name)
-		x, err := newExtractor(ExtractOptions{Dest: dest, Patterns: tc.patterns}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum, err := x.extractEntries(t.Context(), slices.Values([]extractEntry{tc.entry}))
-		if err := x.close(); err != nil {
-			t.Fatal(err)
-		}
+		dest := filepath.Join(t.TempDir(), "out")
+		sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)})
 		if err != nil || sum.Skipped != tc.skipped {
-			t.Errorf("%s: sum=%+v err=%v", tc.name, sum, err)
+			t.Errorf("%s: sum=%+v err=%v", tc.pattern, sum, err)
 		}
 		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("stat %s: got %v, want not found", dest, err)

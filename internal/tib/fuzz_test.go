@@ -88,9 +88,9 @@ func FuzzParseWinRecords(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _ = parseWinConfig(data)
-		_, _ = parseWinListing(data)
-		_, _ = parseWinTreeListing(data, winVersion{3, 1})
-		_, _ = parseBlockMap(data)
+		_ = parseWinListingStream(bytes.NewReader(data), discardWinEntry)
+		_ = parseWinTreeListingStream(bytes.NewReader(data), winVersion{3, 1}, discardWinEntry)
+		_ = parseBlockMapStream(bytes.NewReader(data), make(map[string]winStream))
 		dec := &ntfsStreamDecoder{collectNamed: true}
 		if _, err := dec.Write(data); err == nil {
 			_ = dec.finalize()

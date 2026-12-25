@@ -81,16 +81,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			arch, err := Open(filepath.Join(fix, tc.file))
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
-
-			fa, ok := arch.(FileArchive)
-			if !ok {
-				t.Fatalf("expected FileArchive, got %T", arch)
-			}
+			arch := openArchive(t, filepath.Join(fix, tc.file))
 
 			var pwFn PasswordFunc
 			if tc.pw != "" {
@@ -120,7 +111,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 
 			// List
 			var listed int
-			for _, err := range fa.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
+			for _, err := range arch.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
 				if err != nil {
 					t.Fatalf("List: %v", err)
 				}
@@ -132,7 +123,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 
 			// Extract
 			dest := t.TempDir()
-			sum, err := fa.Extract(context.Background(), ExtractOptions{Dest: dest, Slice: tc.slice, Password: pwFn})
+			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Slice: tc.slice, Password: pwFn})
 			if err != nil {
 				t.Fatalf("Extract: %v", err)
 			}
@@ -153,11 +144,7 @@ func TestLargeInlineFixture(t *testing.T) {
 	}
 	t.Parallel()
 
-	arch, err := Open(filepath.Join(fixturesDir(t), "files-large-inline.tib"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, filepath.Join(fixturesDir(t), "files-large-inline.tib"))
 
 	rep, err := arch.Verify(t.Context(), VerifyOptions{})
 	if err != nil {
@@ -168,7 +155,7 @@ func TestLargeInlineFixture(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := arch.(FileArchive).Extract(t.Context(), ExtractOptions{Dest: dest})
+	sum, err := arch.Extract(t.Context(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -227,11 +214,7 @@ func TestFileKDFs(t *testing.T) {
 				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
 			}
 			t.Parallel()
-			arch, err := Open(filepath.Join(fix, tc.file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, filepath.Join(fix, tc.file))
 
 			info, err := arch.Info(InfoOptions{})
 			if err != nil {
@@ -242,7 +225,7 @@ func TestFileKDFs(t *testing.T) {
 			}
 
 			dest := t.TempDir()
-			_, err = arch.(FileArchive).Extract(t.Context(), ExtractOptions{
+			_, err = arch.Extract(t.Context(), ExtractOptions{
 				Dest: dest, Slice: tc.slice, Password: StaticPassword("tibpass"),
 			})
 			if err != nil {
@@ -276,11 +259,7 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arch, err := Open(vol1)
-	if err != nil {
-		t.Fatalf("Open sequential: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, vol1)
 
 	info, err := arch.Info(InfoOptions{})
 	if err != nil {
@@ -298,9 +277,8 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 		t.Fatalf("unexpected sequential verify: %+v", vrep)
 	}
 
-	fa := arch.(FileArchive)
 	dest := t.TempDir()
-	sum, err := fa.Extract(context.Background(), ExtractOptions{Dest: dest})
+	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("sequential Extract: %v", err)
 	}
@@ -376,14 +354,10 @@ func TestSequentialSnapshotExtractLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arch, err := Open(vol)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, vol)
 
 	dest := t.TempDir()
-	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
 	if err != nil {
 		t.Fatalf("Extract(-limit 1): %v", err)
 	}

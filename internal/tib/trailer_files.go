@@ -527,18 +527,6 @@ func parseWinListingStream(r io.Reader, yield func(winEntry) error) error {
 	return nil
 }
 
-func parseWinListing(data []byte) ([]winEntry, error) {
-	var entries []winEntry
-	err := parseWinListingStream(bytes.NewReader(data), func(e winEntry) error {
-		entries = append(entries, e)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return entries, nil
-}
-
 func parseWinTreeListingStream(r io.Reader, ver winVersion, yield func(winEntry) error) error {
 	type treeNode struct {
 		name     string
@@ -637,18 +625,6 @@ func parseWinTreeListingStream(r io.Reader, ver winVersion, yield func(winEntry)
 	return walk(roots, nil)
 }
 
-func parseWinTreeListing(data []byte, ver winVersion) ([]winEntry, error) {
-	var entries []winEntry
-	err := parseWinTreeListingStream(bytes.NewReader(data), ver, func(e winEntry) error {
-		entries = append(entries, e)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return entries, nil
-}
-
 func streamWinListing(ctx context.Context, r sizedReaderAt, offset int64, cfg *winConfig, yield func(winEntry) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -741,14 +717,6 @@ func parseBlockMapStream(r io.Reader, dst map[string]winStream) error {
 	return nil
 }
 
-func parseBlockMap(data []byte) (map[string]winStream, error) {
-	streams := make(map[string]winStream)
-	if err := parseBlockMapStream(bytes.NewReader(data), streams); err != nil {
-		return nil, err
-	}
-	return streams, nil
-}
-
 type winItem struct {
 	fileAttrs      []byte
 	streams        map[string]winStream
@@ -759,10 +727,6 @@ type winItem struct {
 	ntfsSize       int64
 	ntfsNamed      [][]byte
 	wroteInline    bool
-}
-
-func readWinItem(r sizedReaderAt, e winEntry) (winItem, error) {
-	return scanWinItem(context.Background(), r, e, false, nil)
 }
 
 func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed bool, openDst func() (*os.File, error)) (winItem, error) {

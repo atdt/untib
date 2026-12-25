@@ -546,6 +546,8 @@ func TestGPTGuardrails(t *testing.T) {
 	}
 }
 
+func discardWinEntry(winEntry) error { return nil }
+
 func TestWinParsersAndCorruptionErrors(t *testing.T) {
 	// Config trailing bytes rejected.
 	cfg := append(buildWinConfigV52(nil), 0x99)
@@ -554,7 +556,7 @@ func TestWinParsersAndCorruptionErrors(t *testing.T) {
 	}
 
 	// Tree listing malformed input rejected.
-	if _, err := parseWinTreeListing([]byte{1, 0, 0, 0}, winVersion{3, 0}); err == nil {
+	if err := parseWinTreeListingStream(bytes.NewReader([]byte{1, 0, 0, 0}), winVersion{3, 0}, discardWinEntry); err == nil {
 		t.Fatal("expected error for truncated tree listing")
 	}
 
@@ -597,11 +599,7 @@ func TestWinParsersAndCorruptionErrors(t *testing.T) {
 	if err := os.WriteFile(volPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arch, err := Open(volPath)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, volPath)
 	if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("expected header checksum error, got %v", err)
 	}
@@ -634,11 +632,7 @@ func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
 	if err := os.WriteFile(badVol, append(build4468Header(0x11111111, 1), field...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arch, err := Open(badVol)
-	if err != nil {
-		t.Fatalf("Open badVol: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, badVol)
 	wantDiag := fmt.Sprintf("stored=%08x crc32=%08x adler32=%08x", badSum, wantCRC, wantAdler)
 	if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil || !strings.Contains(err.Error(), wantDiag) {
 		t.Fatalf("expected bad checksum diagnostic %q, got %v", wantDiag, err)
@@ -745,12 +739,8 @@ func TestExtractSkipsExistingWithoutReadingBlobs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arch, err := Open(volPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer arch.Close()
-	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+	arch := openArchive(t, volPath)
+	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("Extract should have skipped existing file before reading blob: %v", err)
 	}
@@ -992,11 +982,7 @@ func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arch, err := Open(v2Path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, v2Path)
 	da := arch.(DiskArchive)
 
 	// Default (last) slice and explicit slice 2 are file-level -> rejected.
@@ -1211,11 +1197,7 @@ func TestWinListingSizeDriftAccepted(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			arch, err := Open(volPath)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, volPath)
 
 			rep, err := arch.Verify(context.Background(), VerifyOptions{})
 			if err != nil || rep.Files != 1 {
@@ -1223,7 +1205,7 @@ func TestWinListingSizeDriftAccepted(t *testing.T) {
 			}
 
 			dest := t.TempDir()
-			sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest})
+			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
 			if err != nil || sum.Extracted != 1 {
 				t.Fatalf("Extract = %+v, err = %v; want 1 extracted, nil err", sum, err)
 			}
@@ -1354,11 +1336,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arch, err := Open(volPath)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer arch.Close()
+	arch := openArchive(t, volPath)
 
 	info, err := arch.Info(InfoOptions{})
 	if err != nil {
@@ -1370,7 +1348,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 
 	// Early stop in List succeeds cleanly.
 	var firstItem ListItem
-	for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
+	for item, err := range arch.List(t.Context(), ListOptions{}) {
 		if err != nil {
 			t.Fatalf("List early break: %v", err)
 		}
@@ -1383,7 +1361,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 
 	// Full List yields both active entries.
 	var paths []string
-	for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
+	for item, err := range arch.List(t.Context(), ListOptions{}) {
 		if err != nil {
 			t.Fatalf("List: %v", err)
 		}
@@ -1399,7 +1377,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
 	if err != nil || sum.Extracted != 1 {
 		t.Fatalf("Extract(Limit:1) = %+v, err = %v", sum, err)
 	}
@@ -1415,7 +1393,7 @@ func TestWinListingParserBounds(t *testing.T) {
 	var badPath []byte
 	badPath = binary.LittleEndian.AppendUint32(badPath, 1)
 	badPath = binary.LittleEndian.AppendUint32(badPath, maxWinListingFieldUnits+1)
-	if _, err := parseWinListing(badPath); err == nil {
+	if err := parseWinListingStream(bytes.NewReader(badPath), discardWinEntry); err == nil {
 		t.Fatal("expected error for oversized listing path length")
 	}
 
@@ -1424,13 +1402,13 @@ func TestWinListingParserBounds(t *testing.T) {
 	badSub = binary.LittleEndian.AppendUint32(badSub, 1)
 	badSub = append(badSub, encodeUTF16U32("C:/a")...)
 	badSub = binary.LittleEndian.AppendUint32(badSub, maxWinListingFieldUnits+1)
-	if _, err := parseWinListing(badSub); err == nil {
+	if err := parseWinListingStream(bytes.NewReader(badSub), discardWinEntry); err == nil {
 		t.Fatal("expected error for oversized listing subUnits")
 	}
 
 	// Trailing bytes rejected in v4 listing.
 	valid := buildWinListingV4(nil)
-	if _, err := parseWinListing(append(valid, 0x00)); err == nil {
+	if err := parseWinListingStream(bytes.NewReader(append(valid, 0x00)), discardWinEntry); err == nil {
 		t.Fatal("expected error for trailing bytes in v4 listing")
 	}
 
@@ -1439,7 +1417,7 @@ func TestWinListingParserBounds(t *testing.T) {
 	for range maxWinTreeDepth + 2 {
 		deep = binary.LittleEndian.AppendUint32(deep, 1)
 	}
-	if _, err := parseWinTreeListing(deep, winVersion{3, 1}); err == nil {
+	if err := parseWinTreeListingStream(bytes.NewReader(deep), winVersion{3, 1}, discardWinEntry); err == nil {
 		t.Fatal("expected error for excessively deep tree listing")
 	}
 }
@@ -1476,12 +1454,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 		if err := os.WriteFile(p, wrapSingleWinVolume(stream, false), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		arch, err := Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { arch.Close() })
-		return arch
+		return openArchive(t, p)
 	}
 
 	t.Run("corrupt-crc-extract-publishes-nothing", func(t *testing.T) {
@@ -1493,7 +1466,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 		})
 		for _, limit := range []int{0, 1} {
 			dest := t.TempDir()
-			sum, err := arch.(FileArchive).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: limit})
+			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: limit})
 			if err == nil || !strings.Contains(err.Error(), "CRC-32") || sum.Extracted != 0 {
 				t.Fatalf("Extract(Limit:%d) = %+v, err = %v; want CRC-32 error and 0 extracted", limit, sum, err)
 			}
@@ -1516,7 +1489,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			return append(append(rec, payload...), 0x06)
 		})
 		var first string
-		for item, err := range arch.(FileArchive).List(t.Context(), ListOptions{}) {
+		for item, err := range arch.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("unexpected error on first entry: %v", err)
 			}

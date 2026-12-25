@@ -289,11 +289,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 				pwFn = StaticPassword(tc.pw)
 			}
 
-			arch, err := Open(volPath)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, volPath)
 			da := arch.(DiskArchive)
 
 			// Rebuild sequentially and in parallel; verify byte-for-byte identical output.
@@ -399,15 +395,11 @@ func TestRealDiskImageFixtures(t *testing.T) {
 		})
 	}
 
-	encArch, err := Open(filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer encArch.Close()
+	encArch := openArchive(t, filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"))
 	encDisk := encArch.(DiskArchive)
 
 	// Wrong password must return ErrWrongPassword.
-	_, err = encDisk.Rebuild(context.Background(), RebuildOptions{
+	_, err := encDisk.Rebuild(context.Background(), RebuildOptions{
 		Output:   filepath.Join(t.TempDir(), "bad.img"),
 		Password: StaticPassword("wrong"),
 	})
@@ -442,11 +434,7 @@ func Test8F5CFixtures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			arch, err := Open(filepath.Join(fix, tc.file))
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, filepath.Join(fix, tc.file))
 			info, err := arch.Info(InfoOptions{})
 			if err != nil {
 				t.Fatalf("Info: %v", err)
@@ -486,11 +474,7 @@ func TestDiskKDFs(t *testing.T) {
 				t.Skip("skipping 2^18 PBKDF2-GOST94 fixture in -short mode")
 			}
 			t.Parallel()
-			arch, err := Open(filepath.Join(fix, tc.file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer arch.Close()
+			arch := openArchive(t, filepath.Join(fix, tc.file))
 
 			out := filepath.Join(t.TempDir(), "disk.img")
 			sum, err := arch.(DiskArchive).Rebuild(t.Context(), RebuildOptions{
