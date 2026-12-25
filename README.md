@@ -137,12 +137,12 @@ untib list -partition 2 backup.tib
 untib extract -partition 2 backup.tib /Users/me/Documents -d recovered
 ```
 
-If part of a disk image or a file-level `.tibx` backup is damaged,
-`extract` reports the files and folders it cannot read, extracts the
-rest, and exits with status 1. For a file-level `.tib` backup, it stops
-at the first file it cannot read. Links, encrypted files and cloud files
-that were not downloaded are skipped. Permissions and alternate data
-streams are not restored.
+If part of a backup is damaged, `extract` reports the files and folders
+it cannot read, extracts the rest, and exits with status 1. It stops
+instead if the list of files is damaged, or if a file-level `.tib` backup
+is [sequential](TIB_FORMAT.md#sequential-file-level). Links, encrypted
+files and cloud files that were not downloaded are skipped. Permissions
+and alternate data streams are not restored.
 
 Re-running `extract` into the same directory skips existing files, so an
 interrupted extraction can be resumed. To extract another slice, use an

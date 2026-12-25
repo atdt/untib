@@ -733,19 +733,13 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 	if err := ctx.Err(); err != nil {
 		return winItem{}, err
 	}
-	wrapItemErr := func(err error) error {
-		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-			return err
-		}
-		return fmt.Errorf("%s: %w", e.displayPath(), err)
-	}
 
 	first, err := readWinRecord(r, e.metaOffset, defaultMaxRecordSize)
 	if err != nil {
-		return winItem{}, wrapItemErr(err)
+		return winItem{}, err
 	}
 	if first.typ != recFirstMeta {
-		return winItem{}, fmt.Errorf("%s: meta offset 0x%x holds a %s record", e.displayPath(), e.metaOffset, winRecordTypeName(first.typ))
+		return winItem{}, fmt.Errorf("meta offset 0x%x holds a %s record", e.metaOffset, winRecordTypeName(first.typ))
 	}
 	item := winItem{
 		streams: make(map[string]winStream),
@@ -782,7 +776,7 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 		var head [1]byte
 		n, err := r.ReadAt(head[:], p)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return winItem{}, wrapItemErr(err)
+			return winItem{}, err
 		}
 		if n == 0 || (head[0] != recBlockMap && !isAttrType(head[0])) {
 			return item, nil
@@ -794,14 +788,14 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 				return parseBlockMapStream(src, item.streams)
 			})
 			if err != nil {
-				return winItem{}, wrapItemErr(err)
+				return winItem{}, err
 			}
 			p = end
 
 		case attrFileAttributes:
 			rec, err := readWinRecord(r, p, defaultMaxRecordSize)
 			if err != nil {
-				return winItem{}, wrapItemErr(err)
+				return winItem{}, err
 			}
 			item.fileAttrs = rec.data
 			p = rec.end
@@ -817,7 +811,7 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 			}
 			_, size, end, err := streamWinRecord(ctx, r, p, -1, dst)
 			if err != nil {
-				return winItem{}, wrapItemErr(err)
+				return winItem{}, err
 			}
 			item.hasRaw = true
 			item.rawSize = size
@@ -827,7 +821,7 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 			if listingDir {
 				_, _, end, err := streamWinRecord(ctx, r, p, -1, nil)
 				if err != nil {
-					return winItem{}, wrapItemErr(err)
+					return winItem{}, err
 				}
 				p = end
 				continue
@@ -842,10 +836,10 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 			}
 			_, _, end, err := streamWinRecord(ctx, r, p, -1, dec)
 			if err != nil {
-				return winItem{}, wrapItemErr(err)
+				return winItem{}, err
 			}
 			if err := dec.finalize(); err != nil {
-				return winItem{}, wrapItemErr(err)
+				return winItem{}, err
 			}
 			item.hasNTFS = true
 			item.ntfsHasDefault = dec.hasDefault
@@ -856,7 +850,7 @@ func scanWinItem(ctx context.Context, r sizedReaderAt, e winEntry, collectNamed 
 		default:
 			_, _, end, err := streamWinRecord(ctx, r, p, -1, nil)
 			if err != nil {
-				return winItem{}, wrapItemErr(err)
+				return winItem{}, err
 			}
 			p = end
 		}
@@ -871,34 +865,34 @@ func isWinDirectory(data []byte) (bool, error) {
 	return binary.LittleEndian.Uint32(data)&fileAttrDirectory != 0, nil
 }
 
-func checkWinBlob(path string, off int64, blob winBlob, gotMD5 [16]byte, length int, streamSize int64) error {
+func checkWinBlob(off int64, blob winBlob, gotMD5 [16]byte, length int, streamSize int64) error {
 	if gotMD5 != blob.md5 {
-		return fmt.Errorf("%s: MD5 mismatch in blob at 0x%x", path, blob.recordOffset)
+		return fmt.Errorf("MD5 mismatch in blob at 0x%x", blob.recordOffset)
 	}
 	if off < 0 || off > streamSize || int64(length) > streamSize-off {
-		return fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
+		return fmt.Errorf("blob at 0x%x overruns the stream", blob.recordOffset)
 	}
 	return nil
 }
 
-func readWinBlob(r sizedReaderAt, path string, off int64, blob winBlob, streamSize int64) ([]byte, [16]byte, error) {
+func readWinBlob(r sizedReaderAt, off int64, blob winBlob, streamSize int64) ([]byte, [16]byte, error) {
 	if off < 0 || off > streamSize {
-		return nil, [16]byte{}, fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
+		return nil, [16]byte{}, fmt.Errorf("blob at 0x%x overruns the stream", blob.recordOffset)
 	}
 	rem := streamSize - off
 	limit := min(defaultMaxRecordSize, rem)
 	rec, err := readWinRecord(r, blob.recordOffset, limit)
 	if err != nil {
 		if errors.Is(err, errDecompressedLimit) && rem < defaultMaxRecordSize {
-			return nil, [16]byte{}, fmt.Errorf("%s: blob at 0x%x overruns the stream", path, blob.recordOffset)
+			return nil, [16]byte{}, fmt.Errorf("blob at 0x%x overruns the stream", blob.recordOffset)
 		}
-		return nil, [16]byte{}, fmt.Errorf("%s: %w", path, err)
+		return nil, [16]byte{}, err
 	}
 	if rec.typ != recBlob {
-		return nil, [16]byte{}, fmt.Errorf("%s: block map points at a %s record", path, winRecordTypeName(rec.typ))
+		return nil, [16]byte{}, fmt.Errorf("block map points at a %s record", winRecordTypeName(rec.typ))
 	}
 	sum := md5.Sum(rec.data)
-	if err := checkWinBlob(path, off, blob, sum, len(rec.data), streamSize); err != nil {
+	if err := checkWinBlob(off, blob, sum, len(rec.data), streamSize); err != nil {
 		return nil, [16]byte{}, err
 	}
 	return rec.data, sum, nil

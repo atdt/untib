@@ -276,6 +276,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 		return ExtractSummary{}, err
 	}
 	defer x.close()
+	x.keepGoing = true
 
 	cr := newContentReader(a.dataStream)
 	cr.ctx = ctx
@@ -302,7 +303,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 				ee.kind = "file"
 				ee.write = func(f *os.File) error {
 					onNamed := func(name string) { x.skipNamedStream(e.path, name) }
-					return cr.extractFile(sl, e, f, onNamed)
+					return markSourceError(ctx, f, cr.extractFile(sl, e, f, onNamed))
 				}
 			case itemTypeSymlink:
 				ee.skipReason = "symbolic link"

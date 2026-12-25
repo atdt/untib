@@ -40,6 +40,25 @@ func fixturesDir(t *testing.T) string {
 	return dir
 }
 
+// extractOneFailure checks that extraction reports exactly one failure, for a
+// path containing wantPath and with an error containing wantErr.
+func extractOneFailure(t *testing.T, arch Archive, dest, wantPath, wantErr string) {
+	t.Helper()
+	var failed []string
+	sum, err := arch.Extract(t.Context(), ExtractOptions{
+		Dest: dest,
+		OnError: func(p string, err error) {
+			failed = append(failed, p)
+			if !strings.Contains(p, wantPath) || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("failed %s: %v; want %q, %q", p, err, wantPath, wantErr)
+			}
+		},
+	})
+	if err != nil || sum.Failed != 1 || len(failed) != 1 {
+		t.Fatalf("Extract = %+v, %v; reported %q, want one failure", sum, err, failed)
+	}
+}
+
 func hashTree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	return collectExtractedHashes(t, root, "")

@@ -531,14 +531,19 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			path := e.displayPath()
+			wrapErr := func(err error) error {
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					return err
+				}
+				return fmt.Errorf("%s: %w", e.displayPath(), err)
+			}
 			item, err := scanWinItem(ctx, fs.reader, e, false, nil)
 			if err != nil {
-				return err
+				return wrapErr(err)
 			}
-			resolved, err := resolveWinItem(e, path, item)
+			resolved, err := resolveWinItem(e, item)
 			if err != nil {
-				return err
+				return wrapErr(err)
 			}
 			if resolved.isDir {
 				rep.Dirs++
@@ -552,14 +557,14 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 						return err
 					}
 					if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
-						if err := checkWinBlob(path, ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
-							return err
+						if err := checkWinBlob(ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
+							return wrapErr(err)
 						}
 						continue
 					}
-					data, sum, err := readWinBlob(fs.reader, path, ob.off, ob.blob, st.size)
+					data, sum, err := readWinBlob(fs.reader, ob.off, ob.blob, st.size)
 					if err != nil {
-						return err
+						return wrapErr(err)
 					}
 					verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
 				}
@@ -651,6 +656,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		return ExtractSummary{}, err
 	}
 	defer x.close()
+	x.keepGoing = true
 
 	err = fs.forEachEntry(ctx, func(e winEntry) error {
 		if err := ctx.Err(); err != nil {
@@ -664,7 +670,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		if !x.patterns.Match(path) {
 			return nil
 		}
-		return extractWinEntry(ctx, fs.reader, e, comps, path, x)
+		return x.recoverFrom(path, extractWinEntry(ctx, fs.reader, e, comps, path, x))
 	})
 	return x.summary(), err
 }
@@ -676,17 +682,17 @@ type resolvedWinItem struct {
 	namedStreams []string
 }
 
-func resolveWinItem(e winEntry, path string, item winItem) (resolvedWinItem, error) {
+func resolveWinItem(e winEntry, item winItem) (resolvedWinItem, error) {
 	isDir, err := isWinDirectory(item.fileAttrs)
 	if err != nil {
-		return resolvedWinItem{}, fmt.Errorf("%s: %w", path, err)
+		return resolvedWinItem{}, err
 	}
 	listingDir := e.flags&listingDirectoryFlag != 0
 	if isDir != listingDir {
 		if listingDir {
-			return resolvedWinItem{}, fmt.Errorf("%s: listing marks directory, attributes mark file", path)
+			return resolvedWinItem{}, errors.New("listing marks directory, attributes mark file")
 		}
-		return resolvedWinItem{}, fmt.Errorf("%s: listing marks file, attributes mark directory", path)
+		return resolvedWinItem{}, errors.New("listing marks file, attributes mark directory")
 	}
 	if isDir {
 		return resolvedWinItem{isDir: true}, nil
@@ -733,7 +739,7 @@ func resolveWinItem(e winEntry, path string, item winItem) (resolvedWinItem, err
 			namedStreams: named,
 		}, nil
 	}
-	return resolvedWinItem{}, fmt.Errorf("%s: no file data found", path)
+	return resolvedWinItem{}, errors.New("no file data found")
 }
 
 type orderedWinBlob struct {
@@ -777,14 +783,14 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 			_ = af.close()
 		}
 	}()
+	var createErr error
 	var openDst func() (*os.File, error)
 	if !listingDir {
 		openDst = func() (*os.File, error) {
 			if af == nil {
-				var err error
-				af, err = x.createFile(comps)
-				if err != nil {
-					return nil, err
+				af, createErr = x.createFile(comps)
+				if createErr != nil {
+					return nil, createErr
 				}
 			}
 			return af.file, nil
@@ -793,11 +799,18 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 
 	item, err := scanWinItem(ctx, r, e, !listingDir, openDst)
 	if err != nil {
-		return err
+		if createErr != nil {
+			return err
+		}
+		var dst *os.File
+		if af != nil {
+			dst = af.file
+		}
+		return markSourceError(ctx, dst, err)
 	}
-	resolved, err := resolveWinItem(e, path, item)
+	resolved, err := resolveWinItem(e, item)
 	if err != nil {
-		return err
+		return sourceError{err}
 	}
 	if resolved.isDir {
 		return x.mkdirAll(comps)
@@ -820,9 +833,9 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			data, _, err := readWinBlob(r, path, ob.off, ob.blob, resolved.defStream.size)
+			data, _, err := readWinBlob(r, ob.off, ob.blob, resolved.defStream.size)
 			if err != nil {
-				return err
+				return sourceError{err}
 			}
 			if _, err := f.WriteAt(data, ob.off); err != nil {
 				return err

@@ -82,7 +82,7 @@ func TestWinStreamLimits(t *testing.T) {
 	if _, err := readWinRecord(sr, 0, 1024); !errors.Is(err, errDecompressedLimit) {
 		t.Fatalf("readWinRecord limit: got %v, want errDecompressedLimit", err)
 	}
-	if _, _, err := readWinBlob(sr, "C:/big.bin", 0, winBlob{recordOffset: 0}, 64); err == nil || !strings.Contains(err.Error(), "overruns the stream") {
+	if _, _, err := readWinBlob(sr, 0, winBlob{recordOffset: 0}, 64); err == nil || !strings.Contains(err.Error(), "overruns the stream") {
 		t.Fatalf("blob overrun: got %v", err)
 	}
 }

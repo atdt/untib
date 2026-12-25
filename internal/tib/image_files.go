@@ -223,6 +223,18 @@ type sourceError struct{ error }
 
 func (e sourceError) Unwrap() error { return e.error }
 
+// markSourceError marks an error from copying part of the archive to dst as a
+// sourceError, unless ctx is done or writing to dst failed. dst can be nil.
+func markSourceError(ctx context.Context, dst *os.File, err error) error {
+	if err == nil || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	if pe, ok := errors.AsType[*fs.PathError](err); ok && dst != nil && pe.Path == dst.Name() {
+		return err
+	}
+	return sourceError{err}
+}
+
 // copySparse copies size bytes from src to the empty file dst, leaving holes
 // for blocks of zeros.
 func copySparse(ctx context.Context, dst *os.File, src io.Reader, size int64) error {

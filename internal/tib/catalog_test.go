@@ -1223,9 +1223,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 			t.Fatal("Verify accepted redirected part descriptor")
 		}
 		dest := t.TempDir()
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
-			t.Fatal("Extract accepted redirected part descriptor")
-		}
+		extractOneFailure(t, arch, dest, "file.bin", "")
 		if _, err := os.Stat(filepath.Join(dest, "file.bin")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("Extract published file despite hash binding failure")
 		}
@@ -1239,9 +1237,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 			t.Fatal("Verify accepted corrupted content")
 		}
 		dest := t.TempDir()
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil {
-			t.Fatal("Extract published corrupted file content")
-		}
+		extractOneFailure(t, arch, dest, "file.bin", "")
 		if _, err := os.Stat(filepath.Join(dest, "file.bin")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("Extract left corrupted file on disk")
 		}
@@ -1255,9 +1251,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("Verify accepted shortened file part")
 		}
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil {
-			t.Fatal("Extract accepted shortened file part")
-		}
+		extractOneFailure(t, arch, t.TempDir(), "file.bin", "")
 	})
 
 	// Finding 4: invalid volume header checksum rejected by Verify.

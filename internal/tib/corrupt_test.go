@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -451,13 +452,10 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 			t.Fatalf("Verify err = %v, want error naming HELLO.TXT", err)
 		}
 
-		// Full Extract fails naming HELLO.TXT and leaves neither the corrupt file
-		// nor a temporary file on disk.
+		// Full Extract reports HELLO.TXT and leaves neither the corrupt file nor a
+		// temporary file on disk.
 		destAll := t.TempDir()
-		_, err = arch.Extract(context.Background(), ExtractOptions{Dest: destAll})
-		if err == nil || !strings.Contains(err.Error(), "HELLO.TXT") {
-			t.Fatalf("Extract err = %v, want error naming HELLO.TXT", err)
-		}
+		extractOneFailure(t, arch, destAll, "HELLO.TXT", "")
 		assertNotExist(t, filepath.Join(destAll, "C", "HELLO.TXT"))
 		assertNoTempFiles(t, filepath.Join(destAll, "C"))
 
@@ -530,12 +528,9 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 			t.Fatalf("Verify err = %v, want error naming bad.txt", err)
 		}
 
-		// Full Extract fails naming bad.txt and leaves no partial/final file.
+		// Full Extract reports bad.txt and leaves no partial/final file.
 		destAll := t.TempDir()
-		_, err = arch.Extract(context.Background(), ExtractOptions{Dest: destAll})
-		if err == nil || !strings.Contains(err.Error(), "bad.txt") {
-			t.Fatalf("Extract err = %v, want error naming bad.txt", err)
-		}
+		extractOneFailure(t, arch, destAll, "bad.txt", "")
 		assertNotExist(t, filepath.Join(destAll, "C", "bad.txt"))
 		assertNoTempFiles(t, filepath.Join(destAll, "C"))
 
@@ -1134,9 +1129,7 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 			t.Fatalf("Verify err = %v, want no file data found", err)
 		}
 		dest := t.TempDir()
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest}); err == nil || !strings.Contains(err.Error(), "no file data found") {
-			t.Fatalf("Extract err = %v, want no file data found", err)
-		}
+		extractOneFailure(t, arch, dest, "", "no file data found")
 		assertNotExist(t, filepath.Join(dest, "C", "missing.txt"))
 	})
 
@@ -1178,9 +1171,7 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "no file data found") {
 			t.Fatalf("Verify err = %v, want no file data found", err)
 		}
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "no file data found") {
-			t.Fatalf("Extract err = %v, want no file data found", err)
-		}
+		extractOneFailure(t, arch, t.TempDir(), "", "no file data found")
 	})
 
 	t.Run("listing-file-attr-dir", func(t *testing.T) {
@@ -1192,9 +1183,7 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
 			t.Fatalf("Verify err = %v, want mismatch error", err)
 		}
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks file, attributes mark directory") {
-			t.Fatalf("Extract err = %v, want mismatch error", err)
-		}
+		extractOneFailure(t, arch, t.TempDir(), "", "listing marks file, attributes mark directory")
 	})
 
 	t.Run("listing-dir-attr-file", func(t *testing.T) {
@@ -1206,9 +1195,7 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 		if _, err := arch.Verify(context.Background(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
 			t.Fatalf("Verify err = %v, want mismatch error", err)
 		}
-		if _, err := arch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "listing marks directory, attributes mark file") {
-			t.Fatalf("Extract err = %v, want mismatch error", err)
-		}
+		extractOneFailure(t, arch, t.TempDir(), "", "listing marks directory, attributes mark file")
 	})
 
 	t.Run("empty-file-no-data-valid", func(t *testing.T) {
@@ -1231,4 +1218,99 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 			t.Fatalf("extracted empty file: len=%d err=%v", len(got), err)
 		}
 	})
+}
+
+// Damaging any one byte either stops extraction before the first file, or
+// affects only the files that it reports.
+func TestExtractDamagedFiles(t *testing.T) {
+	// The first file of each archive is the one damaged.
+	for _, files := range [][]string{
+		{"files.tib"},
+		{"files-v5.tib"},
+		{"files-4468.tib"},
+		{"mac-files.tib", "mac-files.tib.metadata"},
+		{"mac-posix.tib", "mac-posix.tib.metadata"},
+	} {
+		t.Run(files[0], func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for _, name := range files {
+				copyFixtureTo(t, dir, name)
+			}
+			path := filepath.Join(dir, files[0])
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			goodDir := t.TempDir()
+			if _, err := openArchive(t, path).Extract(t.Context(), ExtractOptions{Dest: goodDir}); err != nil {
+				t.Fatal(err)
+			}
+			want := hashTree(t, goodDir)
+
+			partial := 0
+			for i := range 60 {
+				off := 64 + i*(len(raw)-128)/60
+				damaged := bytes.Clone(raw)
+				damaged[off] ^= 0xa5
+				if err := os.WriteFile(path, damaged, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				arch, err := Open(path)
+				if err != nil {
+					continue
+				}
+				dest := t.TempDir()
+				failed := make(map[string]bool)
+				sum, err := arch.Extract(t.Context(), ExtractOptions{
+					Dest:    dest,
+					OnError: func(p string, _ error) { failed[strings.Replace(p, ":", "", 1)] = true },
+				})
+				arch.Close()
+				if err != nil {
+					if sum != (ExtractSummary{}) {
+						t.Errorf("offset %d: stopped after %+v: %v", off, sum, err)
+					}
+					continue
+				}
+				got := hashTree(t, dest)
+				for p, h := range want {
+					if got[p] != h && (got[p] != "" || !failed[p]) {
+						t.Errorf("offset %d: %s is wrong or missing, reported %v", off, p, failed[p])
+					}
+				}
+				if len(failed) > 0 && len(got) > 0 {
+					partial++
+				}
+			}
+			if partial == 0 {
+				t.Error("no damaged byte affected only some of the files")
+			}
+		})
+	}
+}
+
+func TestMarkSourceError(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	_, writeErr := f.Write([]byte("x"))
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"read", t.Context(), errors.New("damaged"), true},
+		{"write", t.Context(), fmt.Errorf("item 1: %w", writeErr), false},
+		{"canceled", canceled, context.Canceled, false},
+	} {
+		if _, got := errors.AsType[sourceError](markSourceError(tc.ctx, f, tc.err)); got != tc.want {
+			t.Errorf("%s: marked = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
