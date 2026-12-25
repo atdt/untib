@@ -69,6 +69,11 @@ List and extract files from the image with `7z`, or mount it with
 7z x -orecovered data.img
 ```
 
+Mount rebuilt ext2, ext3 and ext4 images read-only. They can have zeroed
+block bitmaps, so writing to one can overwrite existing files. If you
+need to write to it, make a copy of the partition image and run
+`e2fsck -fy` on the copy first.
+
 ## Serve a disk image over NBD
 
 Export a disk or partition image read-only over NBD to access it on
