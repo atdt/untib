@@ -58,10 +58,34 @@ func TestVersionAndUsage(t *testing.T) {
 		t.Fatalf("unknown cmd: code=%d err=%q", code, errOut)
 	}
 	for _, cmd := range []string{"list", "extract"} {
-		code, _, errOut := runCLI("", nil, cmd, "-h")
-		if code != 0 || !strings.Contains(errOut, "root/") || !strings.Contains(errOut, "sda1/") {
-			t.Errorf("%s -h missing pattern help: code=%d err=%q", cmd, code, errOut)
+		code, out, errOut := runCLI("", nil, cmd, "-h")
+		if code != 0 || errOut != "" || !strings.HasPrefix(out, "Usage: untib "+cmd+" ") || !strings.Contains(out, "  -slice int\n") ||
+			!strings.Contains(out, "root/") || !strings.Contains(out, "sda1/") {
+			t.Errorf("%s -h: code=%d out=%q err=%q", cmd, code, out, errOut)
 		}
+		if code, helpOut, _ := runCLI("", nil, "help", cmd); code != 0 || helpOut != out {
+			t.Errorf("help %s: code=%d out=%q", cmd, code, helpOut)
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"list", "x.tib", "-slice", "two"}, "untib: invalid value \"two\" for flag -slice: parse error\nRun 'untib list -h' for usage.\n"},
+		{[]string{"info", "-nope", "x.tib"}, "untib: flag provided but not defined: -nope\nRun 'untib info -h' for usage.\n"},
+	} {
+		if code, out, errOut := runCLI("", nil, tc.args...); code != 1 || out != "" || errOut != tc.want {
+			t.Errorf("%q: code=%d out=%q err=%q", tc.args, code, out, errOut)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "old pc.tibx")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := `untib: "` + path + `" is a file, not a command; try: untib info "` + path + "\"\n"
+	if code, out, errOut := runCLI("", nil, path); code != 2 || out != "" || errOut != want {
+		t.Errorf("file as command: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 

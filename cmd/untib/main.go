@@ -216,6 +216,15 @@ func (a *app) run(ctx context.Context, args []string) int {
 	case "serve":
 		err = a.cmdServe(ctx, args[1:])
 	default:
+		if info, err := os.Stat(args[0]); err == nil && info.Mode().IsRegular() {
+			name := printable(args[0])
+			arg := name
+			if strings.Contains(arg, " ") {
+				arg = `"` + arg + `"`
+			}
+			fmt.Fprintf(a.stderr, "untib: \"%s\" is a file, not a command; try: untib info %s\n", name, arg)
+			return 2
+		}
 		fmt.Fprintf(a.stderr, "untib: unknown command %q\n\n", args[0])
 		a.printUsage(a.stderr)
 		return 2
@@ -279,23 +288,26 @@ type commandFlags struct {
 func (a *app) newFlagSet(name, posUsage string) *commandFlags {
 	usage := fmt.Sprintf("untib %s [flags] %s", name, posUsage)
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(a.stderr)
+	// parseAtLeast prints errors and help itself. FlagSet would print the full
+	// help after every error.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	cf := &commandFlags{
 		FlagSet: fs,
 		app:     a,
 		name:    name,
 		usage:   usage,
 	}
-	fs.Usage = func() {
-		fmt.Fprintf(a.stderr, "Usage: %s\n", usage)
-		fs.PrintDefaults()
-		if cf.notes != "" {
-			fmt.Fprint(a.stderr, cf.notes)
-		}
-	}
 	fs.StringVar(&cf.password, "password", "", "password for an encrypted archive (or set UNTIB_PASSWORD)")
 	fs.StringVar(&cf.passwordFile, "password-file", "", "read password from a file (or '-' for stdin)")
 	return cf
+}
+
+func (f *commandFlags) printHelp(w io.Writer) {
+	fmt.Fprintf(w, "Usage: %s\n", f.usage)
+	f.SetOutput(w)
+	f.PrintDefaults()
+	fmt.Fprint(w, f.notes)
 }
 
 func (f *commandFlags) parse(args []string, wantPos int) ([]string, error) {
@@ -308,8 +320,13 @@ func (f *commandFlags) parse(args []string, wantPos int) ([]string, error) {
 
 func (f *commandFlags) parseAtLeast(args []string, minPos int) ([]string, error) {
 	pos, err := parseInterspersed(f.FlagSet, args)
-	if err != nil {
+	if errors.Is(err, flag.ErrHelp) {
+		f.printHelp(f.app.stdout)
 		return nil, err
+	}
+	if err != nil {
+		fmt.Fprintf(f.app.stderr, "untib: %s\nRun 'untib %s -h' for usage.\n", printable(err.Error()), f.name)
+		return nil, errReported
 	}
 	if len(pos) < minPos {
 		return nil, fmt.Errorf("usage: %s", f.usage)
