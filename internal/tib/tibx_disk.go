@@ -148,15 +148,31 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 	return disks, nil
 }
 
-func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, partNum int, sizeOverride *int64) (diskLayout, error) {
+type tibxDiskImage struct {
+	store   *tibxStore
+	sliceID uint32
+	disks   []tibxDiskItem
+}
+
+func (d *tibxDiskImage) partitions() []DiskDescriptor {
+	var descs []DiskDescriptor
+	for _, disk := range d.disks {
+		for _, p := range disk.parts {
+			descs = append(descs, p.desc)
+		}
+	}
+	return descs
+}
+
+func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (diskLayout, error) {
 	if diskNum != 0 && partNum != 0 {
 		return diskLayout{}, errors.New("cannot combine -disk and -partition")
 	}
 
 	// Collect all partitions across disks for -partition selection.
 	var allParts []tibxPartItem
-	for _, d := range disks {
-		allParts = append(allParts, d.parts...)
+	for _, disk := range d.disks {
+		allParts = append(allParts, disk.parts...)
 	}
 
 	if partNum != 0 {
@@ -164,38 +180,38 @@ func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, 
 		if idx < 0 {
 			return diskLayout{}, fmt.Errorf("no partition %d; the archive has %d", partNum, len(allParts))
 		}
-		return buildTibxPartLayout(st, allParts[idx], sliceID, sizeOverride)
+		return d.partLayout(allParts[idx], sizeOverride)
 	}
 
 	var chosen *tibxDiskItem
 	if diskNum != 0 {
-		idx := slices.IndexFunc(disks, func(d tibxDiskItem) bool { return d.number == diskNum })
+		idx := slices.IndexFunc(d.disks, func(disk tibxDiskItem) bool { return disk.number == diskNum })
 		if idx < 0 {
-			return diskLayout{}, fmt.Errorf("no disk %d; the archive has %d", diskNum, len(disks))
+			return diskLayout{}, fmt.Errorf("no disk %d; the archive has %d", diskNum, len(d.disks))
 		}
-		chosen = &disks[idx]
+		chosen = &d.disks[idx]
 	} else {
-		switch len(disks) {
+		switch len(d.disks) {
 		case 0:
 			return diskLayout{}, errors.New("slice contains no disks or partitions")
 		case 1:
-			if disks[0].hasDisk {
-				chosen = &disks[0]
+			if d.disks[0].hasDisk {
+				chosen = &d.disks[0]
 			} else if len(allParts) == 1 {
-				return buildTibxPartLayout(st, allParts[0], sliceID, sizeOverride)
+				return d.partLayout(allParts[0], sizeOverride)
 			} else {
 				return diskLayout{}, fmt.Errorf("archive has %d partitions and no disk image; pass -partition 1..%d", len(allParts), len(allParts))
 			}
 		default:
 			var b strings.Builder
-			fmt.Fprintf(&b, "archive has %d disks; pass -disk 1..%d (or -partition):\n", len(disks), len(disks))
-			for _, d := range disks {
-				fmt.Fprintf(&b, "  disk %d", d.number)
+			fmt.Fprintf(&b, "archive has %d disks; pass -disk 1..%d (or -partition):\n", len(d.disks), len(d.disks))
+			for _, disk := range d.disks {
+				fmt.Fprintf(&b, "  disk %d", disk.number)
 				var details []string
-				if d.desc.HasSize {
-					details = append(details, fmt.Sprintf("%d bytes", d.desc.Size))
+				if disk.desc.HasSize {
+					details = append(details, fmt.Sprintf("%d bytes", disk.desc.Size))
 				}
-				if lbl := d.desc.DisplayLabel(); lbl != "" {
+				if lbl := disk.desc.DisplayLabel(); lbl != "" {
 					details = append(details, lbl)
 				}
 				if len(details) > 0 {
@@ -209,7 +225,7 @@ func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, 
 
 	if !chosen.hasDisk {
 		if len(chosen.parts) == 1 {
-			return buildTibxPartLayout(st, chosen.parts[0], sliceID, sizeOverride)
+			return d.partLayout(chosen.parts[0], sizeOverride)
 		}
 		return diskLayout{}, fmt.Errorf("disk %d has no disk metadata; pass -partition", chosen.number)
 	}
@@ -234,7 +250,7 @@ func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, 
 
 	var layers []diskLayer
 	if s0, ok := chosen.entry.stream(0); ok {
-		baseStream, err := st.openStream(s0, sliceID)
+		baseStream, err := d.store.openStream(s0, d.sliceID)
 		if err != nil {
 			return diskLayout{}, fmt.Errorf("%s: %w", chosen.entry.rawPath, err)
 		}
@@ -268,7 +284,7 @@ func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, 
 		if !ok {
 			continue
 		}
-		partStream, err := st.openStream(s0, sliceID)
+		partStream, err := d.store.openStream(s0, d.sliceID)
 		if err != nil {
 			return diskLayout{}, fmt.Errorf("%s: %w", p.entry.rawPath, err)
 		}
@@ -297,7 +313,7 @@ func planTibxDisk(st *tibxStore, disks []tibxDiskItem, sliceID uint32, diskNum, 
 	}, nil
 }
 
-func buildTibxPartLayout(st *tibxStore, part tibxPartItem, sliceID uint32, sizeOverride *int64) (diskLayout, error) {
+func (d *tibxDiskImage) partLayout(part tibxPartItem, sizeOverride *int64) (diskLayout, error) {
 	s0, ok := part.entry.stream(0)
 	if !ok {
 		return diskLayout{}, fmt.Errorf("partition %d has no data stream", part.number)
@@ -310,7 +326,7 @@ func buildTibxPartLayout(st *tibxStore, part tibxPartItem, sliceID uint32, sizeO
 	if err != nil {
 		return diskLayout{}, err
 	}
-	stream, err := st.openStream(s0, sliceID)
+	stream, err := d.store.openStream(s0, d.sliceID)
 	if err != nil {
 		return diskLayout{}, fmt.Errorf("%s: %w", part.entry.rawPath, err)
 	}

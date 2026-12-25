@@ -57,12 +57,10 @@ func (e seqEntry) sortKey() string {
 	return strings.ToLower(strings.Join(c, `\`))
 }
 
-func sortSeqEntries(entries []seqEntry) []seqEntry {
-	sorted := slices.Clone(entries)
-	slices.SortFunc(sorted, func(a, b seqEntry) int {
+func sortSeqEntries(entries []seqEntry) {
+	slices.SortFunc(entries, func(a, b seqEntry) int {
 		return cmp.Compare(a.sortKey(), b.sortKey())
 	})
-	return sorted
 }
 
 func (e seqEntry) kindName() string {
@@ -171,26 +169,28 @@ type seqSection struct {
 	endVolume    int
 	logicalStart int64
 	length       int64
-	catalog      []byte
 }
 
-func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (seqSection, map[int64]seqPathRecord, error) {
+func scanSeqSection(ctx context.Context, volumes []volume4468, startVolume int, logicalStart int64) (seqSection, []byte, map[int64]seqPathRecord, error) {
 	paths := make(map[int64]seqPathRecord)
 	var catalog []byte
 	chain, err := newSeqChain(volumes, startVolume)
 	if err != nil {
-		return seqSection{}, nil, err
+		return seqSection{}, nil, nil, err
 	}
 	defer chain.Close()
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return seqSection{}, nil, nil, err
+		}
 		start := chain.offset()
 		tag, err := chain.peekTag()
 		if err != nil {
-			return seqSection{}, nil, err
+			return seqSection{}, nil, nil, err
 		}
 		if tag == seqTagCatalog && catalog != nil {
-			return seqSection{}, nil, errors.New("section contains multiple catalogs")
+			return seqSection{}, nil, nil, errors.New("section contains multiple catalogs")
 		}
 		var pathRec seqPathRecord
 		var consume func(io.Reader) error
@@ -212,7 +212,7 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (
 		}
 		tag, err = readSeqField(chain, fieldLimit, consume, true)
 		if err != nil {
-			return seqSection{}, nil, err
+			return seqSection{}, nil, nil, err
 		}
 		switch tag {
 		case seqTagPath:
@@ -224,9 +224,8 @@ func scanSeqSection(volumes []volume4468, startVolume int, logicalStart int64) (
 				endVolume:    chain.volumeAt(off),
 				logicalStart: logicalStart,
 				length:       off,
-				catalog:      catalog,
 			}
-			return sec, paths, nil
+			return sec, catalog, paths, nil
 		}
 	}
 }
@@ -366,14 +365,15 @@ type seqIndex struct {
 	incomplete *seqIncomplete
 }
 
-func scanSeqIndex(volumes []volume4468, requireSnapshots bool) (*seqIndex, error) {
+func scanSeqIndex(ctx context.Context, volumes []volume4468, requireSnapshots bool) (*seqIndex, error) {
 	var sections []seqSection
+	var catalogs [][]byte
 	paths := make(map[int64]seqPathRecord)
 	var incomplete *seqIncomplete
 	var logicalStart int64
 
 	for startVol := 0; startVol < len(volumes); {
-		sec, found, err := scanSeqSection(volumes, startVol, logicalStart)
+		sec, catalog, found, err := scanSeqSection(ctx, volumes, startVol, logicalStart)
 		if err != nil {
 			if te, ok := errors.AsType[*truncatedError](err); ok {
 				if te.endVolume >= len(volumes)-1 {
@@ -386,6 +386,7 @@ func scanSeqIndex(volumes []volume4468, requireSnapshots bool) (*seqIndex, error
 		}
 		maps.Copy(paths, found)
 		sections = append(sections, sec)
+		catalogs = append(catalogs, catalog)
 		// Add each section's opening 12-byte volume header (continuation volume
 		// headers within a section are excluded).
 		logicalStart += sec.length + header4468Size
@@ -395,15 +396,16 @@ func scanSeqIndex(volumes []volume4468, requireSnapshots bool) (*seqIndex, error
 	var snapshots []seqSnapshot
 	var prevCatalog []byte
 	for i, sec := range sections {
-		if len(sec.catalog) == 0 || bytes.Equal(sec.catalog, prevCatalog) {
+		cat := catalogs[i]
+		if len(cat) == 0 || bytes.Equal(cat, prevCatalog) {
 			continue
 		}
-		entries, err := parseSeqCatalog(sec.catalog, paths)
+		entries, err := parseSeqCatalog(cat, paths)
 		if err != nil {
 			return nil, fmt.Errorf("parse catalog in volume %d: %w", sec.endVolume+1, err)
 		}
 		snapshots = append(snapshots, seqSnapshot{section: i, entries: entries})
-		prevCatalog = sec.catalog
+		prevCatalog = cat
 	}
 	if requireSnapshots && len(snapshots) == 0 {
 		return nil, errors.New("archive contains no complete snapshot catalog; pass -slice 1 to read the base section")
@@ -411,24 +413,48 @@ func scanSeqIndex(volumes []volume4468, requireSnapshots bool) (*seqIndex, error
 	return &seqIndex{sections: sections, snapshots: snapshots, incomplete: incomplete}, nil
 }
 
-func (a *sequentialArchive) openSlice(sliceNum int, warn WarnFunc, onDefault SliceFunc, warnIncomplete bool) (*seqIndex, *seqSnapshot, error) {
-	idx, err := scanSeqIndex(a.volumes, sliceNum != 1)
+type sequentialSlice struct {
+	volumes  []volume4468
+	number   int
+	sections []seqSection
+	entries  []seqEntry // sorted; nil when reading the base section without a catalog
+	warn     WarnFunc
+}
+
+func (a *sequentialArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+	idx, err := scanSeqIndex(ctx, a.volumes, opts.Number != 1)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(idx.snapshots) == 0 {
-		return idx, nil, nil
+		return &sequentialSlice{
+			volumes: a.volumes,
+			number:  1,
+			warn:    opts.Warn,
+		}, nil
 	}
-	if sliceNum == 0 && idx.incomplete != nil && warnIncomplete {
-		warnf(warn, "ignoring %v", idx.incomplete)
-	}
-	snap, err := pickSlice(idx.snapshots, sliceNum)
+	snap, err := pickSlice(idx.snapshots, opts.Number)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	reportDefaultSlice(onDefault, sliceNum, len(idx.snapshots))
-	return idx, &snap, nil
+	number := opts.Number
+	if number == 0 {
+		number = len(idx.snapshots)
+		if idx.incomplete != nil {
+			warnf(opts.Warn, "ignoring %v", idx.incomplete)
+		}
+	}
+	sortSeqEntries(snap.entries)
+	return &sequentialSlice{
+		volumes:  a.volumes,
+		number:   number,
+		sections: slices.Clip(idx.sections[:snap.section+1]),
+		entries:  snap.entries,
+		warn:     opts.Warn,
+	}, nil
 }
+
+func (s *sequentialSlice) Number() int { return s.number }
 
 func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	rep := &InfoReport{
@@ -444,7 +470,7 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			Size:     v.size,
 		})
 	}
-	idx, err := scanSeqIndex(a.volumes, true)
+	idx, err := scanSeqIndex(context.Background(), a.volumes, true)
 	if err != nil {
 		warnf(opts.Warn, "%v", err)
 		return rep, nil
@@ -480,25 +506,24 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
-func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
+func (s *sequentialSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
 		if err := rejectPartition(opts.Partition); err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		_, snap, err := a.openSlice(opts.Slice, opts.Warn, opts.OnDefaultSlice, true)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		if snap == nil {
-			chain, err := newSeqChain(a.volumes, 0)
+		if s.entries == nil {
+			chain, err := newSeqChain(s.volumes, 0)
 			if err != nil {
 				yield(ListItem{}, err)
 				return
 			}
 			defer chain.Close()
-			for e, err := range walkBaseSeqChain(chain, nil, opts.Warn) {
+			for e, err := range walkBaseSeqChain(chain, nil, s.warn) {
 				if err != nil {
 					yield(ListItem{}, err)
 					return
@@ -514,8 +539,11 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 			}
 			return
 		}
-		sorted := sortSeqEntries(snap.entries)
-		for _, e := range sorted {
+		for _, e := range s.entries {
+			if err := ctx.Err(); err != nil {
+				yield(ListItem{}, err)
+				return
+			}
 			path := e.displayPath()
 			if opts.Patterns.Match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: path}, nil) {
 				return
@@ -525,11 +553,11 @@ func (a *sequentialArchive) List(ctx context.Context, opts ListOptions) iter.Seq
 }
 
 func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
-	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, nil, false)
+	idx, err := scanSeqIndex(ctx, a.volumes, opts.Slice != 1)
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	if snap == nil {
+	if len(idx.snapshots) == 0 {
 		chain, err := newSeqChain(a.volumes, 0)
 		if err != nil {
 			return VerifyReport{}, err
@@ -554,6 +582,10 @@ func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (Ver
 	}
 	if opts.Slice == 0 && idx.incomplete != nil {
 		return VerifyReport{}, idx.incomplete
+	}
+	snap, err := pickSlice(idx.snapshots, opts.Slice)
+	if err != nil {
+		return VerifyReport{}, err
 	}
 	rep := VerifyReport{
 		SliceNumber: opts.Slice,
@@ -625,12 +657,10 @@ func extractSeqSection(ctx context.Context, volumes []volume4468, sec seqSection
 	}
 }
 
-func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex, entries []seqEntry, x *extractor) error {
-	sorted := sortSeqEntries(entries)
-
+func extractSeqSnapshot(ctx context.Context, volumes []volume4468, sections []seqSection, entries []seqEntry, x *extractor) error {
 	targets := make(map[int64]seqEntry)
 	var dirs []seqEntry
-	for _, e := range sorted {
+	for _, e := range entries {
 		if x.limit > 0 && len(targets) >= x.limit {
 			break
 		}
@@ -665,7 +695,7 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 
 	remaining := maps.Clone(targets)
 
-	for _, sec := range idx.sections {
+	for _, sec := range sections {
 		lo := sec.logicalStart
 		hi := lo + sec.length
 		hasTarget := false
@@ -720,32 +750,31 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, idx *seqIndex
 	return nil
 }
 
-func (a *sequentialArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
+func (s *sequentialSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
 	if err := rejectPartition(opts.Partition); err != nil {
 		return ExtractSummary{}, err
 	}
-	idx, snap, err := a.openSlice(opts.Slice, opts.Warn, opts.OnDefaultSlice, true)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}
-	x, err := newExtractor(opts, true)
+	x, err := newExtractor(opts, true, s.warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
 	defer x.close()
 
-	if snap != nil {
-		if err := extractSeqSnapshot(ctx, a.volumes, idx, snap.entries, x); err != nil {
+	if s.entries != nil {
+		if err := extractSeqSnapshot(ctx, s.volumes, s.sections, s.entries, x); err != nil {
 			return x.summary(), err
 		}
 		return x.summary(), nil
 	}
-	chain, err := newSeqChain(a.volumes, 0)
+	chain, err := newSeqChain(s.volumes, 0)
 	if err != nil {
 		return x.summary(), err
 	}
 	defer chain.Close()
-	for e, err := range walkBaseSeqChain(chain, x, opts.Warn) {
+	for e, err := range walkBaseSeqChain(chain, x, s.warn) {
 		if err != nil {
 			return x.summary(), err
 		}

@@ -21,16 +21,6 @@ func StaticPassword(pw string) PasswordFunc {
 // WarnFunc receives non-fatal diagnostic messages.
 type WarnFunc func(message string)
 
-// SliceFunc receives the latest slice number when the archive has multiple
-// slices and the caller did not specify one.
-type SliceFunc func(number int)
-
-func reportDefaultSlice(fn SliceFunc, requested, count int) {
-	if fn != nil && requested == 0 && count > 1 {
-		fn(count)
-	}
-}
-
 // ProgressFunc receives periodic progress updates during a rebuild or
 // verification. Chunks are disk chunks or .tibx segments.
 type ProgressFunc func(doneChunks, totalChunks int, doneBytes, totalBytes int64, elapsed time.Duration)
@@ -99,7 +89,7 @@ func resolvePassword(fn PasswordFunc, method string, required bool) (pw string, 
 }
 
 // cachePassword wraps fn so a prompt or password lookup happens at most once
-// across slices in a chain.
+// across slices or streams.
 func cachePassword(fn PasswordFunc) PasswordFunc {
 	if fn == nil {
 		return nil
@@ -120,20 +110,34 @@ func cachePassword(fn PasswordFunc) PasswordFunc {
 	}
 }
 
+// SliceOptions controls opening one slice of an archive.
+type SliceOptions struct {
+	Number   int // 0 selects the latest slice
+	Password PasswordFunc
+	Warn     WarnFunc
+}
+
+// Slice reads files from one opened slice of an archive.
+// It borrows the underlying Archive's files until Archive.Close.
+type Slice interface {
+	Number() int
+	List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error]
+	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
+}
+
+// DiskSlice is implemented by slices that hold a disk or partition image.
+type DiskSlice interface {
+	Slice
+	OpenDisk(opts DiskOptions) (*Disk, error)
+	Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error)
+}
+
 // Archive is the common interface implemented by all archive formats.
 type Archive interface {
 	Close() error
 	Info(opts InfoOptions) (*InfoReport, error)
 	Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error)
-	List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error]
-	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
-}
-
-// DiskArchive is implemented by archives that can read or rebuild disk/partition images.
-type DiskArchive interface {
-	Archive
-	Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error)
-	OpenDisk(opts DiskOptions) (*Disk, error)
+	OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error)
 }
 
 // SupportsEncryption reports whether a is a format that supports Acronis encryption.
@@ -141,6 +145,32 @@ func SupportsEncryption(a Archive) bool {
 	switch a.(type) {
 	case *trailerArchive, *containerArchive, *tibxArchive:
 		return true
+	default:
+		return false
+	}
+}
+
+// SupportsDiskSelection reports whether a supports selecting a disk by number.
+func SupportsDiskSelection(a Archive) bool {
+	_, ok := a.(*tibxArchive)
+	return ok
+}
+
+// IsFileSlice reports whether slice number (0 = latest) is known to be
+// file-level without decrypting or reading its contents. It does not validate
+// the slice number.
+func IsFileSlice(a Archive, number int) bool {
+	switch a := a.(type) {
+	case *containerArchive, *sequentialArchive:
+		return true
+	case *tibxArchive:
+		return a.store.scheme == "file"
+	case *trailerArchive:
+		if a.isDiskOnly() {
+			return false
+		}
+		s, err := pickSlice(a.slices, number)
+		return err == nil && s.form == formFile
 	default:
 		return false
 	}
@@ -210,31 +240,23 @@ type ListItem struct {
 
 // ListOptions controls file listing.
 type ListOptions struct {
-	Slice          int
-	Partition      int // disk images only; 0 means the only partition
-	Patterns       *Patterns
-	Password       PasswordFunc
-	Warn           WarnFunc
-	OnError        ErrorFunc
-	OnDefaultSlice SliceFunc
+	Partition int // disk images only; 0 means the only partition
+	Patterns  *Patterns
+	OnError   ErrorFunc
 }
 
 // ExtractOptions controls file extraction.
 type ExtractOptions struct {
-	Dest           string
-	Slice          int
-	Partition      int // disk images only; 0 means the only partition
-	Patterns       *Patterns
-	Limit          int // 0 means no limit
-	Password       PasswordFunc
-	OnExtract      func(path string, size int64)
-	OnSkip         func(path, reason string)
-	OnExisting     func(path string, differs bool) // files that existed before the run; OnSkip omits them
-	OnNamedStream  func(path, name string)
-	OnXattr        func(path, name string)
-	OnError        ErrorFunc
-	Warn           WarnFunc
-	OnDefaultSlice SliceFunc
+	Dest          string
+	Partition     int // disk images only; 0 means the only partition
+	Patterns      *Patterns
+	Limit         int // 0 means no limit
+	OnExtract     func(path string, size int64)
+	OnSkip        func(path, reason string)
+	OnExisting    func(path string, differs bool) // files that existed before the run; OnSkip omits them
+	OnNamedStream func(path, name string)
+	OnXattr       func(path, name string)
+	OnError       ErrorFunc
 }
 
 // ExtractSummary reports extraction counts.
@@ -250,26 +272,18 @@ type ExtractSummary struct {
 
 // DiskOptions controls random-access reads over a disk or partition image.
 type DiskOptions struct {
-	Slice          int
-	Disk           int
-	Partition      int
-	Password       PasswordFunc
-	Warn           WarnFunc
-	OnDefaultSlice SliceFunc
+	Disk      int
+	Partition int
 }
 
 // RebuildOptions controls disk or partition image reconstruction.
 type RebuildOptions struct {
-	Output         string
-	Slice          int
-	Disk           int
-	Partition      int
-	Size           *int64 // non-nil to supply a missing image size (disables GPT reconstruction)
-	Jobs           int    // <= 1 runs sequentially
-	Password       PasswordFunc
-	Warn           WarnFunc
-	Progress       ProgressFunc
-	OnDefaultSlice SliceFunc
+	Output    string
+	Disk      int
+	Partition int
+	Size      *int64 // non-nil to supply a missing image size (disables GPT reconstruction)
+	Jobs      int    // <= 1 runs sequentially
+	Progress  ProgressFunc
 }
 
 // RebuildSummary reports the rebuilt image's logical size and non-zero bytes written.

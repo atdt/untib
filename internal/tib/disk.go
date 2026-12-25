@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"iter"
 	"slices"
 )
 
@@ -160,6 +162,78 @@ func (l *chunkMapLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs 
 	return writeChunks(ctx, l.r, l.m, dst, jobs, progress)
 }
 
+type diskImage interface {
+	partitions() []DiskDescriptor
+	planLayout(disk, partition int, size *int64) (diskLayout, error)
+}
+
+type diskSlice struct {
+	number int
+	warn   WarnFunc
+	image  diskImage
+}
+
+var _ DiskSlice = (*diskSlice)(nil)
+
+func (s *diskSlice) Number() int { return s.number }
+
+func (s *diskSlice) openPartition(partition int) (fs.FS, error) {
+	desc, err := choosePartition(s.image.partitions(), partition)
+	if err != nil {
+		return nil, err
+	}
+	layout, err := s.image.planLayout(0, desc.Partition, nil)
+	if err != nil {
+		return nil, err
+	}
+	return openPartitionFS(layout, desc, s.warn)
+}
+
+func (s *diskSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
+	return func(yield func(ListItem, error) bool) {
+		if err := ctx.Err(); err != nil {
+			yield(ListItem{}, err)
+			return
+		}
+		fsys, err := s.openPartition(opts.Partition)
+		if err != nil {
+			yield(ListItem{}, err)
+			return
+		}
+		listImage(ctx, fsys, opts, s.warn, yield)
+	}
+}
+
+func (s *diskSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return ExtractSummary{}, err
+	}
+	fsys, err := s.openPartition(opts.Partition)
+	if err != nil {
+		return ExtractSummary{}, err
+	}
+	return extractImage(ctx, fsys, opts, s.warn)
+}
+
+func (s *diskSlice) OpenDisk(opts DiskOptions) (*Disk, error) {
+	layout, err := s.image.planLayout(opts.Disk, opts.Partition, nil)
+	if err != nil {
+		return nil, err
+	}
+	return openDiskFromLayout(layout, s.warn)
+}
+
+func (s *diskSlice) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return RebuildSummary{}, err
+	}
+	layout, err := s.image.planLayout(opts.Disk, opts.Partition, opts.Size)
+	if err != nil {
+		return RebuildSummary{}, err
+	}
+	return rebuildDiskLayout(ctx, layout, opts, s.warn)
+}
+
 // Disk provides concurrent random-access reads over a disk or partition image.
 // It borrows the underlying Archive's volume files and remains valid until
 // the Archive is closed.
@@ -190,21 +264,6 @@ func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
 		d.gptPatch = patch
 	}
 	return d, nil
-}
-
-func openDisk(
-	r io.ReaderAt,
-	sectorSlices []sectorSlice,
-	opts DiskOptions,
-) (*Disk, error) {
-	layout, err := planDisk(r, sectorSlices, diskPlanOpts{
-		slice:     opts.Slice,
-		partition: opts.Partition,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return openDiskFromLayout(layout, opts.Warn)
 }
 
 // Size returns the virtual disk or partition size in bytes.

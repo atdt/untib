@@ -3,10 +3,12 @@ package tib
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,9 +111,12 @@ func TestRealFileLevelFixtures(t *testing.T) {
 				t.Fatalf("Verify found 0 files: %+v", rep)
 			}
 
+			// Open slice once for List and Extract.
+			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: pwFn})
+
 			// List
 			var listed int
-			for _, err := range arch.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
+			for _, err := range sl.List(t.Context(), ListOptions{}) {
 				if err != nil {
 					t.Fatalf("List: %v", err)
 				}
@@ -123,7 +128,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 
 			// Extract
 			dest := t.TempDir()
-			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Slice: tc.slice, Password: pwFn})
+			sum, err := sl.Extract(context.Background(), ExtractOptions{Dest: dest})
 			if err != nil {
 				t.Fatalf("Extract: %v", err)
 			}
@@ -155,7 +160,7 @@ func TestLargeInlineFixture(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := arch.Extract(t.Context(), ExtractOptions{Dest: dest})
+	sum, err := openSlice(t, arch, SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -225,9 +230,8 @@ func TestFileKDFs(t *testing.T) {
 			}
 
 			dest := t.TempDir()
-			_, err = arch.Extract(t.Context(), ExtractOptions{
-				Dest: dest, Slice: tc.slice, Password: StaticPassword("tibpass"),
-			})
+			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
+			_, err = sl.Extract(t.Context(), ExtractOptions{Dest: dest})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,7 +282,7 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
+	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("sequential Extract: %v", err)
 	}
@@ -292,16 +296,6 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 }
 
 func TestSequentialSnapshotExtractLimit(t *testing.T) {
-	packPayload := func(content []byte) []byte {
-		var b []byte
-		b = binary.LittleEndian.AppendUint32(b, seqContentStream)
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = append(b, content...)
-		return packSeqField(t, seqTagPayload, b)
-	}
-
 	var section []byte
 	type catEntry struct {
 		name string
@@ -316,7 +310,7 @@ func TestSequentialSnapshotExtractLimit(t *testing.T) {
 	addFile := func(name string, depth uint32, data []byte) {
 		off := uint64(len(section))
 		section = append(section, packSeqPath(t, name, seqKindFile, depth)...)
-		section = append(section, packPayload(data)...)
+		section = append(section, packSeqPayload(t, data)...)
 		catEntries = append(catEntries, catEntry{name: name, off: off})
 	}
 
@@ -357,7 +351,7 @@ func TestSequentialSnapshotExtractLimit(t *testing.T) {
 	arch := openArchive(t, vol)
 
 	dest := t.TempDir()
-	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
 	if err != nil {
 		t.Fatalf("Extract(-limit 1): %v", err)
 	}
@@ -378,4 +372,161 @@ func TestSequentialSnapshotExtractLimit(t *testing.T) {
 	if !info.ModTime().Equal(wantDirTime) {
 		t.Fatalf("C/a mtime = %v, want %v", info.ModTime(), wantDirTime)
 	}
+}
+
+func TestSequentialOpenSlice(t *testing.T) {
+	t.Parallel()
+
+	t.Run("multi-slice reuse early stop and limit", func(t *testing.T) {
+		t.Parallel()
+		sec1, _ := buildSeqSection(t, 0, []struct {
+			name string
+			data []byte
+		}{
+			{"hello.txt", []byte("one")},
+			{"keep.txt", []byte("same")},
+		})
+		sec2, _ := buildSeqSection(t, int64(len(sec1))+header4468Size, []struct {
+			name string
+			data []byte
+		}{
+			{"added.txt", []byte("new")},
+			{"keep.txt", []byte("updated")},
+		})
+		dir := t.TempDir()
+		vol1 := filepath.Join(dir, "chain1.tib")
+		vol2 := filepath.Join(dir, "chain2.tib")
+		if err := os.WriteFile(vol1, append(build4468Header(0x11223344, 1), sec1...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vol2, append(build4468Header(0x11223344, 2), sec2...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := openArchive(t, vol1)
+
+		sl2, err := a.OpenSlice(t.Context(), SliceOptions{})
+		if err != nil {
+			t.Fatalf("OpenSlice(0): %v", err)
+		}
+		if sl2.Number() != 2 {
+			t.Fatalf("sl2.Number() = %d, want 2", sl2.Number())
+		}
+		sl1, err := a.OpenSlice(t.Context(), SliceOptions{Number: 1})
+		if err != nil {
+			t.Fatalf("OpenSlice(1): %v", err)
+		}
+		if sl1.Number() != 1 {
+			t.Fatalf("sl1.Number() = %d, want 1", sl1.Number())
+		}
+
+		// Early termination during listing leaves the slice usable.
+		seen := 0
+		for _, err := range sl2.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatalf("sl2.List early: %v", err)
+			}
+			seen++
+			break
+		}
+		if seen != 1 {
+			t.Fatalf("early stop yielded %d items, want 1", seen)
+		}
+
+		var paths2 []string
+		for item, err := range sl2.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatalf("sl2.List: %v", err)
+			}
+			paths2 = append(paths2, item.Path)
+		}
+		if !slices.Equal(paths2, []string{"C:", "C:/added.txt", "C:/keep.txt"}) {
+			t.Fatalf("sl2.List = %v", paths2)
+		}
+
+		// Extraction limit and full extraction reuse the same opened slice.
+		sumLim, err := sl2.Extract(t.Context(), ExtractOptions{Dest: t.TempDir(), Limit: 1})
+		if err != nil || sumLim.Extracted != 1 {
+			t.Fatalf("sl2.Extract(limit=1) = (%+v, %v)", sumLim, err)
+		}
+
+		dest2 := t.TempDir()
+		if sum, err := sl2.Extract(t.Context(), ExtractOptions{Dest: dest2}); err != nil || sum.Extracted != 2 {
+			t.Fatalf("sl2.Extract = (%+v, %v)", sum, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dest2, "C", "added.txt")); err != nil || string(got) != "new" {
+			t.Fatalf("sl2 added.txt = %q, err = %v", got, err)
+		}
+
+		dest1 := t.TempDir()
+		if sum, err := sl1.Extract(t.Context(), ExtractOptions{Dest: dest1}); err != nil || sum.Extracted != 2 {
+			t.Fatalf("sl1.Extract = (%+v, %v)", sum, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dest1, "C", "hello.txt")); err != nil || string(got) != "one" {
+			t.Fatalf("sl1 hello.txt = %q, err = %v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(dest1, "C", "added.txt")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("sl1 should not contain added.txt: %v", err)
+		}
+	})
+
+	t.Run("catalog-less base fallback streams fresh per traversal", func(t *testing.T) {
+		t.Parallel()
+		var section []byte
+		section = append(section, packSeqPath(t, `C:\`, seqKindDir, 0)...)
+		section = append(section, packSeqPath(t, "a.txt", seqKindFile, 1)...)
+		section = append(section, packSeqPayload(t, []byte("alpha"))...)
+		section = append(section, packSeqPath(t, "b.txt", seqKindFile, 1)...)
+		section = append(section, packSeqPayload(t, []byte("beta"))...)
+		section = append(section, packSeqField(t, seqTagEnd, nil)...)
+
+		vol := filepath.Join(t.TempDir(), "nocat1.tib")
+		if err := os.WriteFile(vol, append(build4468Header(0x33445566, 1), section...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := openArchive(t, vol)
+
+		if _, err := a.OpenSlice(t.Context(), SliceOptions{}); err == nil || !strings.Contains(err.Error(), "no complete snapshot catalog") {
+			t.Fatalf("OpenSlice(0) without catalog = %v", err)
+		}
+		sl, err := a.OpenSlice(t.Context(), SliceOptions{Number: 1})
+		if err != nil {
+			t.Fatalf("OpenSlice(1) without catalog: %v", err)
+		}
+		if sl.Number() != 1 {
+			t.Fatalf("sl.Number() = %d, want 1", sl.Number())
+		}
+
+		// Early stop closes the stream; subsequent full List opens a fresh one.
+		for _, err := range sl.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatalf("List early: %v", err)
+			}
+			break
+		}
+		var paths []string
+		for item, err := range sl.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			paths = append(paths, item.Path)
+		}
+		if !slices.Equal(paths, []string{"C:", "C:/a.txt", "C:/b.txt"}) {
+			t.Fatalf("paths = %v", paths)
+		}
+
+		// Streaming extraction honors Limit and remains reusable for full extraction.
+		limDir := t.TempDir()
+		sumLim, err := sl.Extract(t.Context(), ExtractOptions{Dest: limDir, Limit: 1})
+		if err != nil || sumLim.Extracted != 1 {
+			t.Fatalf("Extract(limit=1) = (%+v, %v)", sumLim, err)
+		}
+		fullDir := t.TempDir()
+		sumFull, err := sl.Extract(t.Context(), ExtractOptions{Dest: fullDir})
+		if err != nil || sumFull.Extracted != 2 {
+			t.Fatalf("Extract(full) = (%+v, %v)", sumFull, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(fullDir, "C", "b.txt")); err != nil || string(got) != "beta" {
+			t.Fatalf("b.txt = %q, err = %v", got, err)
+		}
+	})
 }

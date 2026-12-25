@@ -139,8 +139,8 @@ func imageKind(d fs.DirEntry) string {
 	return "file"
 }
 
-func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, yield func(ListItem, error) bool) {
-	fail := func(p string, err error) { reportError(opts.OnError, opts.Warn, p, err) }
+func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc, yield func(ListItem, error) bool) {
+	fail := func(p string, err error) { reportError(opts.OnError, warn, p, err) }
 	finished := walkImage(ctx, fsys, ".", opts.Patterns, fail, func(p string, d fs.DirEntry) bool {
 		if !opts.Patterns.Match(p) {
 			return true
@@ -161,9 +161,9 @@ func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, yield func(Lis
 	}
 }
 
-func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions) (ExtractSummary, error) {
+func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions, warn WarnFunc) (ExtractSummary, error) {
 	// Names have no drive letter, and can contain backslashes.
-	x, err := newExtractor(opts, false)
+	x, err := newExtractor(opts, false, warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}

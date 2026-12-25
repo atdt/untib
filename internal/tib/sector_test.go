@@ -71,7 +71,7 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 		OnSkip: func(path, reason string) {
 			skipped = append(skipped, path+": "+reason)
 		},
-	}, true)
+	}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,10 +123,7 @@ func TestAtomicFileAndExtractor(t *testing.T) {
 func TestExtractModTimeOutOfRange(t *testing.T) {
 	dest := t.TempDir()
 	var warnings []string
-	x, err := newExtractor(ExtractOptions{
-		Dest: dest,
-		Warn: func(msg string) { warnings = append(warnings, msg) },
-	}, true)
+	x, err := newExtractor(ExtractOptions{Dest: dest}, true, func(msg string) { warnings = append(warnings, msg) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,18 +287,16 @@ func TestRealDiskImageFixtures(t *testing.T) {
 			}
 
 			arch := openArchive(t, volPath)
-			da := arch.(DiskArchive)
+			ds := openDiskSlice(t, arch, SliceOptions{Number: tc.slice, Password: pwFn})
 
 			// Rebuild sequentially and in parallel; verify byte-for-byte identical output.
 			seqOut := filepath.Join(t.TempDir(), "seq.img")
 			parOut := filepath.Join(t.TempDir(), "par.img")
 
-			s1, err := da.Rebuild(context.Background(), RebuildOptions{
+			s1, err := ds.Rebuild(context.Background(), RebuildOptions{
 				Output:    seqOut,
-				Slice:     tc.slice,
 				Partition: tc.partition,
 				Jobs:      1,
-				Password:  pwFn,
 			})
 			if err != nil {
 				t.Fatalf("sequential rebuild failed: %v", err)
@@ -310,12 +305,10 @@ func TestRealDiskImageFixtures(t *testing.T) {
 				t.Fatalf("size = %d, want %d", s1.Size, tc.wantSize)
 			}
 
-			s2, err := da.Rebuild(context.Background(), RebuildOptions{
+			s2, err := ds.Rebuild(context.Background(), RebuildOptions{
 				Output:    parOut,
-				Slice:     tc.slice,
 				Partition: tc.partition,
 				Jobs:      4,
-				Password:  pwFn,
 			})
 			if err != nil {
 				t.Fatalf("parallel rebuild failed: %v", err)
@@ -338,10 +331,8 @@ func TestRealDiskImageFixtures(t *testing.T) {
 
 			// Verify OpenDisk matches the rebuilt image byte-for-byte across
 			// unaligned stride reads and deterministic random reads.
-			disk, err := da.OpenDisk(DiskOptions{
-				Slice:     tc.slice,
+			disk, err := ds.OpenDisk(DiskOptions{
 				Partition: tc.partition,
-				Password:  pwFn,
 			})
 			if err != nil {
 				t.Fatalf("OpenDisk: %v", err)
@@ -396,11 +387,9 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	}
 
 	encArch := openArchive(t, filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"))
-	encDisk := encArch.(DiskArchive)
 
 	// Wrong password must return ErrWrongPassword.
-	_, err := encDisk.Rebuild(context.Background(), RebuildOptions{
-		Output:   filepath.Join(t.TempDir(), "bad.img"),
+	_, err := encArch.OpenSlice(t.Context(), SliceOptions{
 		Password: StaticPassword("wrong"),
 	})
 	if !errors.Is(err, ErrWrongPassword) {
@@ -408,9 +397,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	}
 
 	// Missing password must report encryption method.
-	_, err = encDisk.Rebuild(context.Background(), RebuildOptions{
-		Output: filepath.Join(t.TempDir(), "nopw.img"),
-	})
+	_, err = encArch.OpenSlice(t.Context(), SliceOptions{})
 	if err == nil || !strings.Contains(err.Error(), "encrypted (aes256)") {
 		t.Fatalf("missing password err = %v", err)
 	}
@@ -477,9 +464,8 @@ func TestDiskKDFs(t *testing.T) {
 			arch := openArchive(t, filepath.Join(fix, tc.file))
 
 			out := filepath.Join(t.TempDir(), "disk.img")
-			sum, err := arch.(DiskArchive).Rebuild(t.Context(), RebuildOptions{
-				Output: out, Slice: tc.slice, Password: StaticPassword("tibpass"),
-			})
+			ds := openDiskSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
+			sum, err := ds.Rebuild(t.Context(), RebuildOptions{Output: out})
 			if err != nil {
 				t.Fatal(err)
 			}

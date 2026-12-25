@@ -321,7 +321,7 @@ func CheckDestination(dest string) (bool, error) {
 	return true, nil
 }
 
-func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
+func newExtractor(opts ExtractOptions, windows bool, warn WarnFunc) (*extractor, error) {
 	if opts.Dest == "" {
 		return nil, errors.New("destination directory is required")
 	}
@@ -352,7 +352,7 @@ func newExtractor(opts ExtractOptions, windows bool) (*extractor, error) {
 		onNamedStream: opts.OnNamedStream,
 		onXattr:       opts.OnXattr,
 		onError:       opts.OnError,
-		warn:          opts.Warn,
+		warn:          warn,
 		dirs:          make(map[string]bool),
 		written:       make(map[uint64]struct{}),
 		seed:          maphash.MakeSeed(),

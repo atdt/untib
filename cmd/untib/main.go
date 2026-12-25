@@ -433,33 +433,73 @@ func (f *commandFlags) openArchive(path string) (tib.Archive, error) {
 	return arch, nil
 }
 
-func openArchiveAs[T tib.Archive](ctx context.Context, f *commandFlags, path string) (T, tib.PasswordFunc, error) {
-	var zero T
-	arch, err := f.openArchive(path)
-	if err != nil {
-		return zero, nil, err
-	}
-	typed, ok := arch.(T)
-	if !ok {
-		arch.Close()
-		return zero, nil, fmt.Errorf("%s does not apply to this archive", f.name)
-	}
+func (f *commandFlags) openArchiveSlice(ctx context.Context, arch tib.Archive, sliceNum int) (tib.Slice, error) {
 	pw, err := f.resolvePassword(ctx)
 	if err != nil {
-		arch.Close()
-		return zero, nil, err
+		return nil, err
 	}
-	return typed, pw, nil
+	return arch.OpenSlice(ctx, tib.SliceOptions{
+		Number:   sliceNum,
+		Password: pw,
+		Warn:     f.app.warnFunc(),
+	})
+}
+
+func (f *commandFlags) reportDefaultSlice(requested, actual int) {
+	if requested == 0 && actual > 1 {
+		fmt.Fprintf(f.app.stderr, "reading slice %d (latest)\n", actual)
+	}
+}
+
+func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum, partNum int) (tib.Archive, tib.Slice, error) {
+	arch, err := f.openArchive(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if partNum != 0 && tib.IsFileSlice(arch, sliceNum) {
+		arch.Close()
+		return nil, nil, errors.New("-partition applies only to disk images, and this is a file-level backup")
+	}
+	sl, err := f.openArchiveSlice(ctx, arch, sliceNum)
+	if err != nil {
+		arch.Close()
+		return nil, nil, err
+	}
+	f.reportDefaultSlice(sliceNum, sl.Number())
+	return arch, sl, nil
+}
+
+func (f *commandFlags) openDiskSlice(ctx context.Context, path string, sliceNum, diskNum int) (tib.Archive, tib.DiskSlice, error) {
+	arch, err := f.openArchive(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tib.IsFileSlice(arch, sliceNum) {
+		arch.Close()
+		return nil, nil, errors.New("not a disk image")
+	}
+	if diskNum != 0 && !tib.SupportsDiskSelection(arch) {
+		arch.Close()
+		return nil, nil, errors.New("-disk is only supported for .tibx archives")
+	}
+	sl, err := f.openArchiveSlice(ctx, arch, sliceNum)
+	if err != nil {
+		arch.Close()
+		return nil, nil, err
+	}
+	ds, ok := sl.(tib.DiskSlice)
+	if !ok {
+		arch.Close()
+		return nil, nil, errors.New("not a disk image")
+	}
+	f.reportDefaultSlice(sliceNum, ds.Number())
+	return arch, ds, nil
 }
 
 func (a *app) warnFunc() tib.WarnFunc {
 	return func(msg string) {
 		fmt.Fprintf(a.stderr, "warning: %s\n", printableLines(msg))
 	}
-}
-
-func (a *app) printDefaultSlice(number int) {
-	fmt.Fprintf(a.stderr, "reading slice %d (latest)\n", number)
 }
 
 // startStatus sends later output through the status line, so that they do not
@@ -693,11 +733,15 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, pwFunc, err := openArchiveAs[tib.Archive](ctx, fs, pos[0])
+	arch, err := fs.openArchive(pos[0])
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
+	pwFunc, err := fs.resolvePassword(ctx)
+	if err != nil {
+		return err
+	}
 
 	status := a.startStatus()
 	rep, err := arch.Verify(ctx, tib.VerifyOptions{
@@ -741,7 +785,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
-	arch, pwFunc, err := openArchiveAs[tib.Archive](ctx, fs, pos[0])
+	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, partNum)
 	if err != nil {
 		return err
 	}
@@ -759,14 +803,10 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	}()
 	count := 0
 	failed := readErrors{app: a}
-	for item, err := range arch.List(ctx, tib.ListOptions{
-		Slice:          sliceNum,
-		Partition:      partNum,
-		Patterns:       patterns,
-		Password:       pwFunc,
-		Warn:           a.warnFunc(),
-		OnDefaultSlice: a.printDefaultSlice,
-		OnError:        failed.report,
+	for item, err := range sl.List(ctx, tib.ListOptions{
+		Partition: partNum,
+		Patterns:  patterns,
+		OnError:   failed.report,
 	}) {
 		if err != nil {
 			return describePartitions(err)
@@ -835,7 +875,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, pwFunc, err := openArchiveAs[tib.Archive](ctx, fs, pos[0])
+	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, partNum)
 	if err != nil {
 		return err
 	}
@@ -843,15 +883,11 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 	failed := readErrors{app: a}
 	opts := tib.ExtractOptions{
-		Dest:           dest,
-		Slice:          sliceNum,
-		Partition:      partNum,
-		Patterns:       patterns,
-		Limit:          limit,
-		Password:       pwFunc,
-		Warn:           a.warnFunc(),
-		OnDefaultSlice: a.printDefaultSlice,
-		OnError:        failed.report,
+		Dest:      dest,
+		Partition: partNum,
+		Patterns:  patterns,
+		Limit:     limit,
+		OnError:   failed.report,
 		OnSkip: func(path, reason string) {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
 		},
@@ -886,7 +922,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		}
 	}
 	showCount()
-	sum, err := arch.Extract(ctx, opts)
+	sum, err := sl.Extract(ctx, opts)
 	status.stop()
 	if err != nil && sum == (tib.ExtractSummary{}) {
 		return describePartitions(err)
@@ -966,14 +1002,11 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	status := a.startStatus()
 	defer status.stop()
 	opts := tib.RebuildOptions{
-		Output:         pos[1],
-		Slice:          sliceNum,
-		Disk:           diskNum,
-		Partition:      partNum,
-		Jobs:           jobs,
-		Warn:           a.warnFunc(),
-		OnDefaultSlice: a.printDefaultSlice,
-		Progress:       progressFunc(status),
+		Output:    pos[1],
+		Disk:      diskNum,
+		Partition: partNum,
+		Jobs:      jobs,
+		Progress:  progressFunc(status),
 	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)
@@ -985,20 +1018,18 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		opts.Password = pwFunc
 		mr := tib.MapRange{Offset: mapOff.val, End: mapEnd.val}
-		sum, err = tib.RebuildRawDisk(ctx, pos[0], mr, opts)
+		sum, err = tib.RebuildRawDisk(ctx, pos[0], mr, pwFunc, a.warnFunc(), opts)
 		if err != nil {
 			return err
 		}
 	} else {
-		da, pwFunc, err := openArchiveAs[tib.DiskArchive](ctx, fs, pos[0])
+		arch, ds, err := fs.openDiskSlice(ctx, pos[0], sliceNum, diskNum)
 		if err != nil {
 			return err
 		}
-		defer da.Close()
-		opts.Password = pwFunc
-		sum, err = da.Rebuild(ctx, opts)
+		defer arch.Close()
+		sum, err = ds.Rebuild(ctx, opts)
 		if err != nil {
 			return err
 		}
@@ -1031,19 +1062,15 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		return errors.New("cannot combine -disk and -partition")
 	}
 
-	da, pwFunc, err := openArchiveAs[tib.DiskArchive](ctx, fs, pos[0])
+	arch, ds, err := fs.openDiskSlice(ctx, pos[0], sliceNum, diskNum)
 	if err != nil {
 		return err
 	}
-	defer da.Close()
+	defer arch.Close()
 
-	disk, err := da.OpenDisk(tib.DiskOptions{
-		Slice:          sliceNum,
-		Disk:           diskNum,
-		Partition:      partNum,
-		Password:       pwFunc,
-		Warn:           a.warnFunc(),
-		OnDefaultSlice: a.printDefaultSlice,
+	disk, err := ds.OpenDisk(tib.DiskOptions{
+		Disk:      diskNum,
+		Partition: partNum,
 	})
 	if err != nil {
 		return err

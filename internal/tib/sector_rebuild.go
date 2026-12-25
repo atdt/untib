@@ -427,13 +427,6 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst layerWrite
 	})
 }
 
-type diskPlanOpts struct {
-	slice     int
-	partition int
-	mapRange  *MapRange
-	size      *int64
-}
-
 // diskLayer is one data layer placed at a byte offset in the virtual disk.
 type diskLayer struct {
 	offset int64
@@ -469,35 +462,41 @@ func resolveImageSize(recorded int64, hasRecorded bool, override *int64) (int64,
 	return size, nil
 }
 
-func planDisk(
-	r io.ReaderAt,
-	sectorSlices []sectorSlice,
-	opts diskPlanOpts,
-) (diskLayout, error) {
-	var base SliceMap
-	var parts []SliceMap
-	if opts.mapRange != nil {
-		if opts.partition != 0 || opts.slice != 0 {
-			return diskLayout{}, errors.New("cannot combine -map-offset/-map-end with -slice or -partition")
-		}
-		base = SliceMap{DiskDescriptor: DiskDescriptor{Kind: "raw"}, MapOffset: opts.mapRange.Offset, MapEnd: opts.mapRange.End}
-	} else {
-		var sliceMaps []SliceMap
-		if len(sectorSlices) > 0 {
-			picked, err := pickSlice(sectorSlices, opts.slice)
-			if err != nil {
-				return diskLayout{}, err
-			}
-			sliceMaps = picked.maps
-		}
-		var err error
-		base, parts, err = selectRebuildMaps(sliceMaps, opts.partition)
-		if err != nil {
-			return diskLayout{}, err
-		}
-	}
+type sectorDiskImage struct {
+	reader io.ReaderAt
+	maps   []SliceMap
+}
 
-	size, err := resolveImageSize(base.Size, base.HasSize, opts.size)
+func (d *sectorDiskImage) partitions() []DiskDescriptor {
+	descs := make([]DiskDescriptor, len(d.maps))
+	for i, m := range d.maps {
+		descs[i] = m.DiskDescriptor
+	}
+	return descs
+}
+
+func (d *sectorDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (diskLayout, error) {
+	if diskNum != 0 {
+		if partNum != 0 {
+			return diskLayout{}, errors.New("cannot combine -disk and -partition")
+		}
+		return diskLayout{}, errors.New("-disk is only supported for .tibx archives")
+	}
+	base, parts, err := selectRebuildMaps(d.maps, partNum)
+	if err != nil {
+		return diskLayout{}, err
+	}
+	return planSectorLayout(d.reader, base, parts, partNum, sizeOverride)
+}
+
+func planSectorLayout(
+	r io.ReaderAt,
+	base SliceMap,
+	parts []SliceMap,
+	partition int,
+	sizeOverride *int64,
+) (diskLayout, error) {
+	size, err := resolveImageSize(base.Size, base.HasSize, sizeOverride)
 	if err != nil {
 		return diskLayout{}, err
 	}
@@ -506,7 +505,7 @@ func planDisk(
 	if err != nil {
 		return diskLayout{}, err
 	}
-	if err := checkChunks(m, size, opts.partition); err != nil {
+	if err := checkChunks(m, size, partition); err != nil {
 		return diskLayout{}, err
 	}
 	var sectorSize int64
@@ -537,7 +536,7 @@ func planDisk(
 		size:       size,
 		sectorSize: sectorSize,
 		layers:     layers,
-		wantGPT:    base.Kind == "disk" && opts.size == nil,
+		wantGPT:    base.Kind == "disk" && sizeOverride == nil,
 	}, nil
 }
 
@@ -574,6 +573,7 @@ func rebuildDiskLayout(
 	ctx context.Context,
 	layout diskLayout,
 	opts RebuildOptions,
+	warn WarnFunc,
 ) (RebuildSummary, error) {
 	if _, err := os.Lstat(opts.Output); err == nil {
 		return RebuildSummary{}, fmt.Errorf("refusing to overwrite %s: %w", opts.Output, os.ErrExist)
@@ -618,12 +618,12 @@ func rebuildDiskLayout(
 			return RebuildSummary{}, err
 		}
 	}
-	if err := restoreFATMirrors(cw, layout.layers, opts.Warn); err != nil {
+	if err := restoreFATMirrors(cw, layout.layers, warn); err != nil {
 		return RebuildSummary{}, err
 	}
 	if layout.wantGPT {
-		warnMissingPartitionTable(cw, layout, opts.Warn)
-		if err := restoreBackupGPT(cw, layout.sectorSize, layout.size, opts.Warn); err != nil {
+		warnMissingPartitionTable(cw, layout, warn)
+		if err := restoreBackupGPT(cw, layout.sectorSize, layout.size, warn); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
@@ -631,25 +631,6 @@ func rebuildDiskLayout(
 		return RebuildSummary{}, err
 	}
 	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load()}, nil
-}
-
-func rebuildDiskImage(
-	ctx context.Context,
-	r io.ReaderAt,
-	sectorSlices []sectorSlice,
-	mr *MapRange,
-	opts RebuildOptions,
-) (RebuildSummary, error) {
-	layout, err := planDisk(r, sectorSlices, diskPlanOpts{
-		slice:     opts.Slice,
-		partition: opts.Partition,
-		mapRange:  mr,
-		size:      opts.Size,
-	})
-	if err != nil {
-		return RebuildSummary{}, err
-	}
-	return rebuildDiskLayout(ctx, layout, opts)
 }
 
 type diskSource struct {
@@ -698,13 +679,21 @@ func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
 
 // RebuildRawDisk rebuilds a single raw chunk map spanning mr from path (which
 // may be a truncated or damaged .tib file, or a valid trailer-based archive).
-func RebuildRawDisk(ctx context.Context, path string, mr MapRange, opts RebuildOptions) (RebuildSummary, error) {
-	src, err := openDiskSource(path, opts.Password)
+func RebuildRawDisk(ctx context.Context, path string, mr MapRange, pw PasswordFunc, warn WarnFunc, opts RebuildOptions) (RebuildSummary, error) {
+	if opts.Partition != 0 || opts.Disk != 0 {
+		return RebuildSummary{}, errors.New("cannot combine -map-offset/-map-end with -disk or -partition")
+	}
+	src, err := openDiskSource(path, pw)
 	if err != nil {
 		return RebuildSummary{}, err
 	}
 	defer src.Close()
-	return rebuildDiskImage(ctx, src.reader, nil, &mr, opts)
+	base := SliceMap{DiskDescriptor: DiskDescriptor{Kind: "raw"}, MapOffset: mr.Offset, MapEnd: mr.End}
+	layout, err := planSectorLayout(src.reader, base, nil, 0, opts.Size)
+	if err != nil {
+		return RebuildSummary{}, err
+	}
+	return rebuildDiskLayout(ctx, layout, opts, warn)
 }
 
 // InspectRawMap decodes a single raw chunk map spanning mr in path.

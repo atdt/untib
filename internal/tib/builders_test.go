@@ -31,6 +31,25 @@ func openArchive(t *testing.T, path string) Archive {
 	return arch
 }
 
+func openSlice(t *testing.T, arch Archive, opts SliceOptions) Slice {
+	t.Helper()
+	sl, err := arch.OpenSlice(t.Context(), opts)
+	if err != nil {
+		t.Fatalf("OpenSlice(%+v): %v", opts, err)
+	}
+	return sl
+}
+
+func openDiskSlice(t *testing.T, arch Archive, opts SliceOptions) DiskSlice {
+	t.Helper()
+	sl := openSlice(t, arch, opts)
+	ds, ok := sl.(DiskSlice)
+	if !ok {
+		t.Fatalf("slice %d (%T) does not implement DiskSlice", sl.Number(), sl)
+	}
+	return ds
+}
+
 func fixturesDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join("..", "..", "testdata", "fixtures")
@@ -45,7 +64,7 @@ func fixturesDir(t *testing.T) string {
 func extractOneFailure(t *testing.T, arch Archive, dest, wantPath, wantErr string) {
 	t.Helper()
 	var failed []string
-	sum, err := arch.Extract(t.Context(), ExtractOptions{
+	sum, err := openSlice(t, arch, SliceOptions{}).Extract(t.Context(), ExtractOptions{
 		Dest: dest,
 		OnError: func(p string, err error) {
 			failed = append(failed, p)
@@ -356,20 +375,22 @@ func packSeqPath(t *testing.T, name string, kind byte, depth uint32) []byte {
 	return packSeqField(t, seqTagPath, b)
 }
 
+func packSeqPayload(t *testing.T, content []byte) []byte {
+	t.Helper()
+	var b []byte
+	b = binary.LittleEndian.AppendUint32(b, seqContentStream)
+	b = binary.LittleEndian.AppendUint32(b, 0)
+	b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
+	b = binary.LittleEndian.AppendUint32(b, 0)
+	b = append(b, content...)
+	return packSeqField(t, seqTagPayload, b)
+}
+
 func buildSeqSection(t *testing.T, baseLogical int64, files []struct {
 	name string
 	data []byte
 }) (section []byte, payloadOffsets []int) {
 	t.Helper()
-	packPayload := func(content []byte) []byte {
-		var b []byte
-		b = binary.LittleEndian.AppendUint32(b, seqContentStream)
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = binary.LittleEndian.AppendUint64(b, uint64(len(content)))
-		b = binary.LittleEndian.AppendUint32(b, 0)
-		b = append(b, content...)
-		return packSeqField(t, seqTagPayload, b)
-	}
 
 	offRoot := uint64(baseLogical) + uint64(len(section))
 	section = append(section, packSeqPath(t, `C:\`, seqKindDir, 0)...)
@@ -383,14 +404,14 @@ func buildSeqSection(t *testing.T, baseLogical int64, files []struct {
 		offFile := uint64(baseLogical) + uint64(len(section))
 		section = append(section, packSeqPath(t, f.name, seqKindFile, 1)...)
 		payloadOffsets = append(payloadOffsets, len(section))
-		section = append(section, packPayload(f.data)...)
+		section = append(section, packSeqPayload(t, f.data)...)
 		catEntries = append(catEntries, catEntry{name: f.name, off: offFile})
 	}
 	catEntries = append(catEntries, catEntry{name: `C:\`, off: offRoot})
 
 	var cat []byte
 	cat = binary.LittleEndian.AppendUint32(cat, 1)
-	cat = binary.LittleEndian.AppendUint32(cat, uint32(len(catEntries)))
+	cat = binary.LittleEndian.AppendUint32(cat, 2)
 	cat = binary.LittleEndian.AppendUint32(cat, 1)
 	cat = binary.LittleEndian.AppendUint32(cat, 1)
 	cat = append(cat, make([]byte, 16)...)

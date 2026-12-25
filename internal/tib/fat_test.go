@@ -45,8 +45,8 @@ func serveAndRebuild(t *testing.T, layout diskLayout) ([]byte, []string) {
 	}
 	out := filepath.Join(t.TempDir(), "out.img")
 	if _, err := rebuildDiskLayout(t.Context(), layout, RebuildOptions{
-		Output: out, Jobs: 1, Warn: func(s string) { rebuildWarns = append(rebuildWarns, s) },
-	}); err != nil {
+		Output: out, Jobs: 1,
+	}, func(s string) { rebuildWarns = append(rebuildWarns, s) }); err != nil {
 		t.Fatal(err)
 	}
 	rebuilt, err := os.ReadFile(out)
@@ -173,7 +173,7 @@ func TestFATMirrorFixtures(t *testing.T) {
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
-			d, err := arch.(DiskArchive).OpenDisk(DiskOptions{Partition: tc.partition})
+			d, err := openDiskSlice(t, arch, SliceOptions{}).OpenDisk(DiskOptions{Partition: tc.partition})
 			if err != nil {
 				t.Fatal(err)
 			}

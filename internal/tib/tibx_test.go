@@ -671,21 +671,9 @@ func TestTibxMobileV2Zlib(t *testing.T) {
 		t.Fatalf("unexpected Verify: %+v", vrep)
 	}
 
-	// List, Extract, Rebuild, OpenDisk reject mobile scheme cleanly.
-	for _, err := range a.List(t.Context(), ListOptions{}) {
-		if err == nil {
-			t.Fatal("expected error from List on mobile scheme")
-		}
-		break
-	}
-	if _, err := a.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); err == nil {
-		t.Fatal("expected error from Extract on mobile scheme")
-	}
-	if _, err := a.Rebuild(t.Context(), RebuildOptions{Output: filepath.Join(t.TempDir(), "out.img")}); err == nil {
-		t.Fatal("expected error from Rebuild on mobile scheme")
-	}
-	if _, err := a.OpenDisk(DiskOptions{}); err == nil {
-		t.Fatal("expected error from OpenDisk on mobile scheme")
+	// OpenSlice rejects mobile scheme cleanly.
+	if _, err := a.OpenSlice(t.Context(), SliceOptions{}); err == nil {
+		t.Fatal("expected error from OpenSlice on mobile scheme")
 	}
 
 	// Verify item streams match manifest digests.
@@ -735,12 +723,12 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 	t.Run("linux extract backslash and xattrs", func(t *testing.T) {
 		t.Parallel()
 		arch := openArchive(t, filepath.Join(fixturesDir(t), "tibx-linux-files.tibx"))
+		sl := openSlice(t, arch, SliceOptions{Number: 1})
 
 		dest := t.TempDir()
 		var xattrs []string
-		sum, err := arch.Extract(t.Context(), ExtractOptions{
+		sum, err := sl.Extract(t.Context(), ExtractOptions{
 			Dest:     dest,
-			Slice:    1,
 			Patterns: mustPatterns(t, `back\slash.txt`),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, path+":"+name)
@@ -765,9 +753,8 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		}
 
 		// Extract xattr-small.txt and verify skipped xattr reporting + resume skip.
-		sum2, err := arch.Extract(t.Context(), ExtractOptions{
+		sum2, err := sl.Extract(t.Context(), ExtractOptions{
 			Dest:     dest,
-			Slice:    1,
 			Patterns: mustPatterns(t, "xattr-small.txt"),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, path+":"+name)
@@ -780,9 +767,8 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 			t.Fatalf("unexpected xattr summary: %+v %v", sum2, xattrs)
 		}
 		// Re-extracting skips existing file.
-		sum3, err := arch.Extract(t.Context(), ExtractOptions{
+		sum3, err := sl.Extract(t.Context(), ExtractOptions{
 			Dest:     dest,
-			Slice:    1,
 			Patterns: mustPatterns(t, "xattr-small.txt"),
 		})
 		if err != nil || sum3.Extracted != 0 || sum3.Skipped != 1 {
@@ -794,9 +780,8 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		t.Parallel()
 		arch := openArchive(t, filepath.Join(fixturesDir(t), "tibx-macos-files.tibx"))
 		var xattrs []string
-		sum, err := arch.Extract(t.Context(), ExtractOptions{
+		sum, err := openSlice(t, arch, SliceOptions{Number: 1}).Extract(t.Context(), ExtractOptions{
 			Dest:     t.TempDir(),
-			Slice:    1,
 			Patterns: mustPatterns(t, "resfork.txt"),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, name)
@@ -814,9 +799,8 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		t.Parallel()
 		arch := openArchive(t, filepath.Join(fixturesDir(t), "tibx-windows-files.tibx"))
 		var streams []string
-		sum, err := arch.Extract(t.Context(), ExtractOptions{
+		sum, err := openSlice(t, arch, SliceOptions{Number: 1}).Extract(t.Context(), ExtractOptions{
 			Dest:     t.TempDir(),
-			Slice:    1,
 			Patterns: mustPatterns(t, "ads/"),
 			OnNamedStream: func(path, name string) {
 				streams = append(streams, path+"|"+name)
@@ -880,7 +864,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 			OnSkip: func(path, reason string) {
 				skipped = append(skipped, path)
 			},
-		}, true)
+		}, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -975,14 +959,15 @@ func TestTibxOverlappingPartitions(t *testing.T) {
 		desc:  DiskDescriptor{HasSize: true, Size: 4096, HasSectorSize: true, SectorSize: 512},
 		parts: []tibxPartItem{part(1, 2), part(2, 1)},
 	}}
-	if _, err := planTibxDisk(st, disks, 1, 0, 0, nil); err == nil || !strings.Contains(err.Error(), "overlapping partitions") {
+	img := &tibxDiskImage{store: st, sliceID: 1, disks: disks}
+	if _, err := img.planLayout(0, 0, nil); err == nil || !strings.Contains(err.Error(), "overlapping partitions") {
 		t.Fatalf("overlapping partitions: %v", err)
 	}
-	if _, err := planTibxDisk(st, disks, 1, 0, 2, nil); err != nil {
+	if _, err := img.planLayout(0, 2, nil); err != nil {
 		t.Fatalf("single partition: %v", err)
 	}
 	disks[0].parts[0] = part(1, 3)
-	if _, err := planTibxDisk(st, disks, 1, 0, 0, nil); err != nil {
+	if _, err := img.planLayout(0, 0, nil); err != nil {
 		t.Fatalf("adjacent partitions: %v", err)
 	}
 }
@@ -996,11 +981,20 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 		if !SupportsEncryption(arch) {
 			t.Fatal("SupportsEncryption returned false for .tibx")
 		}
-		pw := StaticPassword("tibpass")
-		da := arch.(DiskArchive)
+		sl, err := arch.OpenSlice(t.Context(), SliceOptions{Password: StaticPassword("tibpass")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sl.Number() != 1 {
+			t.Fatalf("sl.Number() = %d, want 1", sl.Number())
+		}
+		ds, ok := sl.(DiskSlice)
+		if !ok {
+			t.Fatalf("expected DiskSlice, got %T", sl)
+		}
 
 		imgPath := filepath.Join(t.TempDir(), "ref.img")
-		if _, err := da.Rebuild(t.Context(), RebuildOptions{Output: imgPath, Password: pw, Jobs: 4}); err != nil {
+		if _, err := ds.Rebuild(t.Context(), RebuildOptions{Output: imgPath, Jobs: 4}); err != nil {
 			t.Fatal(err)
 		}
 		want, err := os.ReadFile(imgPath)
@@ -1008,7 +1002,7 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		disk, err := da.OpenDisk(DiskOptions{Password: pw})
+		disk, err := ds.OpenDisk(DiskOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1049,28 +1043,32 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 	t.Run("two-disk selection and errors", func(t *testing.T) {
 		t.Parallel()
 		arch := openArchive(t, filepath.Join(fixturesDir(t), "tibx-two-disks.tibx"))
-		da := arch.(DiskArchive)
+		sl, err := arch.OpenSlice(t.Context(), SliceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ds := sl.(DiskSlice)
 
 		// Without -disk or -partition, error lists disks and suggests -disk.
-		_, err := da.OpenDisk(DiskOptions{})
+		_, err = ds.OpenDisk(DiskOptions{})
 		if err == nil || !strings.Contains(err.Error(), "-disk") || !strings.Contains(err.Error(), "disk 1") || !strings.Contains(err.Error(), "disk 2") {
 			t.Fatalf("expected multi-disk error listing disks, got: %v", err)
 		}
-		if _, err := da.OpenDisk(DiskOptions{Disk: 1, Partition: 1}); err == nil || !strings.Contains(err.Error(), "cannot combine") {
+		if _, err := ds.OpenDisk(DiskOptions{Disk: 1, Partition: 1}); err == nil || !strings.Contains(err.Error(), "cannot combine") {
 			t.Fatalf("expected combine error, got: %v", err)
 		}
-		if _, err := da.OpenDisk(DiskOptions{Disk: 3}); err == nil || !strings.Contains(err.Error(), "no disk 3") {
+		if _, err := ds.OpenDisk(DiskOptions{Disk: 3}); err == nil || !strings.Contains(err.Error(), "no disk 3") {
 			t.Fatalf("expected no disk 3 error, got: %v", err)
 		}
 
 		// List and Extract need a choice of partition.
 		var choose *ErrNoPartitionChosen
-		for _, err := range arch.List(t.Context(), ListOptions{}) {
+		for _, err := range sl.List(t.Context(), ListOptions{}) {
 			if !errors.As(err, &choose) || len(choose.Partitions) != 4 {
 				t.Fatalf("List = %v, want ErrNoPartitionChosen", err)
 			}
 		}
-		if _, err := arch.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); !errors.As(err, &choose) {
+		if _, err := sl.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); !errors.As(err, &choose) {
 			t.Fatalf("Extract = %v, want ErrNoPartitionChosen", err)
 		}
 
@@ -1079,14 +1077,94 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 		if _, err := InspectRawMap(p, MapRange{Offset: 0, End: 16}, nil); err == nil || !strings.Contains(err.Error(), ".tibx") {
 			t.Fatalf("InspectRawMap on .tibx = %v", err)
 		}
-		if _, err := RebuildRawDisk(t.Context(), p, MapRange{Offset: 0, End: 16}, RebuildOptions{Output: filepath.Join(t.TempDir(), "x.img")}); err == nil || !strings.Contains(err.Error(), ".tibx") {
+		if _, err := RebuildRawDisk(t.Context(), p, MapRange{Offset: 0, End: 16}, nil, nil, RebuildOptions{Output: filepath.Join(t.TempDir(), "x.img")}); err == nil || !strings.Contains(err.Error(), ".tibx") {
 			t.Fatalf("RebuildRawDisk on .tibx = %v", err)
 		}
 
 		// -disk rejected on .tib archives.
 		tibArch := openArchive(t, filepath.Join(fixturesDir(t), "whole-disk.tib"))
-		if _, err := tibArch.(DiskArchive).OpenDisk(DiskOptions{Disk: 1}); err == nil || !strings.Contains(err.Error(), ".tibx") {
+		if _, err := openDiskSlice(t, tibArch, SliceOptions{}).OpenDisk(DiskOptions{Disk: 1}); err == nil || !strings.Contains(err.Error(), ".tibx") {
 			t.Fatalf("OpenDisk -disk on .tib = %v", err)
+		}
+	})
+
+	t.Run("OpenSlice capabilities and visible numbering", func(t *testing.T) {
+		t.Parallel()
+		// File-level .tibx slice does not implement DiskSlice and stays reusable across slices.
+		fa := openArchive(t, filepath.Join(fixturesDir(t), "tibx-windows-files.tibx"))
+		f3, err := fa.OpenSlice(t.Context(), SliceOptions{})
+		if err != nil {
+			t.Fatalf("file OpenSlice(0): %v", err)
+		}
+		if f3.Number() != 3 {
+			t.Fatalf("f3.Number() = %d, want 3", f3.Number())
+		}
+		if _, ok := f3.(DiskSlice); ok {
+			t.Fatal("file-level .tibx slice should not implement DiskSlice")
+		}
+		f1, err := fa.OpenSlice(t.Context(), SliceOptions{Number: 1})
+		if err != nil {
+			t.Fatalf("file OpenSlice(1): %v", err)
+		}
+		if f1.Number() != 1 {
+			t.Fatalf("f1.Number() = %d, want 1", f1.Number())
+		}
+		extractEvolving := func(sl Slice) []byte {
+			t.Helper()
+			dest := t.TempDir()
+			sum, err := sl.Extract(t.Context(), ExtractOptions{
+				Dest:     dest,
+				Patterns: mustPatterns(t, "evolving.txt"),
+			})
+			if err != nil || sum.Extracted != 1 {
+				t.Fatalf("slice %d Extract(evolving.txt) = (%+v, %v)", sl.Number(), sum, err)
+			}
+			b, err := os.ReadFile(filepath.Join(dest, "S", "tree", "evolving.txt"))
+			if err != nil {
+				t.Fatalf("slice %d read evolving.txt: %v", sl.Number(), err)
+			}
+			return b
+		}
+		got3 := extractEvolving(f3)
+		got1 := extractEvolving(f1)
+		if len(got1) != 19 || len(got3) != 13 || bytes.Equal(got1, got3) {
+			t.Fatalf("evolving.txt len=(%d, %d), want (19, 13) with distinct contents", len(got1), len(got3))
+		}
+
+		// Disk .tibx with hidden slices keeps visible Number() separate from internal slice IDs.
+		da := openArchive(t, filepath.Join(fixturesDir(t), "tibx-mbr-disk-full-diff-diff-full.tibx"))
+		d4, err := da.OpenSlice(t.Context(), SliceOptions{})
+		if err != nil {
+			t.Fatalf("disk OpenSlice(0): %v", err)
+		}
+		d3, err := da.OpenSlice(t.Context(), SliceOptions{Number: 3})
+		if err != nil {
+			t.Fatalf("disk OpenSlice(3): %v", err)
+		}
+		d2, err := da.OpenSlice(t.Context(), SliceOptions{Number: 2})
+		if err != nil {
+			t.Fatalf("disk OpenSlice(2): %v", err)
+		}
+		if d4.Number() != 4 || d3.Number() != 3 || d2.Number() != 2 {
+			t.Fatalf("disk slice numbers = (%d, %d, %d), want (4, 3, 2)", d4.Number(), d3.Number(), d2.Number())
+		}
+		readSector3531 := func(sl Slice) []byte {
+			t.Helper()
+			disk, err := sl.(DiskSlice).OpenDisk(DiskOptions{})
+			if err != nil {
+				t.Fatalf("slice %d OpenDisk: %v", sl.Number(), err)
+			}
+			buf := make([]byte, 512)
+			if n, err := disk.ReadAt(buf, 3531*512); n != len(buf) || err != nil {
+				t.Fatalf("slice %d ReadAt(sector 3531) = (%d, %v)", sl.Number(), n, err)
+			}
+			return buf
+		}
+		// Read slice 3 after opening slice 2; sector 3531 differs between them.
+		sec3 := readSector3531(d3)
+		sec2 := readSector3531(d2)
+		if bytes.Equal(sec3, sec2) {
+			t.Fatal("sector 3531 matched between disk slices 2 and 3, want distinct contents")
 		}
 	})
 
@@ -1609,9 +1687,8 @@ func TestTibUnsafePathSkipsInTrailerAndSequential(t *testing.T) {
 		arch := openArchive(t, p)
 		dest := t.TempDir()
 		var skipped []string
-		sum, err := arch.Extract(t.Context(), ExtractOptions{
-			Dest:  dest,
-			Slice: 1,
+		sum, err := openSlice(t, arch, SliceOptions{Number: 1}).Extract(t.Context(), ExtractOptions{
+			Dest: dest,
 			OnSkip: func(path, reason string) {
 				skipped = append(skipped, path)
 			},
@@ -1840,14 +1917,14 @@ func TestTibxSliceVisibilityDeletedItemsKeySlotsAndStream5ADS(t *testing.T) {
 				inlineEntries: []tibxKV{{key: extKey, val: extVal, live: true}},
 			},
 		}
-		a := &tibxArchive{store: st}
+		sl := &tibxFileSlice{store: st, sliceID: 1}
 		var reported []string
 		x, err := newExtractor(ExtractOptions{
 			Dest: t.TempDir(),
 			OnNamedStream: func(path, name string) {
 				reported = append(reported, path+"|"+name)
 			},
-		}, true)
+		}, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1862,7 +1939,7 @@ func TestTibxSliceVisibilityDeletedItemsKeySlotsAndStream5ADS(t *testing.T) {
 				},
 			},
 		}
-		a.reportSkippedFileMeta(x, f, 1)
+		sl.reportSkippedFileMeta(x, f)
 		if !slices.Equal(reported, []string{"C:/file.txt|:alt:$DATA"}) {
 			t.Fatalf("reported named streams = %v, want single deduplicated entry", reported)
 		}
@@ -1980,7 +2057,7 @@ func TestTibxExtractDamagedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	goodDir := t.TempDir()
-	good, err := openArchive(t, src).Extract(t.Context(), ExtractOptions{Dest: goodDir})
+	good, err := openSlice(t, openArchive(t, src), SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: goodDir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2000,12 +2077,16 @@ func TestTibxExtractDamagedFiles(t *testing.T) {
 		if err != nil {
 			continue
 		}
+		// Without the last commit record, the latest slice is an older one.
+		sl, err := arch.OpenSlice(t.Context(), SliceOptions{Number: 3})
+		if err != nil {
+			arch.Close()
+			continue
+		}
 		dest := t.TempDir()
 		reported := 0
-		sum, err := arch.Extract(t.Context(), ExtractOptions{
-			Dest: dest,
-			// Without the last commit record, the latest slice is an older one.
-			Slice:   3,
+		sum, err := sl.Extract(t.Context(), ExtractOptions{
+			Dest:    dest,
 			OnError: func(string, error) { reported++ },
 		})
 		arch.Close()

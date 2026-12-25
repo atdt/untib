@@ -134,8 +134,9 @@ func TestRealMacFixtures(t *testing.T) {
 				t.Fatalf("unexpected verify report: %+v", rep)
 			}
 
+			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: pwFn})
 			listed := 0
-			for _, err := range arch.List(t.Context(), ListOptions{Slice: tc.slice, Password: pwFn}) {
+			for _, err := range sl.List(t.Context(), ListOptions{}) {
 				if err != nil {
 					t.Fatalf("List: %v", err)
 				}
@@ -147,10 +148,8 @@ func TestRealMacFixtures(t *testing.T) {
 
 			dest := t.TempDir()
 			var xattrs []string
-			sum, err := arch.Extract(context.Background(), ExtractOptions{
-				Dest:     dest,
-				Slice:    tc.slice,
-				Password: pwFn,
+			sum, err := sl.Extract(context.Background(), ExtractOptions{
+				Dest: dest,
 				OnXattr: func(path, name string) {
 					xattrs = append(xattrs, path+":"+name)
 				},
@@ -231,7 +230,7 @@ func TestRealMacFixtures(t *testing.T) {
 
 			// Extract latest slice and confirm no errors.
 			dest := t.TempDir()
-			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Password: pwFn})
+			sum, err := openSlice(t, arch, SliceOptions{Password: pwFn}).Extract(context.Background(), ExtractOptions{Dest: dest})
 			if err != nil {
 				t.Fatalf("Extract: %v", err)
 			}
@@ -356,8 +355,9 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		}
 
 		var listWarns []string
+		kSl := openSlice(t, kArch, SliceOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }})
 		kListed := 0
-		for _, err := range kArch.List(t.Context(), ListOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }}) {
+		for _, err := range kSl.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List(killed): %v", err)
 			}
@@ -367,7 +367,8 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			t.Fatalf("List(killed): count=%d warns=%v", kListed, listWarns)
 		}
 		var listSlice1Warns []string
-		for _, err := range kArch.List(t.Context(), ListOptions{Slice: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }}) {
+		kSl1 := openSlice(t, kArch, SliceOptions{Number: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }})
+		for _, err := range kSl1.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List(killed, slice 1): %v", err)
 			}
@@ -377,17 +378,15 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		}
 
 		kDest := t.TempDir()
-		var extWarns []string
-		kSum, err := kArch.Extract(context.Background(), ExtractOptions{
+		kSum, err := kSl.Extract(context.Background(), ExtractOptions{
 			Dest:     kDest,
 			Patterns: mustPatterns(t, "d000/f00000.txt"),
-			Warn:     func(msg string) { extWarns = append(extWarns, msg) },
 		})
 		if err != nil {
 			t.Fatalf("Extract(killed): %v", err)
 		}
-		if kSum.Extracted != 1 || len(extWarns) != 1 || !strings.Contains(extWarns[0], "unterminated metadata session") {
-			t.Fatalf("Extract(killed): sum=%+v warns=%v", kSum, extWarns)
+		if kSum.Extracted != 1 || len(listWarns) != 1 {
+			t.Fatalf("Extract(killed): sum=%+v warns=%v", kSum, listWarns)
 		}
 		if got, err := os.ReadFile(filepath.Join(kDest, "Users/test/Many/d000/f00000.txt")); err != nil || string(got) != "d000/f00000.txt\n" {
 			t.Fatalf("Extract(killed) d000/f00000.txt = (%q, %v)", got, err)
@@ -460,9 +459,10 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			{1, "", 16},
 			{2, "changed\n", 24},
 		} {
+			sl := openSlice(t, arch, SliceOptions{Number: tc.slice})
 			var count int
 			var sawFirst, sawLast bool
-			for item, err := range arch.List(t.Context(), ListOptions{Slice: tc.slice}) {
+			for item, err := range sl.List(t.Context(), ListOptions{}) {
 				if err != nil {
 					t.Fatalf("List(slice %d): %v", tc.slice, err)
 				}
@@ -482,9 +482,8 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			// (spanning every intermediate flush and grouped 0x60 data unit).
 			dest := t.TempDir()
 			for _, pat := range []string{"*0/f00000.txt", "*9/f00199.txt"} {
-				sum, err := arch.Extract(context.Background(), ExtractOptions{
+				sum, err := sl.Extract(context.Background(), ExtractOptions{
 					Dest:     dest,
-					Slice:    tc.slice,
 					Patterns: mustPatterns(t, pat),
 				})
 				if err != nil {
@@ -733,13 +732,8 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	if err != nil || len(uInfo.Slices) != 0 || len(uWarns) != 1 {
 		t.Fatalf("Info(unterm-only) = (slices=%d, warns=%v, err=%v)", len(uInfo.Slices), uWarns, err)
 	}
-	for _, err := range uArch.List(t.Context(), ListOptions{}) {
-		if !errors.Is(err, errUnterminatedSession) {
-			t.Fatalf("List(unterm-only) err = %v, want errUnterminatedSession", err)
-		}
-	}
-	if _, err := uArch.Extract(context.Background(), ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, errUnterminatedSession) {
-		t.Fatalf("Extract(unterm-only) err = %v, want errUnterminatedSession", err)
+	if _, err := uArch.OpenSlice(t.Context(), SliceOptions{}); !errors.Is(err, errUnterminatedSession) {
+		t.Fatalf("OpenSlice(unterm-only) err = %v, want errUnterminatedSession", err)
 	}
 	for _, slice := range []int{0, 1} {
 		if _, err := uArch.Verify(context.Background(), VerifyOptions{Slice: slice}); !errors.Is(err, errUnterminatedSession) {
@@ -1024,7 +1018,7 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 	}
 	var namedStreams []string
 	dest := t.TempDir()
-	sum, err := arch.Extract(context.Background(), ExtractOptions{
+	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{
 		Dest: dest,
 		OnNamedStream: func(path, name string) {
 			namedStreams = append(namedStreams, path+name)
@@ -1404,10 +1398,8 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		}
 		var warns []string
 		dest := t.TempDir()
-		sum, err := arch.Extract(context.Background(), ExtractOptions{
-			Dest: dest,
-			Warn: func(msg string) { warns = append(warns, msg) },
-		})
+		sl := openSlice(t, arch, SliceOptions{Warn: func(msg string) { warns = append(warns, msg) }})
+		sum, err := sl.Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil {
 			t.Fatalf("Extract should recover intact file despite corrupt xattr: %v", err)
 		}
@@ -1491,9 +1483,9 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		} {
 			dest := t.TempDir()
 			var named []string
-			sum, err := arch.Extract(context.Background(), ExtractOptions{
-				Dest:  dest,
-				Slice: tc.slice,
+			sl := openSlice(t, arch, SliceOptions{Number: tc.slice})
+			sum, err := sl.Extract(context.Background(), ExtractOptions{
+				Dest: dest,
 				OnNamedStream: func(path, name string) {
 					named = append(named, path+name)
 				},
@@ -1517,11 +1509,11 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 			}
 		}
 
-		// Direct extraction of the latest slice (default Slice: 0) on a fresh
+		// Direct extraction of the latest slice (default Number: 0) on a fresh
 		// archive handle must not depend on extracting earlier slices first.
 		freshArch := openArchive(t, cdpPath)
 		directDest := t.TempDir()
-		if _, err := freshArch.Extract(context.Background(), ExtractOptions{Dest: directDest}); err != nil {
+		if _, err := openSlice(t, freshArch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: directDest}); err != nil {
 			t.Fatalf("direct Extract(slice 3): %v", err)
 		}
 		if got := hashTree(t, directDest); !maps.Equal(got, slice3Want) {
@@ -1548,7 +1540,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 			t.Fatalf("unexpected verify report: %+v", rep)
 		}
 		dest := t.TempDir()
-		sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
+		sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil {
 			t.Fatalf("Extract: %v", err)
 		}
@@ -1768,6 +1760,134 @@ func buildSyntheticCatalogChain(versions, filesPerDir int, modifyOne bool) metad
 		}
 	}
 	return metadataScan{data: data}
+}
+
+func TestContainerOpenSlice(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(fixturesDir(t), "mac-files-aes256-incremental-password-tibpass.tib")
+	const home = "Users/test/Source/"
+
+	t.Run("list then extract reuses cached password", func(t *testing.T) {
+		t.Parallel()
+		a := openArchive(t, path).(*containerArchive)
+
+		prompts := 0
+		pwFn := func(string) (string, error) {
+			prompts++
+			return "tibpass", nil
+		}
+
+		sl2, err := a.OpenSlice(t.Context(), SliceOptions{Password: pwFn})
+		if err != nil {
+			t.Fatalf("OpenSlice(0): %v", err)
+		}
+		if sl2.Number() != 2 {
+			t.Fatalf("sl2.Number() = %d, want 2", sl2.Number())
+		}
+		if !a.metaStream.unlocked() || a.dataStream.unlocked() {
+			t.Fatalf("after OpenSlice: meta=%v data=%v, want meta=true data=false", a.metaStream.unlocked(), a.dataStream.unlocked())
+		}
+		if prompts != 1 {
+			t.Fatalf("prompts after OpenSlice = %d, want 1", prompts)
+		}
+
+		var paths2 []string
+		for item, err := range sl2.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatalf("sl2.List: %v", err)
+			}
+			paths2 = append(paths2, item.Path)
+		}
+		if !slices.Contains(paths2, home+"added/new.txt") || slices.Contains(paths2, home+"empty.txt") {
+			t.Fatalf("sl2.List did not match slice 2 entries")
+		}
+		if a.dataStream.unlocked() {
+			t.Fatal("List unlocked data stream")
+		}
+		if prompts != 1 {
+			t.Fatalf("prompts after List = %d, want 1", prompts)
+		}
+
+		// Opening slice 1 leaves slice 2 usable and does not prompt again.
+		sl1, err := a.OpenSlice(t.Context(), SliceOptions{Number: 1, Password: pwFn})
+		if err != nil {
+			t.Fatalf("OpenSlice(1): %v", err)
+		}
+		if sl1.Number() != 1 || prompts != 1 {
+			t.Fatalf("after OpenSlice(1): number=%d prompts=%d, want 1, 1", sl1.Number(), prompts)
+		}
+
+		dest2 := t.TempDir()
+		if _, err := sl2.Extract(t.Context(), ExtractOptions{Dest: dest2}); err != nil {
+			t.Fatalf("sl2.Extract: %v", err)
+		}
+		if !a.dataStream.unlocked() || prompts != 1 {
+			t.Fatalf("after sl2.Extract: data=%v prompts=%d, want true, 1", a.dataStream.unlocked(), prompts)
+		}
+		if _, err := os.Stat(filepath.Join(dest2, home, "added/new.txt")); err != nil {
+			t.Fatalf("sl2 missing added/new.txt: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dest2, home, "empty.txt")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("sl2 should not contain empty.txt: %v", err)
+		}
+
+		dest1 := t.TempDir()
+		if _, err := sl1.Extract(t.Context(), ExtractOptions{Dest: dest1}); err != nil {
+			t.Fatalf("sl1.Extract: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dest1, home, "empty.txt")); err != nil {
+			t.Fatalf("sl1 missing empty.txt: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dest1, home, "added/new.txt")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("sl1 should not contain added/new.txt: %v", err)
+		}
+		if prompts != 1 {
+			t.Fatalf("prompts at end = %d, want 1", prompts)
+		}
+	})
+
+	t.Run("extract unlocks data stream after Info unlocked metadata", func(t *testing.T) {
+		t.Parallel()
+		a := openArchive(t, path).(*containerArchive)
+		if _, err := a.Info(InfoOptions{Password: StaticPassword("tibpass")}); err != nil {
+			t.Fatalf("Info: %v", err)
+		}
+		if !a.metaStream.unlocked() || a.dataStream.unlocked() {
+			t.Fatalf("after Info: meta=%v data=%v, want meta=true data=false", a.metaStream.unlocked(), a.dataStream.unlocked())
+		}
+
+		prompts := 0
+		sl, err := a.OpenSlice(t.Context(), SliceOptions{
+			Number: 1,
+			Password: func(string) (string, error) {
+				prompts++
+				return "tibpass", nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("OpenSlice: %v", err)
+		}
+		if prompts != 0 {
+			t.Fatalf("prompts after OpenSlice = %d, want 0", prompts)
+		}
+
+		// Canceled context must fail before prompting for a password.
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := sl.Extract(canceled, ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled Extract = %v, want context.Canceled", err)
+		}
+		if prompts != 0 {
+			t.Fatalf("prompts after canceled Extract = %d, want 0", prompts)
+		}
+
+		if _, err := sl.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); err != nil {
+			t.Fatalf("Extract: %v", err)
+		}
+		if prompts != 1 {
+			t.Fatalf("prompts after Extract = %d, want 1", prompts)
+		}
+	})
 }
 
 func BenchmarkBuildContainerCatalog(b *testing.B) {

@@ -1115,6 +1115,85 @@ func TestCLIDefaultSlice(t *testing.T) {
 			t.Errorf("%s %q: code=%d, slice message %q, want %q\n%s", tc.archive, tc.args, code, got, tc.want, errOut)
 		}
 	}
+
+	// serve on a multi-slice archive prints the default slice line once.
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"default", []string{"serve", "-listen", "127.0.0.1:0", filepath.Join(fix, "whole-disk-incremental.tib")}, latest2},
+		{"explicit", []string{"serve", "-listen", "127.0.0.1:0", "-slice", "2", filepath.Join(fix, "whole-disk-incremental.tib")}, ""},
+	} {
+		t.Run("serve-"+tc.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a := &app{
+				stdin:  strings.NewReader(""),
+				stdout: io.Discard,
+				stderr: pw,
+				isTTY:  func() bool { return false },
+				getenv: func(string) string { return "" },
+			}
+			done := make(chan int, 1)
+			go func() {
+				defer pw.Close()
+				done <- a.run(ctx, tc.args)
+			}()
+			var got string
+			br := bufio.NewReader(pr)
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					t.Fatalf("reading serve stderr: %v", err)
+				}
+				if strings.HasPrefix(line, "reading slice ") {
+					got += line
+				}
+				if strings.HasPrefix(line, "serving ") {
+					cancel()
+					break
+				}
+			}
+			rest, _ := io.ReadAll(br)
+			for line := range strings.Lines(string(rest)) {
+				if strings.HasPrefix(line, "reading slice ") {
+					got += line
+				}
+			}
+			if code := <-done; code != 0 {
+				t.Fatalf("serve exit code = %d, want 0", code)
+			}
+			if got != tc.want {
+				t.Errorf("serve slice message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCLIIncompatibleOpsRejectBeforePassword(t *testing.T) {
+	fix := fixturesDir(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"list-partition-on-enc-files", []string{"list", "-partition", "1", filepath.Join(fix, "files-aes256-password-tibpass.tib")}, "file-level backup"},
+		{"extract-partition-on-enc-mac", []string{"extract", "-d", t.TempDir(), "-partition", "1", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib")}, "file-level backup"},
+		{"rebuild-on-enc-files", []string{"rebuild", filepath.Join(fix, "files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image"},
+		{"rebuild-on-enc-mac", []string{"rebuild", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image"},
+		{"serve-on-enc-tibx-files", []string{"serve", filepath.Join(fix, "tibx-windows-files-aes256-password-tibpass.tibx")}, "not a disk image"},
+		{"rebuild-disk-on-enc-tib", []string{"rebuild", "-disk", "1", filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, ".tibx"},
+		{"serve-disk-on-enc-tib", []string{"serve", "-disk", "1", filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib")}, ".tibx"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, errOut := runCLI("", nil, tc.args...)
+			if code != 1 || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("code=%d err=%q, want substring %q", code, errOut, tc.want)
+			}
+		})
+	}
 }
 
 // TestCLIDamagedImage checks the summary and exit status after a partial

@@ -119,26 +119,33 @@ func (a *containerArchive) isPasswordOnly() bool {
 	return a.metaStream.passwordOnly || a.dataStream.passwordOnly
 }
 
-func (a *containerArchive) loadCatalog(pwFn PasswordFunc, needData, optional bool) (*containerCatalog, bool, error) {
+// unlockStream unlocks us if it is encrypted and still locked. Caller must hold a.mu.
+func (a *containerArchive) unlockStream(us *unitStream, pwFn PasswordFunc, optional bool) (bool, error) {
+	if !us.encrypted || us.unlocked() {
+		return false, nil
+	}
+	pw, skipped, err := resolvePassword(pwFn, us.method, !optional)
+	if err != nil || skipped {
+		return skipped, err
+	}
+	if err := us.unlock(pw); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (a *containerArchive) unlockData(pwFn PasswordFunc) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, err := a.unlockStream(a.dataStream, pwFn, false)
+	return err
+}
+
+func (a *containerArchive) loadCatalog(pwFn PasswordFunc, optional bool) (*containerCatalog, bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	cached := cachePassword(pwFn)
-	unlockOne := func(us *unitStream) (bool, error) {
-		if !us.encrypted || us.unlocked() {
-			return false, nil
-		}
-		pw, skipped, err := resolvePassword(cached, us.method, !optional)
-		if err != nil || skipped {
-			return skipped, err
-		}
-		if err := us.unlock(pw); err != nil {
-			return false, err
-		}
-		return false, nil
-	}
-
-	if skip, err := unlockOne(a.metaStream); err != nil || skip {
+	if skip, err := a.unlockStream(a.metaStream, pwFn, optional); err != nil || skip {
 		return nil, skip, err
 	}
 	if a.catalog == nil {
@@ -151,11 +158,6 @@ func (a *containerArchive) loadCatalog(pwFn PasswordFunc, needData, optional boo
 			return nil, false, err
 		}
 		a.catalog = cat
-	}
-	if needData {
-		if skip, err := unlockOne(a.dataStream); err != nil || skip {
-			return nil, skip, err
-		}
 	}
 	return a.catalog, false, nil
 }
@@ -186,7 +188,7 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		PasswordOnly:     a.isPasswordOnly(),
 	}
 
-	cat, skipped, err := a.loadCatalog(opts.Password, false, true)
+	cat, skipped, err := a.loadCatalog(opts.Password, true)
 	if err != nil {
 		return nil, err
 	}
@@ -220,36 +222,53 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	return rep, nil
 }
 
-func (a *containerArchive) openSlice(slice, partition int, pw PasswordFunc, warn WarnFunc, onDefault SliceFunc, needData bool) (*containerSlice, error) {
-	if err := rejectPartition(partition); err != nil {
+type openedContainerSlice struct {
+	archive *containerArchive
+	slice   *containerSlice
+	pw      PasswordFunc
+	warn    WarnFunc
+}
+
+func (a *containerArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cat, _, err := a.loadCatalog(pw, needData, false)
+	pw := cachePassword(opts.Password)
+	cat, _, err := a.loadCatalog(pw, false)
 	if err != nil {
 		return nil, err
 	}
 	if len(cat.slices) == 0 && cat.incomplete {
 		return nil, errUnterminatedSession
 	}
-	sl, err := pickSlice(cat.slices, slice)
+	sl, err := pickSlice(cat.slices, opts.Number)
 	if err != nil {
 		return nil, err
 	}
-	if slice == 0 && cat.incomplete {
-		warnf(warn, "ignoring %v", errUnterminatedSession)
+	if opts.Number == 0 && cat.incomplete {
+		warnf(opts.Warn, "ignoring %v", errUnterminatedSession)
 	}
-	reportDefaultSlice(onDefault, slice, len(cat.slices))
-	return sl, nil
+	return &openedContainerSlice{
+		archive: a,
+		slice:   sl,
+		pw:      pw,
+		warn:    opts.Warn,
+	}, nil
 }
 
-func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
+func (s *openedContainerSlice) Number() int { return s.slice.number }
+
+func (s *openedContainerSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice, false)
-		if err != nil {
+		if err := rejectPartition(opts.Partition); err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		for _, e := range sl.entries {
+		for _, e := range s.slice.entries {
+			if err := ctx.Err(); err != nil {
+				yield(ListItem{}, err)
+				return
+			}
 			size := int64(0)
 			if e.info.itemType == itemTypeRegular || e.info.itemType == itemTypeRegularAlt {
 				size = int64(e.info.size)
@@ -267,23 +286,28 @@ func (a *containerArchive) List(_ context.Context, opts ListOptions) iter.Seq2[L
 	}
 }
 
-func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	sl, err := a.openSlice(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice, true)
-	if err != nil {
+func (s *openedContainerSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
+	if err := rejectPartition(opts.Partition); err != nil {
 		return ExtractSummary{}, err
 	}
-	x, err := newExtractor(opts, sl.isWindows)
+	if err := ctx.Err(); err != nil {
+		return ExtractSummary{}, err
+	}
+	if err := s.archive.unlockData(s.pw); err != nil {
+		return ExtractSummary{}, err
+	}
+	x, err := newExtractor(opts, s.slice.isWindows, s.warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
 	defer x.close()
 	x.keepGoing = true
 
-	cr := newContentReader(a.dataStream)
+	cr := newContentReader(s.archive.dataStream)
 	cr.ctx = ctx
 
 	return x.extractEntries(ctx, func(yield func(extractEntry) bool) {
-		for _, e := range sl.entries {
+		for _, e := range s.slice.entries {
 			if ctx.Err() != nil {
 				return
 			}
@@ -304,7 +328,7 @@ func (a *containerArchive) Extract(ctx context.Context, opts ExtractOptions) (Ex
 				ee.kind = "file"
 				ee.write = func(f *os.File) error {
 					onNamed := func(name string) { x.skipNamedStream(e.path, name) }
-					return markSourceError(ctx, f, cr.extractFile(sl, e, f, onNamed))
+					return markSourceError(ctx, f, cr.extractFile(s.slice, e, f, onNamed))
 				}
 			case itemTypeSymlink:
 				ee.skipReason = "symbolic link"
@@ -343,8 +367,12 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 		}
 	}
 
-	cat, _, err := a.loadCatalog(opts.Password, true, false)
+	pw := cachePassword(opts.Password)
+	cat, _, err := a.loadCatalog(pw, false)
 	if err != nil {
+		return VerifyReport{}, err
+	}
+	if err := a.unlockData(pw); err != nil {
 		return VerifyReport{}, err
 	}
 	if cat.incomplete && (opts.Slice == 0 || len(cat.slices) == 0) {

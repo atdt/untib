@@ -176,16 +176,16 @@ func TestRebuildMatchesSource(t *testing.T) {
 			}
 
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
+			sopts := SliceOptions{Number: tc.slice}
+			if tc.pw != "" {
+				sopts.Password = StaticPassword(tc.pw)
+			}
 			opts := RebuildOptions{
 				Output:    filepath.Join(t.TempDir(), "disk.img"),
-				Slice:     tc.slice,
 				Disk:      tc.disk,
 				Partition: tc.partition,
 			}
-			if tc.pw != "" {
-				opts.Password = StaticPassword(tc.pw)
-			}
-			if _, err := arch.(DiskArchive).Rebuild(t.Context(), opts); err != nil {
+			if _, err := openDiskSlice(t, arch, sopts).Rebuild(t.Context(), opts); err != nil {
 				t.Fatalf("Rebuild: %v", err)
 			}
 			got, err := os.ReadFile(opts.Output)

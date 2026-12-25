@@ -93,7 +93,7 @@ func TestAtomicFileIsolationAndConcurrency(t *testing.T) {
 	// 1. Preexisting unrelated files (including older .untib-partial names and
 	// symlinks) are never deleted or modified by extractor or createAtomicFile.
 	dest := filepath.Join(dir, "ext")
-	x, err := newExtractor(ExtractOptions{Dest: dest}, true)
+	x, err := newExtractor(ExtractOptions{Dest: dest}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestRawMapStreamOffsets(t *testing.T) {
 
 			outPath := filepath.Join(t.TempDir(), "out.img")
 			sz := int64(sectors * sectorSize)
-			sum, err := RebuildRawDisk(context.Background(), volPath, MapRange{Offset: mapOff, End: mapEnd}, RebuildOptions{
+			sum, err := RebuildRawDisk(context.Background(), volPath, MapRange{Offset: mapOff, End: mapEnd}, nil, nil, RebuildOptions{
 				Output: outPath,
 				Size:   &sz,
 			})
@@ -740,7 +740,7 @@ func TestExtractSkipsExistingWithoutReadingBlobs(t *testing.T) {
 	}
 
 	arch := openArchive(t, volPath)
-	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
+	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("Extract should have skipped existing file before reading blob: %v", err)
 	}
@@ -919,94 +919,97 @@ func TestDiskGeometryOverflow(t *testing.T) {
 }
 
 func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
-	// Build a two-slice trailer-based archive where slice 1 is a disk image and slice 2
-	// is a file-level backup. OpenDisk and Rebuild must inspect the selected
-	// slice rather than rejecting because the last slice is file-level.
 	const sectorSize = 512
 	blk0 := bytes.Repeat([]byte{0x5A}, sectorSize)
 	chunk := buildPartitionChunk(t, 4, map[int][]byte{0: blk0}, false)
-
-	var slice1 []byte
-	chunkOff := int64(len(slice1))
-	slice1 = append(slice1, chunk...)
 
 	var mapHdr []byte
 	mapHdr = append(mapHdr, encodeUintTag(tagSectorSize, sectorSize)...)
 	mapHdr = append(mapHdr, encodeUintTag(tagClusterSectors, 1)...)
 	mapHdr = append(mapHdr, encodeUintTag(tagPerChunk, 4)...)
 	mapHdr = append(mapHdr, encodeUintTag(tagEntries, 1)...)
-	mapOff := uint64(len(slice1))
-	slice1 = append(slice1, buildChunkMapRecord(t, mapHdr, []synthMapEntry{{offset: chunkOff, size: uint32(len(chunk))}}, 12, false, false)...)
-	mapLen := uint64(len(slice1)) - mapOff
 
-	var partTags []byte
-	partTags = append(partTags, encodeUintTag(tagOffset, mapOff)...)
-	partTags = append(partTags, encodeUintTag(tagLength, mapLen)...)
-	partTags = append(partTags, encodeUintTag(tagSectorSize, sectorSize)...)
-	partTags = append(partTags, encodeUintTag(tagSectors, 4)...)
-	dir := buildSliceDirRecord(encodeUintTag(tagSliceTime, 1700000000))
-	dir = append(dir, buildSliceDirRecord(partTags)...)
-	dirOff := uint64(len(slice1))
-	slice1 = append(slice1, dir...)
+	buildDiskSlice := func(base uint64) []byte {
+		var s []byte
+		chunkOff := int64(base)
+		s = append(s, chunk...)
+		mapOff := base + uint64(len(s))
+		s = append(s, buildChunkMapRecord(t, mapHdr, []synthMapEntry{{offset: chunkOff, size: uint32(len(chunk))}}, 12, false, false)...)
+		mapLen := base + uint64(len(s)) - mapOff
 
-	var trailerTags []byte
-	trailerTags = append(trailerTags, encodeUintTag(tagOffset, dirOff)...)
-	trailerTags = append(trailerTags, encodeUintTag(tagLength, uint64(len(dir)))...)
-	slice1 = append(slice1, buildSectorTrailer(trailerTags)...)
+		var partTags []byte
+		partTags = append(partTags, encodeUintTag(tagOffset, mapOff)...)
+		partTags = append(partTags, encodeUintTag(tagLength, mapLen)...)
+		partTags = append(partTags, encodeUintTag(tagSectorSize, sectorSize)...)
+		partTags = append(partTags, encodeUintTag(tagSectors, 4)...)
+		dir := buildSliceDirRecord(encodeUintTag(tagSliceTime, 1700000000))
+		dir = append(dir, buildSliceDirRecord(partTags)...)
+		dirOff := base + uint64(len(s))
+		s = append(s, dir...)
 
-	// Slice 2: minimal file-level slice.
-	slice2Start := uint64(len(slice1))
-	var slice2 []byte
-	metaOff := slice2Start + uint64(len(slice2))
-	slice2 = append(slice2, packWinRecord(t, recConfig, buildWinConfigV52([]ConfigAttr{{Key: "k", Value: "v"}}))...)
-	slice2 = append(slice2, packWinRecord(t, recListing, buildWinListingV4(nil))...)
-	slice2 = append(slice2, packWinRecord(t, recEnd, nil)...)
-	slice2 = binary.LittleEndian.AppendUint64(slice2, metaOff)
-	slice2 = append(slice2, 0x2C, 0x8A, 0xE1, 0x94)
-
-	ak := [8]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
-	vk1 := [4]byte{1, 0, 0, 1}
-	vk2 := [4]byte{2, 0, 0, 2}
-	h1 := buildWinHeader(ak, vk1, 1)
-	f1 := buildWinTrailer(h1, []trailerEntry{{vk1, uint64(len(slice1))}})
-	h2 := buildWinHeader(ak, vk2, 2)
-	f2 := buildWinTrailer(h2, []trailerEntry{{vk1, uint64(len(slice1))}, {vk2, uint64(len(slice2))}})
-
-	dirPath := t.TempDir()
-	v1Path := filepath.Join(dirPath, "mixed_full_b1_s1_v1.tib")
-	v2Path := filepath.Join(dirPath, "mixed_inc_b1_s2_v1.tib")
-	if err := os.WriteFile(v1Path, append(append(bytes.Clone(h1), slice1...), f1...), 0o600); err != nil {
-		t.Fatal(err)
+		var trailerTags []byte
+		trailerTags = append(trailerTags, encodeUintTag(tagOffset, dirOff)...)
+		trailerTags = append(trailerTags, encodeUintTag(tagLength, uint64(len(dir)))...)
+		return append(s, buildSectorTrailer(trailerTags)...)
 	}
-	if err := os.WriteFile(v2Path, append(append(bytes.Clone(h2), slice2...), f2...), 0o600); err != nil {
-		t.Fatal(err)
+	buildFileSlice := func(base uint64) []byte {
+		var s []byte
+		s = append(s, packWinRecord(t, recConfig, buildWinConfigV52([]ConfigAttr{{Key: "k", Value: "v"}}))...)
+		s = append(s, packWinRecord(t, recListing, buildWinListingV4(nil))...)
+		s = append(s, packWinRecord(t, recEnd, nil)...)
+		s = binary.LittleEndian.AppendUint64(s, base)
+		return append(s, 0x2C, 0x8A, 0xE1, 0x94)
 	}
-
-	arch := openArchive(t, v2Path)
-	da := arch.(DiskArchive)
-
-	// Default (last) slice and explicit slice 2 are file-level -> rejected.
-	if _, err := da.OpenDisk(DiskOptions{}); err == nil {
-		t.Fatal("expected OpenDisk on default file-level slice to fail")
-	}
-	if _, err := da.OpenDisk(DiskOptions{Slice: 2}); err == nil {
-		t.Fatal("expected OpenDisk on slice 2 (file-level) to fail")
+	writeTwoSlice := func(s1, s2 []byte) Archive {
+		ak := [8]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+		vk1 := [4]byte{1, 0, 0, 1}
+		vk2 := [4]byte{2, 0, 0, 2}
+		h1 := buildWinHeader(ak, vk1, 1)
+		f1 := buildWinTrailer(h1, []trailerEntry{{vk1, uint64(len(s1))}})
+		h2 := buildWinHeader(ak, vk2, 2)
+		f2 := buildWinTrailer(h2, []trailerEntry{{vk1, uint64(len(s1))}, {vk2, uint64(len(s2))}})
+		dir := t.TempDir()
+		v1 := filepath.Join(dir, "mixed_full_b1_s1_v1.tib")
+		v2 := filepath.Join(dir, "mixed_inc_b1_s2_v1.tib")
+		if err := os.WriteFile(v1, append(append(bytes.Clone(h1), s1...), f1...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(v2, append(append(bytes.Clone(h2), s2...), f2...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return openArchive(t, v2)
 	}
 
-	// Explicit slice 1 is a disk image -> OpenDisk and Rebuild must succeed!
-	d, err := da.OpenDisk(DiskOptions{Slice: 1})
+	// Slice 1 is a disk image and slice 2 is file-level: only slice 1 implements DiskSlice.
+	s1 := buildDiskSlice(0)
+	s2 := buildFileSlice(uint64(len(s1)))
+	arch := writeTwoSlice(s1, s2)
+
+	sl1, err := arch.OpenSlice(t.Context(), SliceOptions{Number: 1})
 	if err != nil {
-		t.Fatalf("OpenDisk(Slice: 1): %v", err)
+		t.Fatalf("OpenSlice(1): %v", err)
+	}
+	if sl1.Number() != 1 {
+		t.Fatalf("sl1.Number() = %d, want 1", sl1.Number())
+	}
+	ds1, ok := sl1.(DiskSlice)
+	if !ok {
+		t.Fatalf("slice 1 (%T) does not implement DiskSlice", sl1)
+	}
+
+	d, err := ds1.OpenDisk(DiskOptions{})
+	if err != nil {
+		t.Fatalf("sl1.OpenDisk: %v", err)
 	}
 	gotBlk := make([]byte, sectorSize)
 	if _, err := d.ReadAt(gotBlk, 0); err != nil || !bytes.Equal(gotBlk, blk0) {
-		t.Fatalf("OpenDisk(Slice: 1) ReadAt = err:%v match:%v", err, bytes.Equal(gotBlk, blk0))
+		t.Fatalf("sl1.OpenDisk ReadAt = err:%v match:%v", err, bytes.Equal(gotBlk, blk0))
 	}
 
 	outImg := filepath.Join(t.TempDir(), "slice1.img")
-	sum, err := da.Rebuild(context.Background(), RebuildOptions{Slice: 1, Output: outImg})
+	sum, err := ds1.Rebuild(t.Context(), RebuildOptions{Output: outImg})
 	if err != nil {
-		t.Fatalf("Rebuild(Slice: 1): %v", err)
+		t.Fatalf("sl1.Rebuild: %v", err)
 	}
 	if sum.Size != 4*sectorSize {
 		t.Fatalf("Rebuild size = %d, want %d", sum.Size, 4*sectorSize)
@@ -1014,6 +1017,67 @@ func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
 	img, err := os.ReadFile(outImg)
 	if err != nil || !bytes.Equal(img[:sectorSize], blk0) {
 		t.Fatalf("rebuilt slice 1 block 0 mismatch (err=%v)", err)
+	}
+
+	slDef, err := arch.OpenSlice(t.Context(), SliceOptions{})
+	if err != nil {
+		t.Fatalf("OpenSlice(0): %v", err)
+	}
+	if slDef.Number() != 2 {
+		t.Fatalf("slDef.Number() = %d, want 2", slDef.Number())
+	}
+	if _, ok := slDef.(DiskSlice); ok {
+		t.Fatal("default file-level slice should not implement DiskSlice")
+	}
+	sl2, err := arch.OpenSlice(t.Context(), SliceOptions{Number: 2})
+	if err != nil {
+		t.Fatalf("OpenSlice(2): %v", err)
+	}
+	if sl2.Number() != 2 {
+		t.Fatalf("sl2.Number() = %d, want 2", sl2.Number())
+	}
+	if _, ok := sl2.(DiskSlice); ok {
+		t.Fatal("slice 2 (file-level) should not implement DiskSlice")
+	}
+	for _, err := range sl2.List(t.Context(), ListOptions{}) {
+		if err != nil {
+			t.Fatalf("sl2.List: %v", err)
+		}
+	}
+
+	// Slice 1 remains usable after opening slice 2.
+	clear(gotBlk)
+	if _, err := d.ReadAt(gotBlk, 0); err != nil || !bytes.Equal(gotBlk, blk0) {
+		t.Fatalf("sl1 ReadAt after opening slice 2 = err:%v match:%v", err, bytes.Equal(gotBlk, blk0))
+	}
+	dAgain, err := ds1.OpenDisk(DiskOptions{})
+	if err != nil {
+		t.Fatalf("sl1.OpenDisk after opening slice 2: %v", err)
+	}
+	clear(gotBlk)
+	if _, err := dAgain.ReadAt(gotBlk, 0); err != nil || !bytes.Equal(gotBlk, blk0) {
+		t.Fatalf("sl1.OpenDisk again ReadAt = err:%v match:%v", err, bytes.Equal(gotBlk, blk0))
+	}
+
+	// Reverse order: file slice 1 followed by disk slice 2 keeps original number 2
+	// even though the disk slice is the only sector slice loaded.
+	rev1 := buildFileSlice(0)
+	rev2 := buildDiskSlice(uint64(len(rev1)))
+	revArch := writeTwoSlice(rev1, rev2)
+	revDiskSl, err := revArch.OpenSlice(t.Context(), SliceOptions{})
+	if err != nil {
+		t.Fatalf("revArch.OpenSlice(0): %v", err)
+	}
+	if revDiskSl.Number() != 2 {
+		t.Fatalf("revDiskSl.Number() = %d, want 2", revDiskSl.Number())
+	}
+	revDisk, err := revDiskSl.(DiskSlice).OpenDisk(DiskOptions{})
+	if err != nil {
+		t.Fatalf("revDiskSl.OpenDisk: %v", err)
+	}
+	clear(gotBlk)
+	if _, err := revDisk.ReadAt(gotBlk, 0); err != nil || !bytes.Equal(gotBlk, blk0) {
+		t.Fatalf("revDisk.ReadAt = err:%v match:%v", err, bytes.Equal(gotBlk, blk0))
 	}
 }
 
@@ -1205,7 +1269,7 @@ func TestWinListingSizeDriftAccepted(t *testing.T) {
 			}
 
 			dest := t.TempDir()
-			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
+			sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 			if err != nil || sum.Extracted != 1 {
 				t.Fatalf("Extract = %+v, err = %v; want 1 extracted, nil err", sum, err)
 			}
@@ -1346,9 +1410,10 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 		t.Fatalf("Info slice = %+v, want 2 files totaling %d", info.Slices, 2*len(want))
 	}
 
+	sl := openSlice(t, arch, SliceOptions{})
 	// Early stop in List succeeds cleanly.
 	var firstItem ListItem
-	for item, err := range arch.List(t.Context(), ListOptions{}) {
+	for item, err := range sl.List(t.Context(), ListOptions{}) {
 		if err != nil {
 			t.Fatalf("List early break: %v", err)
 		}
@@ -1361,7 +1426,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 
 	// Full List yields both active entries.
 	var paths []string
-	for item, err := range arch.List(t.Context(), ListOptions{}) {
+	for item, err := range sl.List(t.Context(), ListOptions{}) {
 		if err != nil {
 			t.Fatalf("List: %v", err)
 		}
@@ -1377,7 +1442,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	sum, err := sl.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
 	if err != nil || sum.Extracted != 1 {
 		t.Fatalf("Extract(Limit:1) = %+v, err = %v", sum, err)
 	}
@@ -1464,9 +1529,10 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			rec[len(rec)-1] ^= 0xFF
 			return rec
 		})
+		sl := openSlice(t, arch, SliceOptions{})
 		for _, limit := range []int{0, 1} {
 			dest := t.TempDir()
-			sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: limit})
+			sum, err := sl.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: limit})
 			if err == nil || !strings.Contains(err.Error(), "CRC-32") || sum.Extracted != 0 {
 				t.Fatalf("Extract(Limit:%d) = %+v, err = %v; want CRC-32 error and 0 extracted", limit, sum, err)
 			}
@@ -1489,7 +1555,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			return append(append(rec, payload...), 0x06)
 		})
 		var first string
-		for item, err := range arch.List(t.Context(), ListOptions{}) {
+		for item, err := range openSlice(t, arch, SliceOptions{}).List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("unexpected error on first entry: %v", err)
 			}

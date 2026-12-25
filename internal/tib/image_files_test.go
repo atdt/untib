@@ -140,10 +140,11 @@ func TestImageFilesMatchSource(t *testing.T) {
 			want := contents(t, source)
 
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
+			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
 			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
 			listed := make(map[string]string)
-			for item, err := range arch.List(t.Context(), ListOptions{
-				Slice: tc.slice, Partition: tc.partition, Password: StaticPassword("tibpass"), OnError: fail,
+			for item, err := range sl.List(t.Context(), ListOptions{
+				Partition: tc.partition, OnError: fail,
 			}) {
 				if err != nil {
 					t.Fatal(err)
@@ -159,8 +160,8 @@ func TestImageFilesMatchSource(t *testing.T) {
 			diffContents(t, listed, want)
 
 			dest := t.TempDir()
-			sum, err := arch.Extract(t.Context(), ExtractOptions{
-				Dest: dest, Slice: tc.slice, Partition: tc.partition, Password: StaticPassword("tibpass"), OnError: fail,
+			sum, err := sl.Extract(t.Context(), ExtractOptions{
+				Dest: dest, Partition: tc.partition, OnError: fail,
 			})
 			if err != nil || sum.Failed != 0 || sum.Skipped != 0 {
 				t.Fatalf("Extract = %+v, %v", sum, err)
@@ -210,15 +211,15 @@ func TestPartitionChoice(t *testing.T) {
 		{"mac-disk.tib", 1, "file-level backup"},
 		{"tibx-windows-files.tibx", 1, "file-level backup"},
 	} {
-		arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
-		for _, err := range arch.List(t.Context(), ListOptions{Partition: tc.partition}) {
+		sl := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.file)), SliceOptions{})
+		for _, err := range sl.List(t.Context(), ListOptions{Partition: tc.partition}) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s: List = %v, want %q", tc.file, err, tc.want)
 			}
 			break
 		}
 		dest := filepath.Join(t.TempDir(), "out")
-		_, err := arch.Extract(t.Context(), ExtractOptions{Dest: dest, Partition: tc.partition})
+		_, err := sl.Extract(t.Context(), ExtractOptions{Dest: dest, Partition: tc.partition})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Extract = %v, want %q", tc.file, err, tc.want)
 		}
@@ -256,7 +257,7 @@ func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
 
 	dest := t.TempDir()
 	var failed []string
-	sum, err := openArchive(t, path).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+	sum, err := openSlice(t, openArchive(t, path), SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		failed = append(failed, p)
 	}})
 	if err != nil || !slices.Contains(failed, victim) || sum.Failed != len(failed) || sum.Extracted == 0 {
@@ -345,7 +346,7 @@ func TestExtractImageFaults(t *testing.T) {
 		Patterns: patterns,
 		OnError:  func(p string, err error) { failed[p] = err },
 		OnSkip:   func(p, reason string) { skipped[p] = reason },
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +385,7 @@ func TestExtractImageStopsWhenItCannotWrite(t *testing.T) {
 	fsys := fstest.MapFS{"a": {}, "b": {}}
 	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		t.Errorf("continued after %s: %v", p, err)
-	}})
+	}}, nil)
 	if !errors.Is(err, os.ErrPermission) {
 		t.Errorf("Extract = %+v, %v; want a permission error", sum, err)
 	}
@@ -400,7 +401,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}, dirErrs: map[string]error{"other": errors.New("damaged")}}
 
 	dest := t.TempDir()
-	if _, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}); err != nil {
+	if _, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
@@ -415,7 +416,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 		Dest:     dest,
 		Patterns: anchored,
 		OnError:  func(string, error) { prunedErrs++ },
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if prunedErrs != 0 || anchored.DirErrors() {
@@ -424,7 +425,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 
 	// Unanchored unmatched pattern hits the damaged folder and records DirErrors.
 	unmatched := mustPatterns(t, "nosuch")
-	listImage(t.Context(), fsys, ListOptions{Patterns: unmatched, OnError: func(string, error) {}}, func(ListItem, error) bool {
+	listImage(t.Context(), fsys, ListOptions{Patterns: unmatched, OnError: func(string, error) {}}, nil, func(ListItem, error) bool {
 		return true
 	})
 	if !unmatched.DirErrors() || len(unmatched.Unmatched()) != 1 {
@@ -432,7 +433,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}
 
 	dest = t.TempDir()
-	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Limit: 1})
+	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Limit: 1}, nil)
 	if err != nil || sum.Extracted != 1 || sum.Failed != 0 {
 		t.Errorf("with a limit, Extract = %+v, %v", sum, err)
 	}
@@ -440,7 +441,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var paths []string
 	var last error
-	listImage(ctx, fsys, ListOptions{}, func(item ListItem, err error) bool {
+	listImage(ctx, fsys, ListOptions{}, nil, func(item ListItem, err error) bool {
 		if err != nil {
 			last = err
 			return true
@@ -452,13 +453,13 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	if len(paths) != 1 || !errors.Is(last, context.Canceled) {
 		t.Errorf("a cancelled listing gave %q, %v", paths, last)
 	}
-	if _, err := extractImage(ctx, fsys, ExtractOptions{Dest: t.TempDir()}); !errors.Is(err, context.Canceled) {
+	if _, err := extractImage(ctx, fsys, ExtractOptions{Dest: t.TempDir()}, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled extraction gave %v", err)
 	}
 
 	// Stopping early must not yield again.
 	calls := 0
-	listImage(t.Context(), fsys, ListOptions{}, func(ListItem, error) bool {
+	listImage(t.Context(), fsys, ListOptions{}, nil, func(ListItem, error) bool {
 		calls++
 		return false
 	})
@@ -493,9 +494,9 @@ func TestCopySparse(t *testing.T) {
 
 func TestChunkCache(t *testing.T) {
 	t.Parallel()
-	arch := openArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib"))
+	ds := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib")), SliceOptions{})
 	open := func() *Disk {
-		d, err := arch.(DiskArchive).OpenDisk(DiskOptions{Partition: 1})
+		d, err := ds.OpenDisk(DiskOptions{Partition: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -539,7 +540,7 @@ func TestOnExtractSize(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dest := t.TempDir()
 			var total int64
-			sum, err := openArchive(t, filepath.Join(fixturesDir(t), tc.name)).Extract(t.Context(), ExtractOptions{
+			sum, err := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.name)), SliceOptions{}).Extract(t.Context(), ExtractOptions{
 				Dest:      dest,
 				Partition: tc.partition,
 				OnExtract: func(_ string, size int64) { total += size },

@@ -37,7 +37,7 @@ func TestExtractKeepsTimesOfExistingFolders(t *testing.T) {
 	if err := os.Chtimes(old, before, before); err != nil {
 		t.Fatal(err)
 	}
-	x, err := newExtractor(ExtractOptions{Dest: dest}, false)
+	x, err := newExtractor(ExtractOptions{Dest: dest}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestExtractExistingFiles(t *testing.T) {
 		{"f", 3, tooOld, ExtractSummary{Skipped: 1, Existing: 1}},
 		{"d", 3, mtime, ExtractSummary{Skipped: 1}},
 	} {
-		x, err := newExtractor(ExtractOptions{Dest: dest}, false)
+		x, err := newExtractor(ExtractOptions{Dest: dest}, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestExtractExistingFiles(t *testing.T) {
 	var reasons []string
 	x, err := newExtractor(ExtractOptions{Dest: dest, OnSkip: func(_, reason string) {
 		reasons = append(reasons, reason)
-	}}, false)
+	}}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestExtractDoesNotFollowLinks(t *testing.T) {
 		if !strings.Contains(reason, "not an ordinary file") {
 			t.Errorf("%s skipped because %q", path, reason)
 		}
-	}}, false)
+	}}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestExtractDoesNotFollowLinks(t *testing.T) {
 }
 
 func TestExtractLazyDest(t *testing.T) {
-	if _, err := newExtractor(ExtractOptions{}, false); err == nil {
+	if _, err := newExtractor(ExtractOptions{}, false, nil); err == nil {
 		t.Fatal("newExtractor with empty Dest succeeded, want error")
 	}
 
@@ -165,7 +165,7 @@ func TestExtractLazyDest(t *testing.T) {
 	if err := os.WriteFile(fileDest, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newExtractor(ExtractOptions{Dest: fileDest}, false); err == nil {
+	if _, err := newExtractor(ExtractOptions{Dest: fileDest}, false, nil); err == nil {
 		t.Fatal("newExtractor with file Dest succeeded, want error")
 	}
 
@@ -178,7 +178,7 @@ func TestExtractLazyDest(t *testing.T) {
 		{"link", 1},
 	} {
 		dest := filepath.Join(t.TempDir(), "out")
-		sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)})
+		sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)}, nil)
 		if err != nil || sum.Skipped != tc.skipped {
 			t.Errorf("%s: sum=%+v err=%v", tc.pattern, sum, err)
 		}
@@ -194,7 +194,7 @@ func TestExtractDestinationSymlink(t *testing.T) {
 	if err := os.Symlink(realDir, linkDir); err != nil {
 		t.Skipf("cannot create a symbolic link: %v", err)
 	}
-	x, err := newExtractor(ExtractOptions{Dest: linkDir}, false)
+	x, err := newExtractor(ExtractOptions{Dest: linkDir}, false, nil)
 	if err != nil {
 		t.Fatalf("newExtractor(symlink dir): %v", err)
 	}
@@ -212,7 +212,7 @@ func TestExtractDestinationSymlink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), broken); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newExtractor(ExtractOptions{Dest: broken}, false); err == nil || !strings.Contains(err.Error(), "broken symbolic link") {
+	if _, err := newExtractor(ExtractOptions{Dest: broken}, false, nil); err == nil || !strings.Contains(err.Error(), "broken symbolic link") {
 		t.Errorf("newExtractor(broken symlink) = %v, want broken symbolic link error", err)
 	}
 }

@@ -133,7 +133,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 
 			// Rebuild must fail and leave neither output nor partial file behind.
 			outImg := filepath.Join(t.TempDir(), "rebuilt.img")
-			_, err = arch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
+			_, err = openDiskSlice(t, arch, SliceOptions{}).Rebuild(context.Background(), RebuildOptions{
 				Output: outImg,
 				Jobs:   2,
 			})
@@ -173,10 +173,9 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatalf("Open reference: %v", err)
 			}
 			refImg := filepath.Join(t.TempDir(), "ref.img")
-			refSum, err := refArch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
+			refSum, err := openDiskSlice(t, refArch, SliceOptions{Password: pwFn}).Rebuild(context.Background(), RebuildOptions{
 				Output:    refImg,
 				Partition: 1,
-				Password:  pwFn,
 			})
 			refArch.Close()
 			if err != nil {
@@ -248,7 +247,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Normal Info, Verify, and Rebuild must fail cleanly.
+			// Normal Info, Verify, and OpenSlice must fail cleanly.
 			arch := openArchive(t, vol)
 
 			if _, err := arch.Info(InfoOptions{Password: pwFn}); err == nil {
@@ -257,16 +256,9 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 			if _, err := arch.Verify(context.Background(), VerifyOptions{Password: pwFn}); err == nil {
 				t.Fatal("expected Verify to fail on corrupt slice directory")
 			}
-			badOut := filepath.Join(t.TempDir(), "should-not-exist.img")
-			if _, err := arch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
-				Output:    badOut,
-				Partition: 1,
-				Password:  pwFn,
-			}); err == nil {
-				t.Fatal("expected normal Rebuild to fail on corrupt slice directory")
+			if _, err := arch.OpenSlice(t.Context(), SliceOptions{Password: pwFn}); err == nil {
+				t.Fatal("expected normal OpenSlice to fail on corrupt slice directory")
 			}
-			assertNotExist(t, badOut)
-			assertNoTempFiles(t, filepath.Dir(badOut))
 
 			// Recovery escape hatch: InspectRawMap and RebuildRawDisk with MapRange
 			// bypass the corrupt slice directory and recover the exact image.
@@ -277,10 +269,9 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 			}
 			recImg := filepath.Join(t.TempDir(), "recovered.img")
 			sz := refSum.Size
-			recSum, err := RebuildRawDisk(context.Background(), vol, mr, RebuildOptions{
-				Output:   recImg,
-				Size:     &sz,
-				Password: pwFn,
+			recSum, err := RebuildRawDisk(context.Background(), vol, mr, pwFn, nil, RebuildOptions{
+				Output: recImg,
+				Size:   &sz,
 			})
 			if err != nil {
 				t.Fatalf("RebuildRawDisk recovery: %v", err)
@@ -306,7 +297,7 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	refImg := filepath.Join(t.TempDir(), "ref-p1.img")
-	refSum, err := refArch.(DiskArchive).Rebuild(context.Background(), RebuildOptions{
+	refSum, err := openDiskSlice(t, refArch, SliceOptions{}).Rebuild(context.Background(), RebuildOptions{
 		Output:    refImg,
 		Partition: 1,
 	})
@@ -358,7 +349,7 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 	}
 	recImg := filepath.Join(t.TempDir(), "recovered-p1.img")
 	sz := refSum.Size
-	if _, err := RebuildRawDisk(context.Background(), vol, mr, RebuildOptions{
+	if _, err := RebuildRawDisk(context.Background(), vol, mr, nil, nil, RebuildOptions{
 		Output: recImg,
 		Size:   &sz,
 	}); err != nil {
@@ -380,7 +371,7 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 		t.Fatalf("InspectRawMap with damaged payload offset: %v", err)
 	}
 	recImg2 := filepath.Join(t.TempDir(), "recovered-p1-damaged-hdr.img")
-	if _, err := RebuildRawDisk(context.Background(), vol, mr, RebuildOptions{
+	if _, err := RebuildRawDisk(context.Background(), vol, mr, nil, nil, RebuildOptions{
 		Output: recImg2,
 		Size:   &sz,
 	}); err != nil {
@@ -436,8 +427,9 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) != 1 {
 			t.Fatalf("Info: rep=%+v err=%v", rep, err)
 		}
+		sl := openSlice(t, arch, SliceOptions{})
 		var listed int
-		for _, err := range arch.List(t.Context(), ListOptions{}) {
+		for _, err := range sl.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}
@@ -462,7 +454,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		// Healthy files in the same archive — including EMPTY.TXT immediately
 		// preceding the corrupted HELLO.TXT — remain recoverable by pattern.
 		destHealthy := t.TempDir()
-		sum, err := arch.Extract(context.Background(), ExtractOptions{
+		sum, err := sl.Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
 			Patterns: mustPatterns(t, "EMPTY.TXT"),
 		})
@@ -536,7 +528,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 
 		// Healthy blob-backed file in the same archive remains recoverable by pattern.
 		destHealthy := t.TempDir()
-		sum, err := arch.Extract(context.Background(), ExtractOptions{
+		sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
 			Patterns: mustPatterns(t, "good.txt"),
 		})
@@ -622,8 +614,9 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 			t.Fatalf("Verify slice 1: %v", err)
 		}
 
+		sl1 := openSlice(t, arch2, SliceOptions{Number: 1})
 		listed := 0
-		for _, err := range arch2.List(t.Context(), ListOptions{Slice: 1}) {
+		for _, err := range sl1.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List slice 1: %v", err)
 			}
@@ -634,7 +627,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 
 		dest := t.TempDir()
-		sum, err := arch2.Extract(context.Background(), ExtractOptions{Dest: dest, Slice: 1})
+		sum, err := sl1.Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil || sum.Extracted != len(sourceFilesSHA256) {
 			t.Fatalf("Extract slice 1 = (%+v, %v)", sum, err)
 		}
@@ -873,32 +866,37 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatalf("Info: slices=%d warns=%v", len(rep.Slices), infoWarns)
 		}
 
-		// List warns and falls back to slice 1.
-		var listWarns []string
+		// OpenSlice warns once on open; subsequent List and Extract fall back to slice 1 without repeating it.
+		var sliceWarns []string
+		sl, err := arch.OpenSlice(t.Context(), SliceOptions{
+			Warn: func(m string) { sliceWarns = append(sliceWarns, m) },
+		})
+		if err != nil {
+			t.Fatalf("OpenSlice: %v", err)
+		}
+		if sl.Number() != 1 || len(sliceWarns) != 1 || !strings.Contains(sliceWarns[0], "incomplete trailing snapshot") {
+			t.Fatalf("OpenSlice: number=%d warns=%v", sl.Number(), sliceWarns)
+		}
 		var paths []string
-		for item, err := range arch.List(t.Context(), ListOptions{Warn: func(m string) { listWarns = append(listWarns, m) }}) {
+		for item, err := range sl.List(t.Context(), ListOptions{}) {
 			if err != nil {
-				t.Fatalf("List: %v", err)
+				t.Fatalf("sl.List: %v", err)
 			}
 			paths = append(paths, item.Path)
 		}
-		if len(listWarns) != 1 || !strings.Contains(strings.Join(paths, ","), "C:/hello.txt") {
-			t.Fatalf("List: paths=%v warns=%v", paths, listWarns)
+		if !strings.Contains(strings.Join(paths, ","), "C:/hello.txt") {
+			t.Fatalf("List: paths=%v", paths)
 		}
-
-		// Extract warns and recovers slice 1 cleanly.
 		dest := t.TempDir()
-		var extWarns []string
-		sum, err := arch.Extract(context.Background(), ExtractOptions{
-			Dest: dest,
-			Warn: func(m string) { extWarns = append(extWarns, m) },
-		})
-		if err != nil || sum.Extracted != 1 || len(extWarns) != 1 {
-			t.Fatalf("Extract: sum=%+v warns=%v err=%v", sum, extWarns, err)
+		if sum, err := sl.Extract(t.Context(), ExtractOptions{Dest: dest}); err != nil || sum.Extracted != 1 {
+			t.Fatalf("sl.Extract = (%+v, %v)", sum, err)
 		}
 		got, err := os.ReadFile(filepath.Join(dest, "C", "hello.txt"))
 		if err != nil || string(got) != "slice-one-hello" {
 			t.Fatalf("extracted = %q, err = %v", got, err)
+		}
+		if len(sliceWarns) != 1 {
+			t.Fatalf("sliceWarns after List+Extract = %v, want 1", sliceWarns)
 		}
 
 		// Full Verify rejects the incomplete trailing snapshot; slice-1 Verify succeeds.
@@ -928,13 +926,9 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatal("expected Verify to fail on corrupt payload")
 		}
 
-		dest := t.TempDir()
-		_, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
-		if err == nil {
-			t.Fatal("expected Extract to fail on corrupt payload")
+		if _, err := arch.OpenSlice(t.Context(), SliceOptions{}); err == nil {
+			t.Fatal("expected OpenSlice to fail on corrupt payload")
 		}
-		assertNotExist(t, filepath.Join(dest, "C", "hello.txt"))
-		assertNoTempFiles(t, filepath.Join(dest, "C"))
 	})
 
 	t.Run("corrupt-payload-length-names-file", func(t *testing.T) {
@@ -961,9 +955,8 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		arch := openArchive(t, vol1)
 
 		dest := t.TempDir()
-		_, err := arch.Extract(context.Background(), ExtractOptions{
-			Dest:  dest,
-			Slice: 1,
+		_, err := openSlice(t, arch, SliceOptions{Number: 1}).Extract(context.Background(), ExtractOptions{
+			Dest: dest,
 		})
 		if err == nil || !strings.Contains(err.Error(), "hello.txt") {
 			t.Fatalf("Extract err = %v, want error naming hello.txt", err)
@@ -1209,7 +1202,7 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 			t.Fatalf("Verify = %+v, err = %v, want 1 file", rep, err)
 		}
 		dest := t.TempDir()
-		sum, err := arch.Extract(context.Background(), ExtractOptions{Dest: dest})
+		sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil || sum.Extracted != 1 {
 			t.Fatalf("Extract = %+v, err = %v, want 1 extracted", sum, err)
 		}
@@ -1243,7 +1236,7 @@ func TestExtractDamagedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			goodDir := t.TempDir()
-			if _, err := openArchive(t, path).Extract(t.Context(), ExtractOptions{Dest: goodDir}); err != nil {
+			if _, err := openSlice(t, openArchive(t, path), SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: goodDir}); err != nil {
 				t.Fatal(err)
 			}
 			want := hashTree(t, goodDir)
@@ -1260,9 +1253,14 @@ func TestExtractDamagedFiles(t *testing.T) {
 				if err != nil {
 					continue
 				}
+				sl, err := arch.OpenSlice(t.Context(), SliceOptions{})
+				if err != nil {
+					arch.Close()
+					continue
+				}
 				dest := t.TempDir()
 				failed := make(map[string]bool)
-				sum, err := arch.Extract(t.Context(), ExtractOptions{
+				sum, err := sl.Extract(t.Context(), ExtractOptions{
 					Dest:    dest,
 					OnError: func(p string, _ error) { failed[strings.Replace(p, ":", "", 1)] = true },
 				})

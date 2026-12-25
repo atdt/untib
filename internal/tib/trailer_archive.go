@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"iter"
 	"maps"
 	"os"
@@ -120,43 +119,6 @@ func (a *trailerArchive) isDiskOnly() bool {
 		}
 	}
 	return true
-}
-
-// fileSlice returns the numbered slice, or false if it is a disk image.
-func (a *trailerArchive) fileSlice(number int) (trailerSlice, bool, error) {
-	// A disk-only archive can hold more slices than a.slices.
-	if a.isDiskOnly() {
-		return trailerSlice{}, false, nil
-	}
-	s, err := pickSlice(a.slices, number)
-	return s, s.form == formFile, err
-}
-
-func (a *trailerArchive) openPartition(slice, partition int, pw PasswordFunc, warn WarnFunc, onDefault SliceFunc) (fs.FS, error) {
-	loaded, target, err := a.loadDiskSlicesFor(slice, 0, partition, pw, onDefault)
-	if err != nil {
-		return nil, err
-	}
-	if len(loaded.slices) == 0 {
-		return nil, errors.New("the archive lists no partitions; use untib rebuild")
-	}
-	sl, err := pickSlice(loaded.slices, target)
-	if err != nil {
-		return nil, err
-	}
-	descs := make([]DiskDescriptor, len(sl.maps))
-	for i, m := range sl.maps {
-		descs[i] = m.DiskDescriptor
-	}
-	desc, err := choosePartition(descs, partition)
-	if err != nil {
-		return nil, err
-	}
-	layout, err := planDisk(loaded.reader, loaded.slices, diskPlanOpts{slice: target, partition: desc.Partition})
-	if err != nil {
-		return nil, err
-	}
-	return openPartitionFS(layout, desc, warn)
 }
 
 func (a *trailerArchive) sliceBounds() []sliceBounds {
@@ -579,34 +541,83 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 	return rep, nil
 }
 
-func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
+type trailerFileSlice struct {
+	number int
+	file   winFileSlice
+	warn   WarnFunc
+}
+
+func (s *trailerFileSlice) Number() int { return s.number }
+
+func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, visibleNum int, opts SliceOptions) (Slice, error) {
+	loaded, err := loadSectorSlices(a.segs, bounds, opts.Password, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(loaded.slices) == 0 {
+		return nil, errors.New("no slice directory found; pass -map-offset and -map-end")
+	}
+	pickNum := 0
+	if visibleNum == 0 {
+		pickNum = opts.Number
+	}
+	sl, err := pickSlice(loaded.slices, pickNum)
+	if err != nil {
+		return nil, err
+	}
+	number := visibleNum
+	if number == 0 {
+		number = opts.Number
+		if number == 0 {
+			number = len(loaded.slices)
+		}
+	}
+	return &diskSlice{
+		number: number,
+		warn:   opts.Warn,
+		image:  &sectorDiskImage{reader: loaded.reader, maps: sl.maps},
+	}, nil
+}
+
+func (a *trailerArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if a.isDiskOnly() {
+		return a.openSectorSlice(a.sliceBounds(), 0, opts)
+	}
+
+	s, err := pickSlice(a.slices, opts.Number)
+	if err != nil {
+		return nil, err
+	}
+	number := opts.Number
+	if number == 0 {
+		number = len(a.slices)
+	}
+	if s.form == formSector {
+		return a.openSectorSlice([]sliceBounds{{start: s.start, end: s.end}}, number, opts)
+	}
+
+	fs, err := a.openFileSlice(ctx, s, opts.Password)
+	if err != nil {
+		return nil, err
+	}
+	return &trailerFileSlice{
+		number: number,
+		file:   fs,
+		warn:   opts.Warn,
+	}, nil
+}
+
+func (s *trailerFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		s, isFile, err := a.fileSlice(opts.Slice)
-		if err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		if !isFile {
-			fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice)
-			if err != nil {
-				yield(ListItem{}, err)
-				return
-			}
-			listImage(ctx, fsys, opts, yield)
-			return
-		}
 		if err := rejectPartition(opts.Partition); err != nil {
 			yield(ListItem{}, err)
 			return
 		}
-		fs, err := a.openFileSlice(ctx, s, opts.Password)
-		if err != nil {
-			yield(ListItem{}, err)
-			return
-		}
-		reportDefaultSlice(opts.OnDefaultSlice, opts.Slice, len(a.slices))
 		stopped := false
-		err = fs.forEachEntry(ctx, func(e winEntry) error {
+		err := s.file.forEachEntry(ctx, func(e winEntry) error {
 			isDir := e.flags&listingDirectoryFlag != 0
 			item := ListItem{
 				Kind: "file",
@@ -630,37 +641,24 @@ func (a *trailerArchive) List(ctx context.Context, opts ListOptions) iter.Seq2[L
 	}
 }
 
-func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	s, isFile, err := a.fileSlice(opts.Slice)
-	if err != nil {
-		return ExtractSummary{}, err
-	}
-	if !isFile {
-		fsys, err := a.openPartition(opts.Slice, opts.Partition, opts.Password, opts.Warn, opts.OnDefaultSlice)
-		if err != nil {
-			return ExtractSummary{}, err
-		}
-		return extractImage(ctx, fsys, opts)
-	}
+func (s *trailerFileSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
 	if err := rejectPartition(opts.Partition); err != nil {
 		return ExtractSummary{}, err
 	}
-	fs, err := a.openFileSlice(ctx, s, opts.Password)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}
-	reportDefaultSlice(opts.OnDefaultSlice, opts.Slice, len(a.slices))
-	if err := fs.validateListing(ctx); err != nil {
+	if err := s.file.validateListing(ctx); err != nil {
 		return ExtractSummary{}, err
 	}
-	x, err := newExtractor(opts, true)
+	x, err := newExtractor(opts, true, s.warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
 	defer x.close()
 	x.keepGoing = true
 
-	err = fs.forEachEntry(ctx, func(e winEntry) error {
+	err = s.file.forEachEntry(ctx, func(e winEntry) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -672,7 +670,7 @@ func (a *trailerArchive) Extract(ctx context.Context, opts ExtractOptions) (Extr
 		if !x.patterns.Match(path) {
 			return nil
 		}
-		return x.recoverFrom(path, extractWinEntry(ctx, fs.reader, e, comps, path, x))
+		return x.recoverFrom(path, extractWinEntry(ctx, s.file.reader, e, comps, path, x))
 	})
 	return x.summary(), err
 }
@@ -851,52 +849,4 @@ func extractWinEntry(ctx context.Context, r sizedReaderAt, e winEntry, comps []s
 		return err
 	}
 	return x.commit(af, path, e.timestamp())
-}
-
-func (a *trailerArchive) loadDiskSlicesFor(sliceNum, diskNum, partNum int, pw PasswordFunc, onDefault SliceFunc) (loadedSectorArchive, int, error) {
-	if diskNum != 0 {
-		if partNum != 0 {
-			return loadedSectorArchive{}, 0, errors.New("cannot combine -disk and -partition")
-		}
-		return loadedSectorArchive{}, 0, errors.New("-disk is only supported for .tibx archives")
-	}
-	if a.isDiskOnly() {
-		loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), pw, true)
-		if err != nil {
-			return loadedSectorArchive{}, 0, err
-		}
-		reportDefaultSlice(onDefault, sliceNum, len(loaded.slices))
-		return loaded, sliceNum, nil
-	}
-	s, err := pickSlice(a.slices, sliceNum)
-	if err != nil {
-		return loadedSectorArchive{}, 0, err
-	}
-	if s.form != formSector {
-		return loadedSectorArchive{}, 0, errors.New("not a disk image")
-	}
-	loaded, err := loadSectorSlices(a.segs, []sliceBounds{{start: s.start, end: s.end}}, pw, true)
-	if err != nil {
-		return loadedSectorArchive{}, 0, err
-	}
-	reportDefaultSlice(onDefault, sliceNum, len(a.slices))
-	return loaded, 0, nil
-}
-
-func (a *trailerArchive) Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error) {
-	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password, opts.OnDefaultSlice)
-	if err != nil {
-		return RebuildSummary{}, err
-	}
-	opts.Slice = targetSlice
-	return rebuildDiskImage(ctx, loaded.reader, loaded.slices, nil, opts)
-}
-
-func (a *trailerArchive) OpenDisk(opts DiskOptions) (*Disk, error) {
-	loaded, targetSlice, err := a.loadDiskSlicesFor(opts.Slice, opts.Disk, opts.Partition, opts.Password, opts.OnDefaultSlice)
-	if err != nil {
-		return nil, err
-	}
-	opts.Slice = targetSlice
-	return openDisk(loaded.reader, loaded.slices, opts)
 }

@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -16,14 +15,14 @@ import (
 func TestDiskBoundsAndErrors(t *testing.T) {
 	fix := fixturesDir(t)
 
-	// File-level archive rejected by OpenDisk.
-	farch := openArchive(t, filepath.Join(fix, "files.tib"))
-	if _, err := farch.(DiskArchive).OpenDisk(DiskOptions{}); err == nil || !strings.Contains(err.Error(), "not a disk image") {
-		t.Fatalf("OpenDisk on file-level archive err = %v", err)
+	// File-level archive slice does not implement DiskSlice.
+	fsl := openSlice(t, openArchive(t, filepath.Join(fix, "files.tib")), SliceOptions{})
+	if _, ok := fsl.(DiskSlice); ok {
+		t.Fatal("file-level slice should not implement DiskSlice")
 	}
 
 	arch := openArchive(t, filepath.Join(fix, "windows-gpt-disk.tib"))
-	disk, err := arch.(DiskArchive).OpenDisk(DiskOptions{})
+	disk, err := openDiskSlice(t, arch, SliceOptions{}).OpenDisk(DiskOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,21 +56,21 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 	nonzero := bytes.Repeat([]byte{0xAA}, bs)
 	zero := make([]byte, bs)
 
-	check := func(t *testing.T, stream []byte, slices []sectorSlice, blocks ...[]byte) RebuildSummary {
+	check := func(t *testing.T, stream []byte, maps []SliceMap, blocks ...[]byte) RebuildSummary {
 		t.Helper()
-		r := bytes.NewReader(stream)
+		sl := &diskSlice{image: &sectorDiskImage{reader: bytes.NewReader(stream), maps: maps}}
 		out := filepath.Join(t.TempDir(), "disk.img")
-		sum, err := rebuildDiskImage(t.Context(), r, slices, nil, RebuildOptions{Output: out, Jobs: 2})
+		sum, err := sl.Rebuild(t.Context(), RebuildOptions{Output: out, Jobs: 2})
 		if err != nil {
-			t.Fatalf("rebuildDiskImage: %v", err)
+			t.Fatalf("Rebuild: %v", err)
 		}
 		rebuilt, err := os.ReadFile(out)
 		if err != nil {
 			t.Fatal(err)
 		}
-		disk, err := openDisk(r, slices, DiskOptions{})
+		disk, err := sl.OpenDisk(DiskOptions{})
 		if err != nil {
-			t.Fatalf("openDisk: %v", err)
+			t.Fatalf("OpenDisk: %v", err)
 		}
 		want := bytes.Join(blocks, nil)
 		served := make([]byte, len(want))
@@ -117,15 +116,13 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 		mapEnd := int64(len(stream))
 
 		size := int64(6 * bs)
-		slices := []sectorSlice{{
-			maps: []SliceMap{{
-				DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, Size: size, HasSize: true},
-				MapOffset:      mapOff,
-				MapEnd:         mapEnd,
-			}},
+		maps := []SliceMap{{
+			DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, Size: size, HasSize: true},
+			MapOffset:      mapOff,
+			MapEnd:         mapEnd,
 		}}
 
-		check(t, stream, slices, nonzero, zero, zero, b3New, b4New, zero)
+		check(t, stream, maps, nonzero, zero, zero, b3New, b4New, zero)
 	})
 
 	t.Run("indexed duplicate block", func(t *testing.T) {
@@ -158,15 +155,13 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 		mapEnd := int64(len(stream))
 
 		size := int64(2 * bs)
-		slices := []sectorSlice{{
-			maps: []SliceMap{{
-				DiskDescriptor: DiskDescriptor{Kind: "disk", SectorSize: bs, HasSectorSize: true, Size: size, HasSize: true},
-				MapOffset:      mapOff,
-				MapEnd:         mapEnd,
-			}},
+		maps := []SliceMap{{
+			DiskDescriptor: DiskDescriptor{Kind: "disk", SectorSize: bs, HasSectorSize: true, Size: size, HasSize: true},
+			MapOffset:      mapOff,
+			MapEnd:         mapEnd,
 		}}
 
-		check(t, stream, slices, nonzero, zero)
+		check(t, stream, maps, nonzero, zero)
 	})
 
 	t.Run("partition layer overwrites base disk layer", func(t *testing.T) {
@@ -218,27 +213,25 @@ func TestOverlappingWideChunksAndZeroOverwrite(t *testing.T) {
 		p2MapEnd := int64(len(stream))
 
 		diskSize := int64(6 * bs)
-		slices := []sectorSlice{{
-			maps: []SliceMap{
-				{
-					DiskDescriptor: DiskDescriptor{Kind: "disk", SectorSize: bs, HasSectorSize: true, Size: diskSize, HasSize: true},
-					MapOffset:      diskMapOff,
-					MapEnd:         diskMapEnd,
-				},
-				{
-					DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, FirstSector: 2, HasFirstSector: true, Size: 2 * bs, HasSize: true},
-					MapOffset:      p1MapOff,
-					MapEnd:         p1MapEnd,
-				},
-				{
-					DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 2, FirstSector: 4, HasFirstSector: true, Size: 2 * bs, HasSize: true},
-					MapOffset:      p2MapOff,
-					MapEnd:         p2MapEnd,
-				},
+		maps := []SliceMap{
+			{
+				DiskDescriptor: DiskDescriptor{Kind: "disk", SectorSize: bs, HasSectorSize: true, Size: diskSize, HasSize: true},
+				MapOffset:      diskMapOff,
+				MapEnd:         diskMapEnd,
 			},
-		}}
+			{
+				DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 1, FirstSector: 2, HasFirstSector: true, Size: 2 * bs, HasSize: true},
+				MapOffset:      p1MapOff,
+				MapEnd:         p1MapEnd,
+			},
+			{
+				DiskDescriptor: DiskDescriptor{Kind: "partition", Partition: 2, FirstSector: 4, HasFirstSector: true, Size: 2 * bs, HasSize: true},
+				MapOffset:      p2MapOff,
+				MapEnd:         p2MapEnd,
+			},
+		}
 
-		sum := check(t, stream, slices, nonzero, zero, zero, nonzero, zero, nonzero)
+		sum := check(t, stream, maps, nonzero, zero, zero, nonzero, zero, nonzero)
 		// Base disk wrote 2 blocks (sectors 0 and 2), partition 1 wrote 2 blocks
 		// (sectors 2 and 3, skipZero disabled), partition 2 wrote 1 block (sector 5,
 		// sector 4 stayed sparse).
@@ -252,18 +245,17 @@ func TestDiskConcurrentReads(t *testing.T) {
 	t.Parallel()
 	volPath := filepath.Join(fixturesDir(t), "whole-disk-aes256-password-tibpass.tib")
 	arch := openArchive(t, volPath)
-	da := arch.(DiskArchive)
-	pw := StaticPassword("tibpass")
+	ds := openDiskSlice(t, arch, SliceOptions{Password: StaticPassword("tibpass")})
 
 	imgPath := filepath.Join(t.TempDir(), "ref.img")
-	if _, err := da.Rebuild(context.Background(), RebuildOptions{Output: imgPath, Password: pw}); err != nil {
+	if _, err := ds.Rebuild(context.Background(), RebuildOptions{Output: imgPath}); err != nil {
 		t.Fatal(err)
 	}
 	want, err := os.ReadFile(imgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	disk, err := da.OpenDisk(DiskOptions{Password: pw})
+	disk, err := ds.OpenDisk(DiskOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
