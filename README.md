@@ -10,16 +10,9 @@ chains, and encrypted archives.
 
 ## Install
 
-Download the archive for your computer from
-[GitHub Releases](https://github.com/atdt/untib/releases) and extract
-`untib` (or `untib.exe`):
-
-- **macOS:** `darwin_arm64` (Apple Silicon) or `darwin_amd64` (Intel).
-  If macOS blocks the binary, run `xattr -d com.apple.quarantine untib`.
-- **Windows:** `windows_amd64` (most PCs) or `windows_arm64`.
-- **Linux:** `linux_amd64` (x86-64) or `linux_arm64`.
-
-Or install from source with Go 1.26 or later:
+Download a binary from
+[GitHub Releases](https://github.com/atdt/untib/releases), or install
+with Go 1.26+:
 
 ```sh
 go install github.com/atdt/untib/cmd/untib@main
