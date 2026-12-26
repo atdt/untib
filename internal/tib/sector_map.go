@@ -3,7 +3,6 @@ package tib
 import (
 	"bytes"
 	"cmp"
-	"compress/zlib"
 	"crypto/md5"
 	"encoding/binary"
 	"errors"
@@ -14,6 +13,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/klauspost/compress/zlib"
 )
 
 const (
