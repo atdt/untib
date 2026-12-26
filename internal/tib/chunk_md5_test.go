@@ -2,6 +2,7 @@ package tib
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,8 +30,10 @@ func TestDetectMovedBlock(t *testing.T) {
 		}
 	}
 	_, _, warns := rebuildDamaged(t, "windows-gpt-disk.tib", vol, RebuildOptions{Jobs: 2})
-	if len(warns) != 1 || !strings.HasPrefix(warns[0], "partition 1, bytes 0-262143: ") || !strings.Contains(warns[0], "MD5 mismatch") {
-		t.Errorf("Rebuild warnings %q, want an MD5 mismatch in the first chunk of partition 1", warns)
+	// The first chunk covers 256 KiB.
+	want := "partition 1, bytes 0-262143: data can be missing or wrong: chunk at 0x0: MD5 mismatch"
+	if !slices.Equal(warns, []string{want}) {
+		t.Errorf("Rebuild warnings %q, want %q", warns, want)
 	}
 	sl := openDiskSlice(t, arch, SliceOptions{})
 	disk, err := sl.OpenDisk(DiskOptions{Partition: 1})
