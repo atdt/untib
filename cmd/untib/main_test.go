@@ -1165,6 +1165,74 @@ func TestCLIListPatterns(t *testing.T) {
 	}
 }
 
+func TestCLIListDepthAndRoot(t *testing.T) {
+	fix := fixturesDir(t)
+	mbr := filepath.Join(fix, "tibx-mbr-disk-incremental.tibx")
+	listPaths := func(t *testing.T, args ...string) []string {
+		t.Helper()
+		code, out, errOut := runCLI("", nil, append([]string{"list"}, args...)...)
+		if code != 0 {
+			t.Fatalf("list %q: code=%d err=%s", args, code, errOut)
+		}
+		var paths []string
+		for line := range strings.Lines(out) {
+			line = strings.TrimSuffix(line, "\n")
+			kind, _, ok := strings.Cut(line, " ")
+			col := max(4, len(kind)) + 1 + 10 + 1 + 20 + 1
+			if !ok || len(line) <= col {
+				t.Fatalf("unexpected list line %q", line)
+			}
+			paths = append(paths, line[col:])
+		}
+		return paths
+	}
+
+	top := []string{"BIG", "DEEP", "EMPTY.TXT", "HELLO.TXT", "SIZES", "names"}
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"-partition", "1", "-depth", "1", mbr}, top},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "/"}, top},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "/*"}, top},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "*.txt"}, []string{"EMPTY.TXT", "HELLO.TXT"}},
+		{[]string{"-partition", "1", "-depth", "2", mbr, "*.txt"}, []string{
+			"BIG/LINES.TXT", "BIG/TEXT.TXT", "EMPTY.TXT", "HELLO.TXT",
+			"SIZES/R4095.TXT", "SIZES/R4097.TXT", "names/Long Name With Spaces.txt", "names/עברית.txt",
+		}},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "/DEEP"}, []string{"DEEP", "DEEP/A"}},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "/DEEP/*"}, []string{"DEEP/A"}},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "/DEEP/A"}, []string{"DEEP/A", "DEEP/A/B"}},
+		{[]string{"-partition", "1", "-depth", "2", mbr, "/DEEP"}, []string{"DEEP", "DEEP/A", "DEEP/A/B"}},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "DEEP"}, []string{"DEEP"}},
+		{[]string{"-partition", "1", "-depth", "1", mbr, "/BIG", "/DEEP"}, []string{"BIG", "BIG/LINES.TXT", "BIG/TEXT.TXT", "DEEP", "DEEP/A"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "files.tib")}, []string{"C:", "D:"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "files.tib"), "/C:/DEEP"}, []string{"C:/DEEP", "C:/DEEP/A"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "files-4468-ntfs.tib")}, []string{"C:"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "mac-files.tib")}, []string{"Users"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "mac-files.tib"), "/Users"}, []string{"Users", "Users/test"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx")}, []string{"S:/tree"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx"), "/"}, []string{"S:/tree"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-linux-files.tibx")}, []string{"sda1/tree"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx")}, []string{"root/Users/test/tibxsrc"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/"}, []string{"root/Users/test/tibxsrc"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/root/Users"}, []string{"root/Users/test/tibxsrc"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/root/Users/test/tibxsrc/acl"}, []string{"root/Users/test/tibxsrc/acl", "root/Users/test/tibxsrc/acl/mac-acl.txt"}},
+	} {
+		if got := listPaths(t, tc.args...); !slices.Equal(got, tc.want) {
+			t.Errorf("list %q = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+
+	// "/" without -depth matches every entry (same as omitting patterns), and works with extract.
+	if got, all := listPaths(t, "-partition", "1", mbr, "/"), listPaths(t, "-partition", "1", mbr); !slices.Equal(got, all) {
+		t.Errorf("list /: got %d items, want %d", len(got), len(all))
+	}
+	if code, out, errOut := runCLI("", nil, "extract", "-partition", "1", mbr, "/", "-d", t.TempDir()); code != 0 || !strings.Contains(out, "extracted files: 9") {
+		t.Errorf("extract /: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
 func TestCLIDestination(t *testing.T) {
 	mbr := filepath.Join(fixturesDir(t), "tibx-mbr-disk-incremental.tibx")
 	noFolder := filepath.Join(t.TempDir(), "should-not-exist")
@@ -1194,8 +1262,11 @@ func TestCLIDestination(t *testing.T) {
 	if code, _, errOut := runCLI("", nil, "extract", nonexistent, "-d", fileDest+string(os.PathSeparator)+"sub"); code != 1 || strings.Contains(errOut, "does-not-exist") {
 		t.Errorf("file/sub -d should fail before opening archive: code=%d err=%q", code, errOut)
 	}
-	if code, _, errOut := runCLI("", nil, "list", nonexistent, "/"); code != 1 || !strings.Contains(errOut, "empty pattern") {
+	if code, _, errOut := runCLI("", nil, "list", nonexistent, ""); code != 1 || !strings.Contains(errOut, "empty pattern") {
 		t.Errorf("empty pattern: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := runCLI("", nil, "list", nonexistent, "-depth", "0"); code != 1 || !strings.Contains(errOut, "-depth must be >= 1") {
+		t.Errorf("zero depth: code=%d err=%q", code, errOut)
 	}
 
 	if code, _, errOut := runCLI("", nil, "extract", "-partition", "1", mbr, "-d", noFolder, "--", "-notes.txt"); code != 1 ||
@@ -1370,6 +1441,10 @@ func TestCLIDamagedImage(t *testing.T) {
 	// Anchoring to a healthy file avoids reading the damaged folder.
 	if code, out, errOut := runCLI("", nil, "extract", "-d", t.TempDir(), path, "/BIG/TEXT.TXT"); code != 0 {
 		t.Errorf("healthy file: code=%d out=%s err=%s", code, out, errOut)
+	}
+	// Listing with -depth 1 skips reading the damaged DEEP subfolder.
+	if code, out, errOut := runCLI("", nil, "list", "-depth", "1", path, "/"); code != 0 || !strings.Contains(out, " DEEP\n") || strings.Contains(out, "DEEP/A") {
+		t.Errorf("damaged list -depth 1: code=%d out=%s err=%s", code, out, errOut)
 	}
 	// Unmatched pattern when a folder could not be read adds the qualification.
 	if code, _, errOut := runCLI("", nil, "list", path, "nosuch"); code != 1 ||

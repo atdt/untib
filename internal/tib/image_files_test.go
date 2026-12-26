@@ -26,7 +26,7 @@ func contents(t *testing.T, fsys fs.FS) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
 	fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
-	walkImage(t.Context(), fsys, ".", nil, fail, func(p string, d fs.DirEntry) bool {
+	walkImage(t.Context(), fsys, ".", nil, 0, fail, func(p string, d fs.DirEntry) bool {
 		if d.IsDir() {
 			out[p] = "dir"
 			return true
@@ -185,7 +185,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 
 func checkTimes(t *testing.T, source fs.FS, dest string) {
 	t.Helper()
-	walkImage(t.Context(), source, ".", nil, nil, func(p string, d fs.DirEntry) bool {
+	walkImage(t.Context(), source, ".", nil, 0, nil, func(p string, d fs.DirEntry) bool {
 		want, err := d.Info()
 		if err != nil {
 			t.Fatal(err)
@@ -445,6 +445,85 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
 		"Tax": "dir", "Tax/2020": "x", "Tax/2021": "x", "empty tax": "dir",
 	})
+
+	// Depth 1 without patterns, with "/", or with "/*" lists top-level entries without reading subfolders.
+	for _, pat := range []*Patterns{nil, mustPatterns(t, "/"), mustPatterns(t, "/*")} {
+		var got []string
+		var errs int
+		listImage(t.Context(), fsys, ListOptions{
+			Patterns: pat,
+			Depth:    1,
+			OnError:  func(string, error) { errs++ },
+		}, nil, func(item ListItem, err error) bool {
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got = append(got, item.Path)
+			return true
+		})
+		want := []string{"Tax", "empty tax", "other"}
+		if !slices.Equal(got, want) || errs != 0 || pat.DirErrors() || len(pat.Unmatched()) != 0 {
+			t.Errorf("depth 1 (%v): got=%q errs=%d dirErrors=%v unmatched=%q", pat, got, errs, pat.DirErrors(), pat.Unmatched())
+		}
+	}
+	// Depth 1 with an unanchored wildcard also skips reading subfolders.
+	var unanchGot []string
+	var unanchErrs int
+	unanchPat := mustPatterns(t, "*TAX*")
+	listImage(t.Context(), fsys, ListOptions{
+		Patterns: unanchPat,
+		Depth:    1,
+		OnError:  func(string, error) { unanchErrs++ },
+	}, nil, func(item ListItem, err error) bool {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		unanchGot = append(unanchGot, item.Path)
+		return true
+	})
+	if want := []string{"Tax", "empty tax"}; !slices.Equal(unanchGot, want) || unanchErrs != 0 || unanchPat.DirErrors() {
+		t.Errorf("depth 1 *TAX*: got=%q errs=%d dirErrors=%v", unanchGot, unanchErrs, unanchPat.DirErrors())
+	}
+
+	// Depth 1 on an anchored subfolder reads only that folder and skips deeper/sibling folders.
+	deepFS := oddFS{MapFS: fstest.MapFS{
+		"Tax/2020/q1": {Data: []byte("x")},
+		"Tax/2021":    {Data: []byte("x")},
+		"other/f":     {Data: []byte("x")},
+	}, dirErrs: map[string]error{"Tax/2020": errors.New("damaged"), "other": errors.New("damaged")}}
+	var taxGot []string
+	var taxErrs int
+	taxPat := mustPatterns(t, "/Tax")
+	listImage(t.Context(), deepFS, ListOptions{
+		Patterns: taxPat,
+		Depth:    1,
+		OnError:  func(string, error) { taxErrs++ },
+	}, nil, func(item ListItem, err error) bool {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		taxGot = append(taxGot, item.Path)
+		return true
+	})
+	if want := []string{"Tax", "Tax/2020", "Tax/2021"}; !slices.Equal(taxGot, want) || taxErrs != 0 || taxPat.DirErrors() {
+		t.Errorf("depth 1 /Tax: got=%q errs=%d dirErrors=%v", taxGot, taxErrs, taxPat.DirErrors())
+	}
+
+	// "/" matches an empty filesystem (root exists even with no entries).
+	emptyFS := fstest.MapFS{}
+	rootList := mustPatterns(t, "/")
+	var emptyItems int
+	listImage(t.Context(), emptyFS, ListOptions{Patterns: rootList, Depth: 1}, nil, func(ListItem, error) bool {
+		emptyItems++
+		return true
+	})
+	if emptyItems != 0 || len(rootList.Unmatched()) != 0 {
+		t.Errorf("empty list /: items=%d unmatched=%q", emptyItems, rootList.Unmatched())
+	}
+	rootExtract := mustPatterns(t, "/")
+	if sum, err := extractImage(t.Context(), emptyFS, "", ExtractOptions{Dest: t.TempDir(), Patterns: rootExtract}, nil); err != nil || sum.Extracted != 0 || len(rootExtract.Unmatched()) != 0 {
+		t.Errorf("empty extract /: sum=%+v err=%v unmatched=%q", sum, err, rootExtract.Unmatched())
+	}
 
 	// Anchored pattern skips unrelated folders (never calls ReadDir on "other").
 	var prunedErrs int

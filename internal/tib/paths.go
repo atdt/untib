@@ -20,6 +20,7 @@ type Patterns struct {
 type pattern struct {
 	raw     string
 	parts   []string
+	base    int // leading literal components if anchored, else 0
 	matched bool
 }
 
@@ -30,29 +31,44 @@ func ParsePatterns(raw []string) (*Patterns, error) {
 	p := &Patterns{list: make([]pattern, len(raw))}
 	for i, s := range raw {
 		parts := splitNonEmpty(normalizePath(s))
-		if len(parts) == 0 {
+		base := 0
+		if strings.HasPrefix(s, "/") {
+			for base < len(parts) && !strings.ContainsAny(parts[base], "*?") {
+				base++
+			}
+		} else if len(parts) == 0 {
 			return nil, fmt.Errorf("empty pattern %q", s)
-		}
-		// An unanchored pattern can start at any depth.
-		if !strings.HasPrefix(s, "/") {
+		} else {
+			// An unanchored pattern can start at any depth.
 			parts = append([]string{"**"}, parts...)
 		}
-		if parts[0] == "**" {
+		if len(parts) == 0 || parts[0] == "**" {
 			p.scanAll = true
 		}
-		p.list[i] = pattern{raw: s, parts: parts}
+		p.list[i] = pattern{raw: s, parts: parts, base: base, matched: len(parts) == 0}
 	}
 	return p, nil
 }
 
+func (o ListOptions) match(path string) bool {
+	return o.Patterns.match(path, o.Depth, 0)
+}
+
 // Match records every matching pattern, even when several select the same path.
 func (p *Patterns) Match(path string) bool {
+	return p.match(path, 0, 0)
+}
+
+func (p *Patterns) match(path string, maxDepth, missingAncestors int) bool {
 	if p == nil {
-		return true
+		return maxDepth <= 0 || pathDepth(path)-missingAncestors <= maxDepth
 	}
 	names := splitNonEmpty(normalizePath(path))
 	found := false
 	for i, pat := range p.list {
+		if maxDepth > 0 && len(names)-max(pat.base, missingAncestors) > maxDepth {
+			continue
+		}
 		if matchParts(pat.parts, names, false) {
 			p.list[i].matched = true
 			found = true
@@ -63,11 +79,21 @@ func (p *Patterns) Match(path string) bool {
 
 // Reaches reports whether dir is selected or may contain selected paths.
 func (p *Patterns) Reaches(dir string) bool {
-	if p == nil || p.scanAll {
+	return p.reaches(dir, 0)
+}
+
+func (p *Patterns) reaches(dir string, maxDepth int) bool {
+	if p == nil {
+		return maxDepth <= 0 || pathDepth(dir) < maxDepth
+	}
+	if p.scanAll && maxDepth <= 0 {
 		return true
 	}
 	names := splitNonEmpty(normalizePath(dir))
 	for _, pat := range p.list {
+		if maxDepth > 0 && len(names) >= pat.base+maxDepth {
+			continue
+		}
 		if matchParts(pat.parts, names, true) {
 			return true
 		}
@@ -207,4 +233,18 @@ func foldRune(r rune) rune {
 
 func splitNonEmpty(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == '/' })
+}
+
+func pathDepth(s string) int {
+	n := 0
+	inPart := false
+	for i := range len(s) {
+		if s[i] == '/' {
+			inPart = false
+		} else if !inPart {
+			n++
+			inPart = true
+		}
+	}
+	return n
 }

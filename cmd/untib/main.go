@@ -718,10 +718,10 @@ const partitionUsage = "partition number from 1 or drive letter (e.g. C:), for a
 const patternHelp = `
 Patterns match whole path components, ignoring case, with / as the separator.
 * and ? match within one name; ** matches zero or more folders. Quote wildcards
-so the shell does not expand them. A folder matches everything inside it.
-A leading / anchors to the path as 'untib list' prints it (macOS .tibx backups
-start with root/ and Linux ones with a device such as sda1/; omit the leading /
-to match at any depth).
+so the shell does not expand them. A folder matches everything inside it, and /
+means the root. A leading / anchors to the path as 'untib list' prints it (macOS
+.tibx backups start with root/ and Linux ones with a device such as sda1/; omit
+the leading / to match at any depth).
 `
 
 type boolFlag interface {
@@ -902,11 +902,12 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs := a.newFlagSet("list", "<archive> [pattern...]")
 	fs.notes = patternHelp
-	var sliceNum, limit int
+	var sliceNum, depth, limit int
 	var part partitionFlag
 	var exactBytes bool
 	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
 	fs.Var(&part, "partition", partitionUsage)
+	fs.intMinVar(&depth, "depth", 0, 1, "list at most this many levels below each anchored folder, or below / (default: no limit)")
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
 
@@ -945,6 +946,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	for item, err := range sl.List(ctx, tib.ListOptions{
 		Partition: partNum,
 		Patterns:  patterns,
+		Depth:     depth,
 		OnError:   failed.report,
 	}) {
 		if err != nil {

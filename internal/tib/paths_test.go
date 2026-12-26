@@ -20,7 +20,16 @@ func TestParsePatterns(t *testing.T) {
 	if p != nil || !p.Match("a/b/c.txt") || !p.Reaches("a/b") || len(p.Unmatched()) != 0 {
 		t.Error("expected nil patterns to select every path")
 	}
-	for _, raw := range [][]string{{""}, {"/"}, {"///"}, {"*.txt", "//"}} {
+	for _, root := range []string{"/", "///"} {
+		rp := mustPatterns(t, root)
+		if len(rp.Unmatched()) != 0 {
+			t.Errorf("ParsePatterns(%q) unmatched before visiting any entries: %q", root, rp.Unmatched())
+		}
+		if !rp.Match("a") || !rp.Match("a/b/c.txt") || !rp.Reaches("a/b") || len(rp.Unmatched()) != 0 {
+			t.Errorf("ParsePatterns(%q) did not match root", root)
+		}
+	}
+	for _, raw := range [][]string{{""}, {"*.txt", ""}} {
 		if _, err := ParsePatterns(raw); err == nil {
 			t.Errorf("ParsePatterns(%q) succeeded", raw)
 		}
@@ -148,6 +157,119 @@ func TestPatternsReaches(t *testing.T) {
 		p := mustPatterns(t, tc.patterns...)
 		if got := p.Reaches(tc.dir); got != tc.want {
 			t.Errorf("%q: Reaches(%q) = %v, want %v", tc.patterns, tc.dir, got, tc.want)
+		}
+	}
+}
+
+func TestPatternsDepth(t *testing.T) {
+	matchCases := []struct {
+		patterns []string
+		path     string
+		depth    int
+		missing  int
+		want     bool
+	}{
+		// Nil patterns and "/" both measure depth from the root.
+		{nil, "BIG", 1, 0, true},
+		{nil, "BIG/LINES.TXT", 1, 0, false},
+		{nil, "BIG/LINES.TXT", 2, 0, true},
+		{nil, "DEEP/A/B", 2, 0, false},
+		{[]string{"/"}, "BIG", 1, 0, true},
+		{[]string{"/"}, "BIG/LINES.TXT", 1, 0, false},
+		{[]string{"/"}, "BIG/LINES.TXT", 2, 0, true},
+		{[]string{"///"}, "BIG", 1, 0, true},
+		{[]string{"///"}, "BIG/LINES.TXT", 1, 0, false},
+
+		// Anchored literal prefixes set the starting folder for depth.
+		{[]string{"/DEEP"}, "DEEP", 1, 0, true},
+		{[]string{"/DEEP"}, "DEEP/A", 1, 0, true},
+		{[]string{"/DEEP"}, "DEEP/A/B", 1, 0, false},
+		{[]string{"/DEEP"}, "DEEP/A/B", 2, 0, true},
+		{[]string{"/DEEP/A"}, "DEEP", 1, 0, false},
+		{[]string{"/DEEP/A"}, "DEEP/A", 1, 0, true},
+		{[]string{"/DEEP/A"}, "DEEP/A/B", 1, 0, true},
+		{[]string{"/DEEP/A"}, "DEEP/A/B/C", 1, 0, false},
+		{[]string{"/DEEP/*"}, "DEEP", 1, 0, false},
+		{[]string{"/DEEP/*"}, "DEEP/A", 1, 0, true},
+		{[]string{"/DEEP/*"}, "DEEP/A/B", 1, 0, false},
+		{[]string{"/BIG/**/*.txt"}, "BIG/LINES.TXT", 1, 0, true},
+		{[]string{"/DEEP/**/*.txt"}, "DEEP/A/B/C/BOTTOM.TXT", 2, 0, false},
+		{[]string{"/a", "/a/b/c"}, "a/b/c/d", 1, 0, true},
+		{[]string{"/a", "/a/b/c"}, "a/b/c/d/e", 1, 0, false},
+
+		// Wildcards at root and unanchored patterns measure depth from "/".
+		{[]string{"/*"}, "BIG", 1, 0, true},
+		{[]string{"/*"}, "BIG/LINES.TXT", 1, 0, false},
+		{[]string{"*.txt"}, "EMPTY.TXT", 1, 0, true},
+		{[]string{"*.txt"}, "BIG/LINES.TXT", 1, 0, false},
+		{[]string{"*.txt"}, "BIG/LINES.TXT", 2, 0, true},
+		{[]string{"*.txt"}, "DEEP/A/B/C/BOTTOM.TXT", 2, 0, false},
+		{[]string{"DEEP"}, "DEEP", 1, 0, true},
+		{[]string{"DEEP"}, "DEEP/A", 1, 0, false},
+		{[]string{"DEEP"}, "DEEP/A", 2, 0, true},
+		{[]string{"a/**"}, "a/b", 2, 0, true},
+		{[]string{"a/**"}, "a/b/c", 2, 0, false},
+
+		// Archives that omit un-backed-up parent directories (missingAncestors > 0).
+		{nil, "root/Users/test/tibxsrc", 1, 3, true},
+		{nil, "root/Users/test/tibxsrc/acl", 1, 3, false},
+		{nil, "root/Users/test/tibxsrc/acl", 2, 3, true},
+		{[]string{"/"}, "root/Users/test/tibxsrc", 1, 3, true},
+		{[]string{"/"}, "root/Users/test/tibxsrc/acl", 1, 3, false},
+		{[]string{"/root/Users"}, "root/Users/test/tibxsrc", 1, 3, true},
+		{[]string{"/root/Users"}, "root/Users/test/tibxsrc/acl", 1, 3, false},
+		{[]string{"/root/Users/test/tibxsrc"}, "root/Users/test/tibxsrc", 1, 3, true},
+		{[]string{"/root/Users/test/tibxsrc"}, "root/Users/test/tibxsrc/acl", 1, 3, true},
+		{[]string{"/root/Users/test/tibxsrc"}, "root/Users/test/tibxsrc/acl/f", 1, 3, false},
+		{[]string{"/root/Users/test/tibxsrc/*"}, "root/Users/test/tibxsrc/acl", 1, 3, true},
+		{[]string{"/root/Users/test/tibxsrc/*"}, "root/Users/test/tibxsrc/acl/f", 1, 3, false},
+		{[]string{"*.txt"}, "root/Users/test/tibxsrc/cafe.txt", 2, 3, true},
+		{[]string{"*.txt"}, "root/Users/test/tibxsrc/acl/mac-acl.txt", 2, 3, false},
+	}
+	for _, tc := range matchCases {
+		p := mustPatterns(t, tc.patterns...)
+		if got := p.match(tc.path, tc.depth, tc.missing); got != tc.want {
+			t.Errorf("match(%q, %q, depth=%d, missing=%d) = %v, want %v", tc.patterns, tc.path, tc.depth, tc.missing, got, tc.want)
+		}
+	}
+
+	reachesCases := []struct {
+		patterns []string
+		dir      string
+		depth    int
+		want     bool
+	}{
+		{nil, "BIG", 1, false},
+		{nil, "BIG", 2, true},
+		{nil, "DEEP/A", 2, false},
+		{[]string{"/"}, "BIG", 1, false},
+		{[]string{"/"}, "BIG", 2, true},
+		{[]string{"/"}, "DEEP/A", 2, false},
+		{[]string{"/*"}, "BIG", 1, false},
+		{[]string{"*.txt"}, "BIG", 1, false},
+		{[]string{"*.txt"}, "BIG", 2, true},
+		{[]string{"*.txt"}, "DEEP/A", 2, false},
+		{[]string{"DEEP"}, "BIG", 1, false},
+		{[]string{"DEEP"}, "BIG", 2, true},
+		{[]string{"/DEEP"}, "BIG", 1, false},
+		{[]string{"/DEEP"}, "DEEP", 1, true},
+		{[]string{"/DEEP"}, "DEEP/A", 1, false},
+		{[]string{"/DEEP/*"}, "DEEP", 1, true},
+		{[]string{"/DEEP/*"}, "DEEP/A", 1, false},
+		{[]string{"/DEEP/A"}, "DEEP", 1, true},
+		{[]string{"/DEEP/A"}, "DEEP/A", 1, true},
+		{[]string{"/DEEP/A"}, "DEEP/A/B", 1, false},
+		{[]string{"/Users/alice/**/*.jpg"}, "Windows", 1, false},
+		{[]string{"/Users/alice/**/*.jpg"}, "Users/alice", 1, true},
+		{[]string{"/Users/alice/**/*.jpg"}, "Users/alice/2024", 1, false},
+		{[]string{"/DEEP", "/DEEP/A/B"}, "DEEP/A", 1, true},
+		{[]string{"/DEEP", "/DEEP/A/B"}, "DEEP/A/B", 1, true},
+		{[]string{"/DEEP", "/DEEP/A/B"}, "DEEP/A/B/C", 1, false},
+	}
+	for _, tc := range reachesCases {
+		p := mustPatterns(t, tc.patterns...)
+		if got := p.reaches(tc.dir, tc.depth); got != tc.want {
+			t.Errorf("reaches(%q, %q, depth=%d) = %v, want %v", tc.patterns, tc.dir, tc.depth, got, tc.want)
 		}
 	}
 }

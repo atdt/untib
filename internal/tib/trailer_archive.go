@@ -655,7 +655,7 @@ func (s *trailerFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2
 				item.Kind = "dir"
 				item.Size = -1
 			}
-			if opts.Patterns.Match(item.Path) && !yield(item, nil) {
+			if opts.match(item.Path) && !yield(item, nil) {
 				stopped = true
 				return errStopListing
 			}

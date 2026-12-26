@@ -533,7 +533,7 @@ func (s *sequentialSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[
 					return
 				}
 				path := e.displayPath()
-				if opts.Patterns.Match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Path: path}, nil) {
+				if opts.match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Path: path}, nil) {
 					return
 				}
 			}
@@ -545,7 +545,7 @@ func (s *sequentialSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[
 				return
 			}
 			path := e.displayPath()
-			if opts.Patterns.Match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: path}, nil) {
+			if opts.match(path) && !yield(ListItem{Kind: e.kindName(), Size: -1, Time: unixMilliUTC(e.timestampMs), Path: path}, nil) {
 				return
 			}
 		}

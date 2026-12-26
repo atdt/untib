@@ -131,7 +131,7 @@ func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.
 // patterns reaches. It passes the errors of folders to fail and continues with the
 // entries that could be read. Starting with the root's entries, unlike
 // fs.WalkDir, avoids needing the root's own metadata.
-func walkImage(ctx context.Context, fsys fs.FS, dir string, patterns *Patterns, fail func(string, error), visit func(string, fs.DirEntry) bool) bool {
+func walkImage(ctx context.Context, fsys fs.FS, dir string, patterns *Patterns, maxDepth int, fail func(string, error), visit func(string, fs.DirEntry) bool) bool {
 	if dir == "." && patterns != nil {
 		patterns.diskImage = true
 	}
@@ -154,7 +154,7 @@ func walkImage(ctx context.Context, fsys fs.FS, dir string, patterns *Patterns, 
 		if ctx.Err() != nil || !visit(p, d) {
 			return false
 		}
-		if d.IsDir() && patterns.Reaches(p) && !walkImage(ctx, fsys, p, patterns, fail, visit) {
+		if d.IsDir() && patterns.reaches(p, maxDepth) && !walkImage(ctx, fsys, p, patterns, maxDepth, fail, visit) {
 			return false
 		}
 	}
@@ -181,8 +181,8 @@ func imageKind(d fs.DirEntry) string {
 
 func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc, yield func(ListItem, error) bool) {
 	fail := func(p string, err error) { reportError(opts.OnError, warn, p, err) }
-	finished := walkImage(ctx, fsys, ".", opts.Patterns, fail, func(p string, d fs.DirEntry) bool {
-		if !opts.Patterns.Match(p) {
+	finished := walkImage(ctx, fsys, ".", opts.Patterns, opts.Depth, fail, func(p string, d fs.DirEntry) bool {
+		if !opts.match(p) {
 			return true
 		}
 		item := ListItem{Kind: imageKind(d), Size: -1, Path: p}
@@ -216,7 +216,7 @@ func extractImage(ctx context.Context, fsys fs.FS, subdir string, opts ExtractOp
 
 func imageEntries(ctx context.Context, fsys fs.FS, subdir string, x *extractor) iter.Seq[extractEntry] {
 	return func(yield func(extractEntry) bool) {
-		walkImage(ctx, fsys, ".", x.patterns, x.fail, func(p string, d fs.DirEntry) bool {
+		walkImage(ctx, fsys, ".", x.patterns, 0, x.fail, func(p string, d fs.DirEntry) bool {
 			if !x.patterns.Match(p) {
 				return true
 			}

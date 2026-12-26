@@ -15,7 +15,7 @@ Download a binary from
 with Go 1.26+:
 
 ```sh
-go install github.com/atdt/untib/cmd/untib@main
+go install github.com/atdt/untib/cmd/untib@latest
 ```
 
 ## Quick start
@@ -57,6 +57,8 @@ Linux VM / WSL2) and want to browse files without writing an image file.
 
 ```sh
 untib list backup.tib
+untib list -depth 1 backup.tib              # top-level entries only
+untib list -depth 1 backup.tib /Users       # one level inside /Users
 untib list backup.tib "*.jpg"
 untib extract backup.tib -d recovered
 untib extract backup.tib C:/Users/me/Documents -d recovered  # Windows file-level backup
@@ -69,7 +71,10 @@ and is created only when something matches).
 Patterns are optional and work the same way for `list` and `extract`:
 
 - Patterns match consecutive whole path components, ignoring case, with
-  `/` as the separator. A folder includes everything inside it.
+  `/` as the separator. A folder includes everything inside it, and `/`
+  means the root. Pass `-depth N` to `list` to list at most `N` levels
+  below each anchored folder (or below `/` for unanchored patterns or no
+  pattern).
 - `*` and `?` match within one name; `**` matches zero or more folders
   (for example `"Users/me/**/*.pdf"`). Quote wildcards so the shell does
   not expand them against local files (double quotes work in bash, zsh,

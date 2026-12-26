@@ -316,10 +316,18 @@ func (s *tibxFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[Li
 			yield(ListItem{}, err)
 			return
 		}
+		var root []string
+		missing := 0
 		for _, f := range s.files {
 			if err := ctx.Err(); err != nil {
 				yield(ListItem{}, err)
 				return
+			}
+			if opts.Depth > 0 && len(f.components) > 0 {
+				if len(root) == 0 || len(f.components) <= len(root) || !slices.Equal(f.components[:len(root)], root) {
+					root = f.components
+					missing = max(0, pathDepth(f.path)-1)
+				}
 			}
 			li := ListItem{
 				Kind: tibxItemKindName(f.entry.subtype),
@@ -327,7 +335,7 @@ func (s *tibxFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[Li
 				Time: f.mtime,
 				Path: f.path,
 			}
-			if opts.Patterns.Match(f.path) && !yield(li, nil) {
+			if opts.Patterns.match(f.path, opts.Depth, missing) && !yield(li, nil) {
 				return
 			}
 		}

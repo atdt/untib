@@ -253,6 +253,7 @@ type ListItem struct {
 type ListOptions struct {
 	Partition int // disk images only; 0 means the only partition
 	Patterns  *Patterns
+	Depth     int // maximum levels below each anchored literal prefix, or below / (0 = no limit)
 	OnError   ErrorFunc
 }
 

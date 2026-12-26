@@ -271,7 +271,7 @@ func (s *openedContainerSlice) List(ctx context.Context, opts ListOptions) iter.
 				Time: e.info.mtime,
 				Path: e.path,
 			}
-			if opts.Patterns.Match(e.path) && !yield(li, nil) {
+			if opts.match(e.path) && !yield(li, nil) {
 				return
 			}
 		}
