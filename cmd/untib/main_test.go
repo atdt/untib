@@ -398,6 +398,57 @@ func TestInfoTrailer4468Archive(t *testing.T) {
 	}
 }
 
+func TestPartitionFlag(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		wantNum int
+		wantDrv string
+		wantErr bool
+	}{
+		{"1", 1, "", false},
+		{"12", 12, "", false},
+		{"C:", 0, "C:", false},
+		{"c:", 0, "C:", false},
+		{"D", 0, "D:", false},
+		{"d", 0, "D:", false},
+		{"0", 0, "", true},
+		{"-1", 0, "", true},
+		{"C:/", 0, "", true},
+		{"CD:", 0, "", true},
+		{"", 0, "", true},
+	} {
+		var f partitionFlag
+		err := f.Set(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("Set(%q) err = %v, wantErr=%v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if err == nil && (!f.set || f.num != tc.wantNum || f.drive != tc.wantDrv) {
+			t.Errorf("Set(%q) = %+v, want num=%d drive=%q", tc.in, f, tc.wantNum, tc.wantDrv)
+		}
+	}
+
+	dup := []tib.DiskDescriptor{
+		{Kind: "partition", Partition: 1, Drive: "C:", FSType: "NTFS"},
+		{Kind: "partition", Partition: 2, Drive: "D:", FSType: "FAT32"},
+		{Kind: "partition", Partition: 3, Drive: "C:", FSType: "NTFS"},
+	}
+	if got, err := (partitionFlag{drive: "D:", set: true}).resolveFrom(dup, true); err != nil || got != 2 {
+		t.Errorf("resolve D: = (%d, %v), want (2, nil)", got, err)
+	}
+	if _, err := (partitionFlag{drive: "C:", set: true}).resolveFrom(dup, true); err == nil ||
+		!strings.Contains(err.Error(), "multiple partitions have drive letter C:") ||
+		!strings.Contains(err.Error(), "partition 1:") ||
+		!strings.Contains(err.Error(), "partition 3:") {
+		t.Errorf("resolve duplicate C: = %v", err)
+	}
+	if _, err := (partitionFlag{num: 9, set: true}).resolveFrom(dup, true); err == nil ||
+		!strings.Contains(err.Error(), "no partition 9; available partitions:") ||
+		!strings.Contains(err.Error(), "partition 1:") {
+		t.Errorf("resolve missing 9 = %v", err)
+	}
+}
+
 func TestNumFlagParsing(t *testing.T) {
 	for _, tc := range []struct {
 		input   string
@@ -560,10 +611,10 @@ func TestCLIRebuildErrors(t *testing.T) {
 		t.Fatalf("expected %s not to exist, err=%v", encOut, err)
 	}
 
-	// Out-of-range partition must fail with non-zero exit and create no output file.
+	// Out-of-range partition must fail with available partitions and create no output file.
 	partOut := filepath.Join(dir, "part9.img")
 	code, out, errOut = runCLI("", nil, "rebuild", "-partition", "9", filepath.Join(fix, "whole-disk.tib"), partOut)
-	if code != 1 || out != "" || errOut == "" {
+	if code != 1 || out != "" || !strings.Contains(errOut, "no partition 9; available partitions:") || !strings.Contains(errOut, "partition 1:") {
 		t.Fatalf("bad partition: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if _, err := os.Stat(partOut); !errors.Is(err, os.ErrNotExist) {
@@ -903,19 +954,30 @@ func TestCLITibxCommands(t *testing.T) {
 
 	// Extracting multiple partitions into the same -d folder puts each in its own subfolder.
 	multiDest := t.TempDir()
-	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", twoDisks, "-d", multiDest)
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "C:", twoDisks, "-d", multiDest)
 	if code != 0 || !strings.Contains(out, "(in "+filepath.Join(multiDest, "C")+")") {
-		t.Fatalf("extract partition 1: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("extract partition C:: code=%d out=%q err=%q", code, out, errOut)
 	}
-	code, out, errOut = runCLI("", nil, "extract", "-partition", "2", twoDisks, "-d", multiDest)
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "d", twoDisks, "-d", multiDest)
 	if code != 0 || !strings.Contains(out, "skipped: 0 (in "+filepath.Join(multiDest, "D")+")") {
-		t.Fatalf("extract partition 2: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("extract partition d: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(multiDest, "C", "BIG", "LINES.TXT")); err != nil {
 		t.Fatalf("partition 1 file missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(multiDest, "D", "BIG", "LINES.TXT")); err != nil {
 		t.Fatalf("partition 2 file missing: %v", err)
+	}
+	if code, out, errOut := runCLI("", nil, "list", "-partition", "c:", twoDisks, "HELLO.TXT"); code != 0 || !strings.Contains(out, "HELLO.TXT") {
+		t.Fatalf("list -partition c:: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI("", nil, "rebuild", "-partition", "D:", twoDisks, filepath.Join(t.TempDir(), "d.img")); code != 0 || !strings.Contains(out, "wrote ") {
+		t.Fatalf("rebuild -partition D:: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, _, errOut := runCLI("", nil, "list", "-partition", "Z:", twoDisks); code != 1 ||
+		!strings.Contains(errOut, "no partition Z:; available partitions:") ||
+		!strings.Contains(errOut, "partition 1:") {
+		t.Fatalf("list -partition Z:: code=%d err=%q", code, errOut)
 	}
 
 	// Unsupported partitions are marked in the partition chooser and print a concrete rebuild command.
@@ -1266,6 +1328,7 @@ func TestCLIIncompatibleOpsRejectBeforePassword(t *testing.T) {
 		want string
 	}{
 		{"list-partition-on-enc-files", []string{"list", "-partition", "1", filepath.Join(fix, "files-aes256-password-tibpass.tib")}, "file-level backup"},
+		{"list-drive-on-enc-files", []string{"list", "-partition", "C:", filepath.Join(fix, "files-aes256-password-tibpass.tib")}, "file-level backup"},
 		{"extract-partition-on-enc-mac", []string{"extract", "-d", t.TempDir(), "-partition", "1", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib")}, "file-level backup"},
 		{"rebuild-on-enc-files", []string{"rebuild", filepath.Join(fix, "files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image; use untib list or untib extract"},
 		{"rebuild-on-enc-mac", []string{"rebuild", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image; use untib list or untib extract"},

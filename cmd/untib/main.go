@@ -96,6 +96,93 @@ func (n *numFlag) Set(s string) error {
 	return nil
 }
 
+// partitionFlag parses a 1-based partition number or drive letter (such as C: or C).
+type partitionFlag struct {
+	num   int
+	drive string // uppercase letter + ":", e.g. "C:"
+	set   bool
+}
+
+func (p *partitionFlag) String() string {
+	if !p.set {
+		return ""
+	}
+	if p.drive != "" {
+		return p.drive
+	}
+	return strconv.Itoa(p.num)
+}
+
+func (p *partitionFlag) Set(s string) error {
+	if (len(s) == 1 || (len(s) == 2 && s[1] == ':')) &&
+		((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		p.num = 0
+		p.drive = strings.ToUpper(s[:1]) + ":"
+		p.set = true
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return errors.New("expected a number from 1 or a drive letter such as C:")
+	}
+	if n < 1 {
+		return errors.New("must be >= 1")
+	}
+	p.num = n
+	p.drive = ""
+	p.set = true
+	return nil
+}
+
+func formatPartitionLines(parts []tib.DiskDescriptor, markUnsupported bool) string {
+	var b strings.Builder
+	for _, d := range parts {
+		suffix := ""
+		if markUnsupported && !d.SupportsFileAccess() {
+			suffix = "[use rebuild or serve]"
+		}
+		b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, suffix)))
+	}
+	return b.String()
+}
+
+func (p partitionFlag) resolve(sl tib.Slice, markUnsupported bool) (int, error) {
+	if !p.set {
+		return 0, nil
+	}
+	ds, ok := sl.(tib.DiskSlice)
+	if !ok {
+		return 0, errors.New("-partition applies only to disk images, and this is a file-level backup")
+	}
+	return p.resolveFrom(ds.Partitions(), markUnsupported)
+}
+
+func (p partitionFlag) resolveFrom(parts []tib.DiskDescriptor, markUnsupported bool) (int, error) {
+	if len(parts) == 0 {
+		return 0, errors.New("the disk image lists no partitions; use untib rebuild or untib serve")
+	}
+	if p.drive == "" {
+		if slices.ContainsFunc(parts, func(d tib.DiskDescriptor) bool { return d.Partition == p.num }) {
+			return p.num, nil
+		}
+		return 0, fmt.Errorf("no partition %d; available partitions:%s", p.num, formatPartitionLines(parts, markUnsupported))
+	}
+	var matches []tib.DiskDescriptor
+	for _, d := range parts {
+		if strings.EqualFold(d.Drive, p.drive) {
+			matches = append(matches, d)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0].Partition, nil
+	case 0:
+		return 0, fmt.Errorf("no partition %s; available partitions:%s", p.drive, formatPartitionLines(parts, markUnsupported))
+	default:
+		return 0, fmt.Errorf("multiple partitions have drive letter %s; pass -partition with a number:%s", p.drive, formatPartitionLines(matches, markUnsupported))
+	}
+}
+
 type app struct {
 	stdin    io.Reader
 	stdout   io.Writer
@@ -481,9 +568,9 @@ func (f *commandFlags) openSliceWith(ctx context.Context, path string, sliceNum 
 	return arch, sl, nil
 }
 
-func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum, partNum int) (tib.Archive, tib.Slice, error) {
+func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum int, hasPart bool) (tib.Archive, tib.Slice, error) {
 	return f.openSliceWith(ctx, path, sliceNum, false, func(arch tib.Archive) error {
-		if partNum != 0 && tib.IsFileSlice(arch, sliceNum) {
+		if hasPart && tib.IsFileSlice(arch, sliceNum) {
 			return errors.New("-partition applies only to disk images, and this is a file-level backup")
 		}
 		return nil
@@ -590,26 +677,20 @@ func quoteArg(s string) string {
 
 // describeChoices adds the disks or partitions to an error that asks for one.
 func describeChoices(err error) error {
-	var b strings.Builder
 	var choosePart *tib.ErrNoPartitionChosen
 	var chooseDisk *tib.ErrNoDiskChosen
 	switch {
 	case errors.As(err, &choosePart):
-		for _, d := range choosePart.Partitions {
-			suffix := ""
-			if !d.SupportsFileAccess() {
-				suffix = "[use rebuild or serve]"
-			}
-			b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, suffix)))
-		}
+		return fmt.Errorf("%w:%s", err, formatPartitionLines(choosePart.Partitions, true))
 	case errors.As(err, &chooseDisk):
+		var b strings.Builder
 		for _, d := range chooseDisk.Disks {
 			b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
 		}
+		return fmt.Errorf("%w:%s", err, b.String())
 	default:
 		return err
 	}
-	return fmt.Errorf("%w:%s", err, b.String())
 }
 
 func describePartitionError(err error, archive string, sliceNum int) error {
@@ -632,7 +713,7 @@ func describePartitionError(err error, archive string, sliceNum int) error {
 		unsup.Partition, label, flagStr, archArg, unsup.Partition, flagStr, archArg)
 }
 
-const partitionUsage = "partition number from 1, for a disk image (default: the only one)"
+const partitionUsage = "partition number from 1 or drive letter (e.g. C:), for a disk image (default: the only one)"
 
 const patternHelp = `
 Patterns match whole path components, ignoring case, with / as the separator.
@@ -821,10 +902,11 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs := a.newFlagSet("list", "<archive> [pattern...]")
 	fs.notes = patternHelp
-	var sliceNum, partNum, limit int
+	var sliceNum, limit int
+	var part partitionFlag
 	var exactBytes bool
 	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
-	fs.intMinVar(&partNum, "partition", 0, 1, partitionUsage)
+	fs.Var(&part, "partition", partitionUsage)
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
 
@@ -837,11 +919,16 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
-	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, partNum)
+	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, part.set)
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
+
+	partNum, err := part.resolve(sl, true)
+	if err != nil {
+		return err
+	}
 
 	width := 10
 	if exactBytes {
@@ -893,12 +980,13 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("extract", "<archive> [pattern...] -d <folder>")
 	fs.notes = patternHelp
-	var sliceNum, partNum, limit int
+	var sliceNum, limit int
+	var part partitionFlag
 	var dest string
 	fs.StringVar(&dest, "d", "", "extract into this `folder`, creating it if needed (required)")
 	var verbose bool
 	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
-	fs.intMinVar(&partNum, "partition", 0, 1, partitionUsage)
+	fs.Var(&part, "partition", partitionUsage)
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, existing file, skipped alternate data stream, and skipped extended attribute")
 
@@ -920,11 +1008,16 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, partNum)
+	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, part.set)
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
+
+	partNum, err := part.resolve(sl, true)
+	if err != nil {
+		return err
+	}
 
 	failed := readErrors{app: a}
 	opts := tib.ExtractOptions{
@@ -1022,11 +1115,12 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <image>")
-	var sliceNum, diskNum, partNum, jobs int
+	var sliceNum, diskNum, jobs int
+	var part partitionFlag
 	var mapOff, mapEnd, sizeFlag numFlag
 	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "rebuild only disk N from 'untib info' (.tibx only)")
-	fs.intMinVar(&partNum, "partition", 0, 1, "rebuild only partition N from 'untib info'")
+	fs.Var(&part, "partition", "rebuild only this partition: a number or drive letter (e.g. C:) from 'untib info'")
 	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
 	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
 	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for raw-map recovery or archives without size metadata; disables GPT reconstruction)")
@@ -1036,24 +1130,23 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if diskNum != 0 && partNum != 0 {
+	if diskNum != 0 && part.set {
 		return errors.New("cannot combine -disk and -partition")
 	}
 	if mapOff.set != mapEnd.set {
 		return errors.New("pass both -map-offset and -map-end")
 	}
-	if mapOff.set && (sliceNum != 0 || diskNum != 0 || partNum != 0) {
+	if mapOff.set && (sliceNum != 0 || diskNum != 0 || part.set) {
 		return errors.New("cannot combine -map-offset/-map-end with -slice, -disk, or -partition")
 	}
 
 	status := a.startStatus()
 	defer status.stop()
 	opts := tib.RebuildOptions{
-		Output:    pos[1],
-		Disk:      diskNum,
-		Partition: partNum,
-		Jobs:      jobs,
-		Progress:  progressFunc(status),
+		Output:   pos[1],
+		Disk:     diskNum,
+		Jobs:     jobs,
+		Progress: progressFunc(status),
 	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)
@@ -1076,9 +1169,14 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			return err
 		}
 		defer arch.Close()
+		partNum, err := part.resolve(ds, false)
+		if err != nil {
+			return err
+		}
+		opts.Partition = partNum
 		sum, err = ds.Rebuild(ctx, opts)
 		if err != nil {
-			return describePartitionError(err, pos[0], sliceNum)
+			return describeChoices(err)
 		}
 	}
 	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))
@@ -1091,17 +1189,18 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 func (a *app) cmdServe(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("serve", "<archive>")
 	var listenAddr string
-	var sliceNum, diskNum, partNum int
+	var sliceNum, diskNum int
+	var part partitionFlag
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
 	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "serve only disk N from 'untib info' (.tibx only)")
-	fs.intMinVar(&partNum, "partition", 0, 1, "serve only partition N from 'untib info'")
+	fs.Var(&part, "partition", "serve only this partition: a number or drive letter (e.g. C:) from 'untib info'")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
 		return err
 	}
-	if diskNum != 0 && partNum != 0 {
+	if diskNum != 0 && part.set {
 		return errors.New("cannot combine -disk and -partition")
 	}
 
@@ -1110,6 +1209,11 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 	defer arch.Close()
+
+	partNum, err := part.resolve(ds, false)
+	if err != nil {
+		return err
+	}
 
 	disk, err := ds.OpenDisk(tib.DiskOptions{
 		Disk:      diskNum,

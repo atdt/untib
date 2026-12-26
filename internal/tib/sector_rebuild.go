@@ -508,9 +508,11 @@ type sectorDiskImage struct {
 }
 
 func (d *sectorDiskImage) partitions() []DiskDescriptor {
-	descs := make([]DiskDescriptor, len(d.maps))
-	for i, m := range d.maps {
-		descs[i] = m.DiskDescriptor
+	var descs []DiskDescriptor
+	for _, m := range d.maps {
+		if m.Kind == "partition" {
+			descs = append(descs, m.DiskDescriptor)
+		}
 	}
 	return descs
 }

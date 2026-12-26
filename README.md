@@ -54,8 +54,9 @@ untib rebuild -disk 2 backup.tibx disk2.img
 
 Without `-disk` or `-partition`, `rebuild` writes the whole disk (or the
 sole partition when no disk image is present). For a partial disk backup
-that stores only selected partitions, pass `-partition N` to write just
-that partition instead of the whole disk with omitted partitions zeroed.
+that stores only selected partitions, pass `-partition N` (or a drive
+letter such as `-partition C:`) to write just that partition instead of
+the whole disk with omitted partitions zeroed.
 For a multi-disk `.tibx` backup, pass `-disk N` (from `untib info`) to
 choose which disk to rebuild or serve. On a filesystem that supports
 sparse files (such as ext4, APFS, or NTFS; not FAT32 or exFAT), the
@@ -144,10 +145,11 @@ This works for file-level backups and for NTFS, FAT and exFAT
 partitions in disk images. Files from a disk-image partition go into a
 subfolder of the `-d` folder, named for the partition's drive letter,
 such as `C`, or `partition-N` if it has no unique drive letter. If a
-disk image has several partitions, pass `-partition N`:
+disk image has several partitions, pass `-partition N` or its drive
+letter:
 
 ```sh
-untib list -partition 2 backup.tib
+untib list -partition C: backup.tib
 untib extract -partition 2 backup.tib /Users/me/Documents -d recovered
 ```
 

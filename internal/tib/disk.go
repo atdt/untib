@@ -179,6 +179,10 @@ var _ DiskSlice = (*diskSlice)(nil)
 
 func (s *diskSlice) Number() int { return s.number }
 
+func (s *diskSlice) Partitions() []DiskDescriptor {
+	return s.image.partitions()
+}
+
 func (s *diskSlice) openPartition(partition int) (fs.FS, DiskDescriptor, error) {
 	desc, err := choosePartition(s.image.partitions(), partition)
 	if err != nil {

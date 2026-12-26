@@ -138,6 +138,7 @@ type Slice interface {
 // DiskSlice is implemented by slices that hold a disk or partition image.
 type DiskSlice interface {
 	Slice
+	Partitions() []DiskDescriptor
 	OpenDisk(opts DiskOptions) (*Disk, error)
 	Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error)
 }
