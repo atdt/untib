@@ -28,6 +28,7 @@ type FS struct {
 	r           io.ReaderAt
 	exFAT       bool
 	entryBits   int64 // 12, 16 or 32
+	endOfChain  uint32
 	table       int64 // offset of the FAT in use
 	tableSize   int64
 	copy        int64 // offset of a second FAT that should match it, or 0
@@ -132,11 +133,11 @@ func (v *FS) parseBoot(b []byte) error {
 	case total <= dataSector || v.clusters == 0:
 		return errors.New("FAT volume has no clusters")
 	case isFAT32:
-		v.entryBits = 32
+		v.entryBits, v.endOfChain = 32, 0xffffff8
 	case v.clusters < 4085:
-		v.entryBits = 12
+		v.entryBits, v.endOfChain = 12, 0xff8
 	default:
-		v.entryBits = 16
+		v.entryBits, v.endOfChain = 16, 0xfff8
 	}
 	v.clusters = min(v.clusters, v.tableSize*8/v.entryBits-firstCluster)
 	return nil
@@ -199,11 +200,11 @@ func (v *FS) chain(cluster uint32, limit int64) (extents []extent, count int64, 
 			if err != nil {
 				return nil, 0, err
 			}
-			if min(next, v.endOfChain()) != min(other, v.endOfChain()) {
+			if min(next, v.endOfChain) != min(other, v.endOfChain) {
 				return extents, count + 1, fmt.Errorf("the two file allocation tables differ at cluster %d", cluster)
 			}
 		}
-		if next >= v.endOfChain() {
+		if next >= v.endOfChain {
 			return extents, count + 1, nil
 		}
 		cluster = next
@@ -225,14 +226,6 @@ func beforeRepeat(extents []extent) ([]extent, int64) {
 		}
 	}
 	return extents, int64(len(seen))
-}
-
-// endOfChain returns the lowest FAT entry that marks the last cluster.
-func (v *FS) endOfChain() uint32 {
-	if v.exFAT {
-		return 0xffffffff
-	}
-	return map[int64]uint32{12: 0xff8, 16: 0xfff8, 32: 0xffffff8}[v.entryBits]
 }
 
 // table reads the entries of the FAT at base through a buffer.

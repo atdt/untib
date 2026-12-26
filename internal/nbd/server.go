@@ -107,9 +107,8 @@ func handleConn(ctx context.Context, conn net.Conn, e Export, log func(string, .
 	defer log("client %s disconnected", addr)
 
 	br := bufio.NewReader(conn)
-	bw := bufio.NewWriter(conn)
 
-	ok, err := handshake(br, bw, uint64(e.Size()))
+	ok, err := handshake(br, conn, uint64(e.Size()))
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, io.EOF) {
 			log("client %s: handshake: %v", addr, err)
@@ -119,18 +118,15 @@ func handleConn(ctx context.Context, conn net.Conn, e Export, log func(string, .
 	if !ok {
 		return
 	}
-	serveTransmission(ctx, addr, br, bw, e, log)
+	serveTransmission(ctx, addr, br, conn, e, log)
 }
 
-func handshake(br *bufio.Reader, bw *bufio.Writer, size uint64) (bool, error) {
+func handshake(br *bufio.Reader, w io.Writer, size uint64) (bool, error) {
 	var greet [18]byte
 	binary.BigEndian.PutUint64(greet[0:8], magicOld)
 	binary.BigEndian.PutUint64(greet[8:16], magicOpt)
 	binary.BigEndian.PutUint16(greet[16:18], flagFixedNew|flagNoZeroes)
-	if _, err := bw.Write(greet[:]); err != nil {
-		return false, err
-	}
-	if err := bw.Flush(); err != nil {
+	if _, err := w.Write(greet[:]); err != nil {
 		return false, err
 	}
 
@@ -168,23 +164,19 @@ func handshake(br *bufio.Reader, bw *bufio.Writer, size uint64) (bool, error) {
 
 		switch opt {
 		case optExportName:
-			var resp [10]byte
+			var resp [134]byte
 			binary.BigEndian.PutUint64(resp[0:8], size)
 			binary.BigEndian.PutUint16(resp[8:10], txFlags)
-			if _, err := bw.Write(resp[:]); err != nil {
-				return false, err
+			n := len(resp)
+			if noZeroes {
+				n = 10
 			}
-			if !noZeroes {
-				var zeros [124]byte
-				if _, err := bw.Write(zeros[:]); err != nil {
-					return false, err
-				}
-			}
-			return true, bw.Flush()
+			_, err := w.Write(resp[:n])
+			return true, err
 
 		case optInfo, optGo:
 			if !validGoOption(data) {
-				if err := writeOptReply(bw, opt, repErrInvalid, nil); err != nil {
+				if err := writeOptReply(w, opt, repErrInvalid, nil); err != nil {
 					return false, err
 				}
 				continue
@@ -193,10 +185,10 @@ func handshake(br *bufio.Reader, bw *bufio.Writer, size uint64) (bool, error) {
 			binary.BigEndian.PutUint16(info[0:2], infoExport)
 			binary.BigEndian.PutUint64(info[2:10], size)
 			binary.BigEndian.PutUint16(info[10:12], txFlags)
-			if err := writeOptReply(bw, opt, repInfo, info[:]); err != nil {
+			if err := writeOptReply(w, opt, repInfo, info[:]); err != nil {
 				return false, err
 			}
-			if err := writeOptReply(bw, opt, repAck, nil); err != nil {
+			if err := writeOptReply(w, opt, repAck, nil); err != nil {
 				return false, err
 			}
 			if opt == optGo {
@@ -204,11 +196,11 @@ func handshake(br *bufio.Reader, bw *bufio.Writer, size uint64) (bool, error) {
 			}
 
 		case optAbort:
-			_ = writeOptReply(bw, opt, repAck, nil)
+			_ = writeOptReply(w, opt, repAck, nil)
 			return false, nil
 
 		default:
-			if err := writeOptReply(bw, opt, repErrUnsup, nil); err != nil {
+			if err := writeOptReply(w, opt, repErrUnsup, nil); err != nil {
 				return false, err
 			}
 		}
@@ -227,26 +219,30 @@ func validGoOption(data []byte) bool {
 	return 6+uint64(nameLen)+2*uint64(reqCount) == uint64(len(data))
 }
 
-func writeOptReply(bw *bufio.Writer, opt, typ uint32, payload []byte) error {
+func writeMessage(w io.Writer, hdr, payload []byte) error {
+	if len(payload) == 0 {
+		_, err := w.Write(hdr)
+		return err
+	}
+	bufs := net.Buffers{hdr, payload}
+	_, err := bufs.WriteTo(w)
+	return err
+}
+
+func writeOptReply(w io.Writer, opt, typ uint32, payload []byte) error {
 	var hdr [20]byte
 	binary.BigEndian.PutUint64(hdr[0:8], magicOptReply)
 	binary.BigEndian.PutUint32(hdr[8:12], opt)
 	binary.BigEndian.PutUint32(hdr[12:16], typ)
 	binary.BigEndian.PutUint32(hdr[16:20], uint32(len(payload)))
-	if _, err := bw.Write(hdr[:]); err != nil {
-		return err
-	}
-	if _, err := bw.Write(payload); err != nil {
-		return err
-	}
-	return bw.Flush()
+	return writeMessage(w, hdr[:], payload)
 }
 
 func serveTransmission(
 	ctx context.Context,
 	addr string,
 	br *bufio.Reader,
-	bw *bufio.Writer,
+	w io.Writer,
 	e Export,
 	log func(string, ...any),
 ) {
@@ -273,7 +269,7 @@ func serveTransmission(
 		switch cmd {
 		case cmdRead:
 			if cmdFlags != 0 || length > maxReadBytes || off > size || uint64(length) > size-off {
-				if err := writeSimpleReply(bw, errInvalid, cookie, nil); err != nil {
+				if err := writeSimpleReply(w, errInvalid, cookie, nil); err != nil {
 					return
 				}
 				continue
@@ -286,13 +282,13 @@ func serveTransmission(
 				n, err := e.ReadAt(data, int64(off))
 				if err != nil && !(errors.Is(err, io.EOF) && n == int(length)) {
 					log("client %s: read at 0x%x (%d bytes): %v", addr, off, length, err)
-					if err := writeSimpleReply(bw, errIO, cookie, nil); err != nil {
+					if err := writeSimpleReply(w, errIO, cookie, nil); err != nil {
 						return
 					}
 					continue
 				}
 			}
-			if err := writeSimpleReply(bw, 0, cookie, data); err != nil {
+			if err := writeSimpleReply(w, 0, cookie, data); err != nil {
 				return
 			}
 
@@ -306,16 +302,10 @@ func serveTransmission(
 	}
 }
 
-func writeSimpleReply(bw *bufio.Writer, errCode uint32, cookie uint64, data []byte) error {
+func writeSimpleReply(w io.Writer, errCode uint32, cookie uint64, data []byte) error {
 	var hdr [16]byte
 	binary.BigEndian.PutUint32(hdr[0:4], magicReply)
 	binary.BigEndian.PutUint32(hdr[4:8], errCode)
 	binary.BigEndian.PutUint64(hdr[8:16], cookie)
-	if _, err := bw.Write(hdr[:]); err != nil {
-		return err
-	}
-	if _, err := bw.Write(data); err != nil {
-		return err
-	}
-	return bw.Flush()
+	return writeMessage(w, hdr[:], data)
 }

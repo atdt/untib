@@ -71,9 +71,11 @@ func (c *blockCipher) crypt(dst, src []byte, schedule *[32]uint32) {
 	}
 	n1 := binary.LittleEndian.Uint32(src[0:4])
 	n2 := binary.LittleEndian.Uint32(src[4:8])
-	o1, o2 := cryptBlock(n1, n2, schedule, &defaultTables)
-	binary.LittleEndian.PutUint32(dst[0:4], o1)
-	binary.LittleEndian.PutUint32(dst[4:8], o2)
+	for _, rk := range schedule {
+		n1, n2 = n2^gostF(n1+rk, &defaultTables), n1
+	}
+	binary.LittleEndian.PutUint32(dst[0:4], n2)
+	binary.LittleEndian.PutUint32(dst[4:8], n1)
 }
 
 func (c *blockCipher) Encrypt(dst, src []byte) { c.crypt(dst, src, &c.enc) }
@@ -100,13 +102,6 @@ func keySchedules(key *[KeySize]byte) (enc, dec [32]uint32) {
 
 func gostF(x uint32, t *tables) uint32 {
 	return t[0][x&0xff] | t[1][(x>>8)&0xff] | t[2][(x>>16)&0xff] | t[3][x>>24]
-}
-
-func cryptBlock(n1, n2 uint32, schedule *[32]uint32, t *tables) (uint32, uint32) {
-	for _, rk := range schedule {
-		n1, n2 = n2^gostF(n1+rk, t), n1
-	}
-	return n2, n1
 }
 
 // encryptQuad encrypts four independent 64-bit blocks in lockstep so the CPU

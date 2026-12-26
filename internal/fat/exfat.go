@@ -48,6 +48,7 @@ func (v *FS) parseExFATBoot(b []byte) error {
 	}
 	v.exFAT = true
 	v.entryBits = 32
+	v.endOfChain = 0xffffffff
 	v.clusterSize = sector << clusterShift
 	v.tableSize = int64(le.Uint32(b[84:])) * sector
 	// Bit 0 of the flags means that the second FAT is the current one.

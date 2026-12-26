@@ -1,10 +1,6 @@
 package ntfs
 
-import "errors"
-
 const lznt1Chunk = 4096
-
-var errLZNT1 = errors.New("invalid LZNT1 data")
 
 // decodeLZNT1 fills dst from the chunks in src. Each chunk covers 4096 bytes
 // of dst; bytes no chunk provides are zero.
@@ -17,7 +13,7 @@ func decodeLZNT1(dst, src []byte) error {
 		}
 		n := int(header&0xfff) + 1
 		if n > len(src)-2 {
-			return errLZNT1
+			return errCompressed
 		}
 		chunk := dst[:min(lznt1Chunk, len(dst))]
 		if header&0x8000 == 0 {
@@ -38,7 +34,7 @@ func decodeLZNT1Chunk(dst, src []byte) error {
 		for i := 0; i < 8 && len(src) > 0; i++ {
 			if tokens>>i&1 == 0 {
 				if pos == len(dst) {
-					return errLZNT1
+					return errCompressed
 				}
 				dst[pos] = src[0]
 				pos++
@@ -46,7 +42,7 @@ func decodeLZNT1Chunk(dst, src []byte) error {
 				continue
 			}
 			if len(src) < 2 || pos == 0 {
-				return errLZNT1
+				return errCompressed
 			}
 			// The further into the chunk, the more bits hold the distance
 			// and the fewer the length.
@@ -57,12 +53,10 @@ func decodeLZNT1Chunk(dst, src []byte) error {
 			pair := int(le.Uint16(src))
 			src = src[2:]
 			length, distance := pair&(1<<lengthBits-1)+3, pair>>lengthBits+1
-			if distance > pos || length > len(dst)-pos {
-				return errLZNT1
-			}
-			for range length {
-				dst[pos] = dst[pos-distance]
-				pos++
+			var err error
+			pos, err = copyMatch(dst, pos, distance, length)
+			if err != nil {
+				return err
 			}
 		}
 	}

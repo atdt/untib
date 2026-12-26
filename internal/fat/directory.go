@@ -141,26 +141,21 @@ func (v *FS) directorySlots(e dirEntry) ([]byte, error) {
 	if count > limit/v.clusterSize {
 		return nil, errors.New("directory is too large")
 	}
-	size, sizeErr := e.directorySize(count * v.clusterSize)
+	size := count * v.clusterSize
+	var sizeErr error
+	// Only exFAT records the size of a directory, and not that of the root.
+	if e.size != 0 {
+		if size != e.size {
+			sizeErr = fmt.Errorf("directory has a size of %d bytes, but its clusters hold %d", e.size, size)
+			size = min(size, e.written)
+		} else if e.written != e.size {
+			sizeErr = fmt.Errorf("only %d of the directory's %d bytes are written", e.written, e.size)
+			size = e.written
+		}
+	}
 	f := &file{v: v, size: size, written: size, extents: extents}
 	b, err := readPart(f, make([]byte, size), 0)
 	return b, errors.Join(cmp.Or(chainErr, sizeErr), err)
-}
-
-// directorySize returns the number of bytes safe to read from a directory.
-func (e dirEntry) directorySize(allocated int64) (int64, error) {
-	// Only exFAT records the size of a directory, and not that of the root.
-	if e.size == 0 {
-		return allocated, nil
-	}
-	if allocated != e.size {
-		err := fmt.Errorf("directory has a size of %d bytes, but its clusters hold %d", e.size, allocated)
-		return min(allocated, e.written), err
-	}
-	if e.written != e.size {
-		return e.written, fmt.Errorf("only %d of the directory's %d bytes are written", e.written, e.size)
-	}
-	return e.size, nil
 }
 
 // checkDots checks the entries for a directory itself and its parent, which
