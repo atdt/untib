@@ -178,7 +178,7 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("info failed (%d): %s", code, errOut)
 	}
-	if !strings.Contains(out, "encryption: aes256 (pass -password to list entries)") {
+	if !strings.Contains(out, "encryption: aes256 (pass -password <password> or -password-file <path> to list entries)") {
 		t.Fatalf("unexpected info output:\n%s", out)
 	}
 
@@ -382,7 +382,7 @@ func TestInfoTrailer4468Archive(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("info (no pw) failed (%d): %s", code, errOut)
 	}
-	if !strings.Contains(out, "encryption: aes128 (pass -password to list entries)") {
+	if !strings.Contains(out, "encryption: aes128 (pass -password <password> or -password-file <path> to list entries)") {
 		t.Fatalf("expected trailer-archive encryption hint, got:\n%s", out)
 	}
 	if strings.Contains(out, "catalog volume") {
@@ -752,7 +752,7 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("info(enc) failed (%d): %s", code, errOut)
 	}
-	if !strings.Contains(out, "format: container") || !strings.Contains(out, "encryption: aes256 (pass -password to list entries)") {
+	if !strings.Contains(out, "format: container") || !strings.Contains(out, "encryption: aes256 (pass -password <password> or -password-file <path> to list entries)") {
 		t.Fatalf("unexpected encrypted container info:\n%s", out)
 	}
 	if strings.Contains(out, "partitions") {
@@ -862,7 +862,7 @@ func TestCLITibxCommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("info locked failed (%d): %s", code, errOut)
 	}
-	if !strings.Contains(out, "encryption: aes256-gcm (pass -password to list partitions)") || !strings.Contains(out, "slice 1: full") {
+	if !strings.Contains(out, "encryption: aes256-gcm (pass -password <password> or -password-file <path> to list partitions)") || !strings.Contains(out, "slice 1: full") {
 		t.Fatalf("unexpected locked info:\n%s", out)
 	}
 

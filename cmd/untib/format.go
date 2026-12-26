@@ -255,7 +255,7 @@ func printInfoHeader(w io.Writer, rep *tib.InfoReport, verbose bool) {
 func printEncryption(w io.Writer, indent, method string, passwordOnly bool, hintTarget string) {
 	if method != "" {
 		if hintTarget != "" {
-			fmt.Fprintf(w, "%sencryption: %s (pass -password to list %s)\n", indent, method, hintTarget)
+			fmt.Fprintf(w, "%sencryption: %s (pass -password <password> or -password-file <path> to list %s)\n", indent, method, hintTarget)
 		} else {
 			fmt.Fprintf(w, "%sencryption: %s\n", indent, method)
 		}
