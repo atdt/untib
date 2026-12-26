@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -180,6 +181,11 @@ type app struct {
 	getenv   func(string) string
 	// termWidth returns the columns of stderr, or 0 if it is not a terminal.
 	termWidth func() int
+	loc       *time.Location
+}
+
+func (a *app) location() *time.Location {
+	return cmp.Or(a.loc, time.Local)
 }
 
 func defaultApp() *app {
@@ -697,6 +703,11 @@ when named exactly, and prints just what a wildcard matches. 'extract' takes
 everything inside any folder it matches, or everything with no pattern.
 `
 
+const listNotes = patternHelp + `
+Times are shown in your local time zone. FAT doesn't record a time zone, so
+its times are shown as stored.
+`
+
 type boolFlag interface {
 	IsBoolFlag() bool
 }
@@ -791,7 +802,7 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 			return err
 		}
 		if pw == "" {
-			printInfoSnapshots(a.stdout, rep, verbose, false)
+			printInfoSnapshots(a.stdout, rep, verbose, false, a.location())
 			return nil
 		}
 		opts.Password = tib.StaticPassword(pw)
@@ -800,7 +811,7 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	printInfoSnapshots(a.stdout, rep, verbose, showPassHint)
+	printInfoSnapshots(a.stdout, rep, verbose, showPassHint, a.location())
 	if rep.Err != nil {
 		return rep.Err
 	}
@@ -874,7 +885,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs := a.newFlagSet("list", "<archive> [pattern...]")
-	fs.notes = patternHelp
+	fs.notes = listNotes
 	var snapshotNum, limit int
 	var exactBytes bool
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
@@ -926,9 +937,11 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 				sizeStr = formatSize(item.Size)
 			}
 		}
-		col3 := formatListTimestamp(item.Time, item.TimeNoZone)
+		var col3 string
 		if item.FSType != "" {
-			col3 = fmt.Sprintf("%-20s", printable(item.FSType))
+			col3 = fmt.Sprintf("%-*s", timestampWidth, printable(item.FSType))
+		} else {
+			col3 = formatListTimestamp(item.Time, item.TimeNoZone, a.location())
 		}
 		fmt.Fprintf(out, "%-4s %*s %s %s\n", item.Kind, width, sizeStr, col3, printable(item.Path))
 		count++

@@ -29,21 +29,22 @@ func formatSize(n int64) string {
 	return fmt.Sprintf("%.1f TiB", value)
 }
 
-func formatTimestamp(t time.Time) string {
-	return t.UTC().Format(time.RFC3339)
+const timestampWidth = len(time.DateTime)
+
+func formatTimestamp(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format(time.DateTime)
 }
 
-// formatListTimestamp formats a list timestamp column to 20 characters.
-// Zero times are right-aligned "-"; non-zero times are left-aligned so times
-// without a recorded time zone (no trailing "Z") align with UTC times.
-func formatListTimestamp(t time.Time, noZone bool) string {
+// formatListTimestamp formats a list timestamp column. Times with noZone
+// hold wall-clock time in UTC and are printed without time zone conversion.
+func formatListTimestamp(t time.Time, noZone bool, loc *time.Location) string {
 	if t.IsZero() {
-		return fmt.Sprintf("%20s", "-")
+		return fmt.Sprintf("%*s", timestampWidth, "-")
 	}
 	if noZone {
-		return fmt.Sprintf("%-20s", t.UTC().Format("2006-01-02T15:04:05"))
+		loc = time.UTC
 	}
-	return fmt.Sprintf("%-20s", formatTimestamp(t))
+	return formatTimestamp(t, loc)
 }
 
 func formatProgress(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) string {
@@ -89,7 +90,7 @@ func formatVolumes(paths []string, sep string) string {
 	return fmt.Sprintf("%s%s%s", label, sep, strings.Join(names, ", "))
 }
 
-func printSnapshotHeader(w io.Writer, s tib.SnapshotInfo, verbose bool) {
+func printSnapshotHeader(w io.Writer, s tib.SnapshotInfo, verbose bool, loc *time.Location) {
 	var fields []string
 	if s.BackupType != "" {
 		fields = append(fields, s.BackupType)
@@ -100,7 +101,7 @@ func printSnapshotHeader(w io.Writer, s tib.SnapshotInfo, verbose bool) {
 		fields = append(fields, fmt.Sprintf("id %x", s.ID))
 	}
 	if !s.Timestamp.IsZero() {
-		fields = append(fields, formatTimestamp(s.Timestamp))
+		fields = append(fields, formatTimestamp(s.Timestamp, loc))
 	}
 	if len(s.Volumes) > 0 {
 		fields = append(fields, formatVolumes(s.Volumes, " "))
@@ -277,7 +278,7 @@ func printEncryption(w io.Writer, indent, method string, passwordOnly bool, hint
 	}
 }
 
-func printInfoSnapshots(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
+func printInfoSnapshots(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool, loc *time.Location) {
 	if len(rep.UnmatchedVolumes) > 0 {
 		fmt.Fprintf(w, "%s\n", formatVolumes(rep.UnmatchedVolumes, ": "))
 		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, "")
@@ -303,7 +304,7 @@ func printInfoSnapshots(w io.Writer, rep *tib.InfoReport, verbose, showPassHint 
 			continue
 		}
 
-		printSnapshotHeader(w, s, verbose)
+		printSnapshotHeader(w, s, verbose, loc)
 		hint := ""
 		if s.EncryptionSkipped && showPassHint {
 			hint = "entries"

@@ -91,6 +91,9 @@ prints the partitions with their size and filesystem. A partition with an
 unsupported filesystem fails if named; otherwise it is skipped with a
 warning.
 
+Times are shown in your local time zone. FAT doesn't record a time zone,
+so its times are shown as stored.
+
 If part of a backup is damaged, `extract` reports the files and folders
 it cannot read, extracts the rest, and exits with status 1. It stops
 instead if the list of files is damaged, or if a file-level `.tib` backup

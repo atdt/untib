@@ -31,7 +31,7 @@ func fixturesDir(t *testing.T) string {
 	return dir
 }
 
-func runCLI(stdin string, env map[string]string, args ...string) (int, string, string) {
+func runCLIIn(loc *time.Location, stdin string, env map[string]string, args ...string) (int, string, string) {
 	var out, errBuf bytes.Buffer
 	a := &app{
 		stdin:  strings.NewReader(stdin),
@@ -39,9 +39,14 @@ func runCLI(stdin string, env map[string]string, args ...string) (int, string, s
 		stderr: &errBuf,
 		isTTY:  func() bool { return false },
 		getenv: func(k string) string { return env[k] },
+		loc:    loc,
 	}
 	code := a.run(context.Background(), args)
 	return code, out.String(), errBuf.String()
+}
+
+func runCLI(stdin string, env map[string]string, args ...string) (int, string, string) {
+	return runCLIIn(nil, stdin, env, args...)
 }
 
 func TestRebuildDamagedStatus(t *testing.T) {
@@ -89,6 +94,10 @@ func TestVersionAndUsage(t *testing.T) {
 		}
 		if code, helpOut, _ := runCLI("", nil, "help", cmd); code != 0 || helpOut != out {
 			t.Errorf("help %s: code=%d out=%q", cmd, code, helpOut)
+		}
+		hasTimeNote := strings.Contains(out, "Times are shown in your local time zone.")
+		if hasTimeNote != (cmd == "list") {
+			t.Errorf("%s -h: time zone note present = %v, want %v", cmd, hasTimeNote, cmd == "list")
 		}
 	}
 	for _, tc := range []struct {
@@ -969,10 +978,10 @@ func TestCLITibxCommands(t *testing.T) {
 	// Unsupported partitions are listed at top level, skipped with a warning on wildcard searches, and fail when named.
 	code, out, errOut = runCLI("", nil, "list", twoDisks)
 	if code != 0 || errOut != "" ||
-		!strings.Contains(out, "NTFS                 C:\n") ||
-		!strings.Contains(out, "FAT12/16             D:\n") ||
-		!strings.Contains(out, "NTFS                 E:\n") ||
-		!strings.Contains(out, "ext4                 partition-4\n") {
+		!strings.Contains(out, "NTFS                C:\n") ||
+		!strings.Contains(out, "FAT12/16            D:\n") ||
+		!strings.Contains(out, "NTFS                E:\n") ||
+		!strings.Contains(out, "ext4                partition-4\n") {
 		t.Fatalf("list two-disks top level: code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, _, errOut = runCLI("", nil, "extract", "-snapshot", "1", twoDisks, "partition-4", "-d", t.TempDir())
@@ -1180,7 +1189,7 @@ func TestCLIListGlobSpec(t *testing.T) {
 		for line := range strings.Lines(out) {
 			line = strings.TrimSuffix(line, "\n")
 			kind, _, ok := strings.Cut(line, " ")
-			col := max(4, len(kind)) + 1 + 10 + 1 + 20 + 1
+			col := max(4, len(kind)) + 1 + 10 + 1 + timestampWidth + 1
 			if !ok || len(line) <= col {
 				t.Fatalf("unexpected list line %q", line)
 			}
@@ -1854,36 +1863,80 @@ func TestPasswordFileStdinCancel(t *testing.T) {
 	}
 }
 
-func TestCLIListTimestamps(t *testing.T) {
+func TestCLITimestamps(t *testing.T) {
 	fix := fixturesDir(t)
+	est := time.FixedZone("EST", -5*3600)
+	eet := time.FixedZone("EET", 2*3600)
+
+	twoDisks := filepath.Join(fix, "tibx-two-disks.tibx")
+	exfat := filepath.Join(fix, "tibx-exfat-partition.tibx")
+	seq := filepath.Join(fix, "files-4468-ntfs.tib")
+	gpt := filepath.Join(fix, "windows-gpt-disk.tib")
+
 	for _, tc := range []struct {
-		name    string
-		archive string
-		pattern string
-		want    string
+		name string
+		loc  *time.Location
+		args []string
+		want string
 	}{
 		{
-			name:    "FAT16 omits Z",
-			archive: filepath.Join(fix, "fat16-partition-no-compression.tib"),
-			pattern: "E:/BIG/LINES.TXT",
-			want:    "file  300.0 KiB 2004-12-31T19:00:00  E:/BIG/LINES.TXT\n",
+			name: "NTFS and FAT in EST",
+			loc:  est,
+			args: []string{"list", twoDisks, "C:/HELLO.TXT", "D:/HELLO.TXT"},
+			want: "file       13 B 2004-12-31 19:00:00 C:/HELLO.TXT\n" +
+				"file       13 B 2004-12-31 19:00:00 D:/HELLO.TXT\n",
 		},
 		{
-			name:    "exFAT with UTC offset keeps Z",
-			archive: filepath.Join(fix, "tibx-exfat-partition.tibx"),
-			pattern: "X:/dir/Mixed Case.TXT",
-			want:    "file        4 B 2021-03-04T05:06:08Z X:/dir/Mixed Case.TXT\n",
+			name: "NTFS and FAT in EET",
+			loc:  eet,
+			args: []string{"list", twoDisks, "C:/HELLO.TXT", "D:/HELLO.TXT"},
+			want: "file       13 B 2005-01-01 02:00:00 C:/HELLO.TXT\n" +
+				"file       13 B 2004-12-31 19:00:00 D:/HELLO.TXT\n",
 		},
 		{
-			name:    "NTFS keeps Z",
-			archive: filepath.Join(fix, "ntfs-partition.tib"),
-			pattern: "C:/BIG/LINES.TXT",
-			want:    "file  300.0 KiB 2005-01-01T00:00:00Z C:/BIG/LINES.TXT\n",
+			name: "exFAT with UTC offset in EST",
+			loc:  est,
+			args: []string{"list", exfat, "X:/dir/Mixed Case.TXT"},
+			want: "file        4 B 2021-03-04 00:06:08 X:/dir/Mixed Case.TXT\n",
+		},
+		{
+			name: "exFAT with UTC offset in EET",
+			loc:  eet,
+			args: []string{"list", exfat, "X:/dir/Mixed Case.TXT"},
+			want: "file        4 B 2021-03-04 07:06:08 X:/dir/Mixed Case.TXT\n",
+		},
+		{
+			name: "zero timestamp",
+			loc:  est,
+			args: []string{"list", seq},
+			want: "dir           -                   - C:\n",
+		},
+		{
+			name: "tib snapshot in EST",
+			loc:  est,
+			args: []string{"info", gpt},
+			want: "snapshot 1: 2026-12-11 04:01:58, volume windows-gpt-disk.tib\n",
+		},
+		{
+			name: "tib snapshot in EET",
+			loc:  eet,
+			args: []string{"info", gpt},
+			want: "snapshot 1: 2026-12-11 11:01:58, volume windows-gpt-disk.tib\n",
+		},
+		{
+			name: "tibx snapshot in EST",
+			loc:  est,
+			args: []string{"info", exfat},
+			want: "snapshot 1: full, 2026-12-24 00:43:20\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, out, errOut := runCLI("", nil, "list", tc.archive, tc.pattern)
-			if code != 0 || errOut != "" || out != tc.want {
+			code, out, errOut := runCLIIn(tc.loc, "", nil, tc.args...)
+			ok := out == tc.want
+			if tc.args[0] == "info" {
+				ok = strings.Contains(out, tc.want)
+			}
+			if code != 0 || errOut != "" || !ok {
 				t.Fatalf("code=%d err=%q out=%q, want %q", code, errOut, out, tc.want)
 			}
 		})
