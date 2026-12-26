@@ -416,6 +416,7 @@ func (s *tibxFileSlice) Extract(ctx context.Context, opts ExtractOptions) (Extra
 				path:       f.path,
 				size:       f.size,
 				mtime:      f.mtime,
+				executable: f.entry.executable,
 			}
 			switch f.entry.subtype {
 			case tibxSubtypeDir:

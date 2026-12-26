@@ -647,6 +647,7 @@ type extractEntry struct {
 	skipReason string
 	write      func(f *os.File) error
 	afterMeta  func()
+	executable func() bool // nil if the format has no POSIX modes
 }
 
 // The caller selects paths before opening files or preparing their contents.
@@ -679,6 +680,11 @@ func (x *extractor) extractEntries(ctx context.Context, entries iter.Seq[extract
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if runtime.GOOS != "windows" && e.executable != nil && e.executable() {
+			if err := af.file.Chmod(0o700); err != nil {
+				warnf(x.warn, "%s: not made executable: %v", e.path, err)
+			}
 		}
 		if err := x.commit(af, e.path, e.mtime); err != nil {
 			return err

@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +61,62 @@ func TestExtractKeepsTimesOfExistingFolders(t *testing.T) {
 		}
 		if !info.ModTime().Equal(want) {
 			t.Errorf("%s has time %v, want %v", name, info.ModTime().UTC(), want)
+		}
+	}
+}
+
+func TestExtractKeepsExecutableFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no execute permission")
+	}
+	posixFiles := map[string]bool{
+		"setuid.sh": true, "setgid.sh": true, "root-owned.txt": false, "acl.txt": false,
+	}
+	manifestFiles := func(name string) map[string]bool {
+		files := make(map[string]bool)
+		for _, e := range loadTibxManifest(t, name).Entries {
+			if e.Type != "file" {
+				continue
+			}
+			mode, err := strconv.ParseUint(e.Mode, 8, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[e.Path] = mode&0o100 != 0
+		}
+		return files
+	}
+	for _, tc := range []struct {
+		archive, root string
+		files         map[string]bool // whether each file is executable
+	}{
+		{"mac-posix.tib", "Users/test/Posix", posixFiles},
+		{"tibx-linux-files.tibx", "sda1/tree", manifestFiles("tibx-linux-files-slice3.manifest.json")},
+		{"tibx-macos-files.tibx", "Users/test/tibxsrc", manifestFiles("tibx-macos-files-slice3.manifest.json")},
+	} {
+		dest := t.TempDir()
+		s := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.archive)), SnapshotOptions{})
+		if _, err := s.Extract(t.Context(), ExtractOptions{Dest: dest}); err != nil {
+			t.Fatal(err)
+		}
+		executables := 0
+		for name, executable := range tc.files {
+			info, err := os.Stat(filepath.Join(dest, tc.root, name))
+			if err != nil {
+				t.Error(err)
+				continue
+			}
+			want := fs.FileMode(0o600)
+			if executable {
+				want = 0o700
+				executables++
+			}
+			if info.Mode() != want {
+				t.Errorf("%s: %s has mode %v, want %v", tc.archive, name, info.Mode(), want)
+			}
+		}
+		if executables == 0 {
+			t.Errorf("%s: no executable files checked", tc.archive)
 		}
 	}
 }

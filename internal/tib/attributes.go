@@ -189,6 +189,9 @@ func decodeResidentSliceInfo(ra residentAttr) (sliceInfoAttr, error) {
 	}, nil
 }
 
+// ownerExecutable reports whether a POSIX mode lets the owner execute the file.
+func ownerExecutable(mode uint32) bool { return mode&0o100 != 0 }
+
 func decodePOSIXAttr(data []byte) (posixAttr, error) {
 	if len(data) < 20 {
 		return posixAttr{}, fmt.Errorf("POSIX attribute 6 is %d bytes, want >= 20", len(data))

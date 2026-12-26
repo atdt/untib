@@ -285,6 +285,19 @@ func (r *contentReader) xattrNames(node *itemNode) ([]string, error) {
 	return dec.names, nil
 }
 
+func (r *contentReader) executable(node *itemNode) (bool, error) {
+	attr := findNonresAttr(node, nonresAttrPOSIX)
+	if attr == nil {
+		return false, nil
+	}
+	raw, err := readAndVerifyAttrBytes(r.ctx, r.us, node.id, attr, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	pa, err := decodePOSIXAttr(raw)
+	return ownerExecutable(pa.mode), err
+}
+
 func (r *contentReader) markVerified(id uint64) bool {
 	if r.verifiedNodes == nil {
 		r.verifiedNodes = make(map[uint64]bool)

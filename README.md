@@ -100,8 +100,12 @@ If part of a backup is damaged, `extract` reports the files and folders
 it cannot read, extracts the rest, and exits with status 1. It stops
 instead if the list of files is damaged, or if a file-level `.tib` backup
 is [sequential](TIB_FORMAT.md#sequential-file-level). Links, encrypted
-files and cloud files that were not downloaded are skipped. Permissions
-and alternate data streams are not restored.
+files and cloud files that were not downloaded are skipped.
+
+On Linux and macOS, only you can access extracted files. Files that their
+owner could execute stay executable if they come from a Linux or macOS
+file-level backup. Other permissions and alternate data streams are not
+restored.
 
 Re-running `extract` into the same directory skips existing files, so an
 interrupted extraction can be resumed. To extract another snapshot, use

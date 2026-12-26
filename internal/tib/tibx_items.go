@@ -33,6 +33,7 @@ const (
 	tibxSubtypeReparse   uint8 = 0x11
 
 	tibxMetaTagWindows uint16 = 0x0100
+	tibxMetaTagLinux   uint16 = 0x0200
 	tibxMetaTagMacOS   uint16 = 0x0300
 )
 
@@ -124,6 +125,17 @@ func (e *tibxItemEntry) stream(id uint8) (tibxStreamDesc, bool) {
 		}
 	}
 	return tibxStreamDesc{}, false
+}
+
+func (e *tibxItemEntry) executable() bool {
+	if len(e.userMeta) < 50 {
+		return false
+	}
+	switch binary.BigEndian.Uint16(e.userMeta[24:26]) {
+	case tibxMetaTagLinux, tibxMetaTagMacOS:
+		return ownerExecutable(binary.BigEndian.Uint32(e.userMeta[26:30]))
+	}
+	return false
 }
 
 func loadTibxItems(st *tibxStore) ([]tibxItemEntry, error) {

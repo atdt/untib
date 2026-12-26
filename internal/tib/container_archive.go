@@ -323,6 +323,13 @@ func (s *openedContainerSlice) Extract(ctx context.Context, opts ExtractOptions)
 				path:       e.path,
 				size:       int64(e.info.size),
 				mtime:      e.info.mtime,
+				executable: func() bool {
+					ok, err := cr.executable(e.node)
+					if err != nil && ctx.Err() == nil {
+						warnf(x.warn, "%s: cannot read permissions: %v", e.path, err)
+					}
+					return ok
+				},
 			}
 			switch e.info.itemType {
 			case itemTypeDir:
