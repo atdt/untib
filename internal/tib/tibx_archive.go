@@ -316,26 +316,30 @@ func (s *tibxFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[Li
 			yield(ListItem{}, err)
 			return
 		}
-		var root []string
-		missing := 0
+		var last []string
 		for _, f := range s.files {
 			if err := ctx.Err(); err != nil {
 				yield(ListItem{}, err)
 				return
 			}
-			if opts.Depth > 0 && len(f.components) > 0 {
-				if len(root) == 0 || len(f.components) <= len(root) || !slices.Equal(f.components[:len(root)], root) {
-					root = f.components
-					missing = max(0, pathDepth(f.path)-1)
+			common := 0
+			for common < len(last) && common < len(f.components) && last[common] == f.components[common] {
+				common++
+			}
+			for k := common + 1; k < len(f.components); k++ {
+				anc := displayPath(f.components[:k])
+				if opts.match(anc) && !yield(ListItem{Kind: "dir", Size: -1, Path: anc}, nil) {
+					return
 				}
 			}
+			last = f.components
 			li := ListItem{
 				Kind: tibxItemKindName(f.entry.subtype),
 				Size: f.size,
 				Time: f.mtime,
 				Path: f.path,
 			}
-			if opts.Patterns.match(f.path, opts.Depth, missing) && !yield(li, nil) {
+			if opts.match(f.path) && !yield(li, nil) {
 				return
 			}
 		}
@@ -488,10 +492,15 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	var segOrder []*segCheck
 	metaStreamSegs := make(map[metaStreamKey][]uint64)
 	sliceDiskLabels := make(map[uint32]map[string]string)
+	sliceStripRoot := make(map[uint32]bool)
 
 	itemDisplay := func(sliceID uint32, item tibxItemEntry) (dispPath string, isDisk, isRegularFile bool) {
 		if a.store.scheme == "file" && !isTibxMetaPath(item.rawPath) && item.subtype != tibxSubtypeContainer {
-			return displayPath(decodeTibxPathComponents(item.rawPath)), false, item.subtype != tibxSubtypeDir
+			comps := decodeTibxPathComponents(item.rawPath)
+			if sliceStripRoot[sliceID] && len(comps) > 1 && comps[0] == "root" {
+				comps = comps[1:]
+			}
+			return displayPath(comps), false, item.subtype != tibxSubtypeDir
 		}
 		if lbl, ok := sliceDiskLabels[sliceID][item.rawPath]; ok {
 			return lbl, true, false
@@ -506,6 +515,8 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 		live := resolveTibxSliceItems(allItems, sl)
 		if a.store.scheme == "disk" {
 			sliceDiskLabels[sl.id] = tibxDiskLabels(live)
+		} else if a.store.scheme == "file" {
+			sliceStripRoot[sl.id] = tibxStripMacRoot(live)
 		}
 		for _, item := range live {
 			if err := ctx.Err(); err != nil {

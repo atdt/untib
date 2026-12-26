@@ -80,10 +80,10 @@ Patterns are optional and work the same way for `list` and `extract`:
   not expand them against local files (double quotes work in bash, zsh,
   PowerShell, and Windows `cmd.exe`).
 - Without a leading `/`, a pattern matches starting at any depth. With a
-  leading `/`, it anchors to the path as `untib list` prints it (note
-  that macOS `.tibx` backups start with `root/` and Linux ones with a
-  device such as `sda1/`, so omit the leading `/` there). On disk images,
-  anchored patterns skip unrelated folders such as `Windows/`.
+  leading `/`, it anchors to the path as `untib list` prints it (Linux
+  `.tibx` backups start with a device such as `sda1/`, so omit the
+  leading `/` there). On disk images, anchored patterns skip unrelated
+  folders such as `Windows/`.
 
 This works for file-level backups and for NTFS, FAT and exFAT
 partitions in disk images. Files from a disk-image partition go into a

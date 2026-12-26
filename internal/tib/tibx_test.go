@@ -300,10 +300,10 @@ func TestTibxFileManifests(t *testing.T) {
 		{"linux-s3", "tibx-linux-files.tibx", "", 3, "tibx-linux-files-slice3.manifest.json", "sda1/tree", "linux"},
 		{"linux-enc", "tibx-linux-files-aes256-password-tibpass.tibx", "tibpass", 1, "tibx-linux-files-slice1.manifest.json", "sda1/tree", "linux"},
 		{"interrupted-tail", "tibx-interrupted-tail.tibx", "", 1, "tibx-interrupted-tail.manifest.json", "sda1/tree", "linux"},
-		{"macos-s1", "tibx-macos-files.tibx", "", 1, "tibx-macos-files-slice1.manifest.json", "root/Users/test/tibxsrc", "macos"},
-		{"macos-s2", "tibx-macos-files.tibx", "", 2, "tibx-macos-files-slice2.manifest.json", "root/Users/test/tibxsrc", "macos"},
-		{"macos-s3", "tibx-macos-files.tibx", "", 3, "tibx-macos-files-slice3.manifest.json", "root/Users/test/tibxsrc", "macos"},
-		{"macos-enc", "tibx-macos-files-aes256-password-tibpass.tibx", "tibpass", 1, "tibx-macos-files-slice1.manifest.json", "root/Users/test/tibxsrc", "macos"},
+		{"macos-s1", "tibx-macos-files.tibx", "", 1, "tibx-macos-files-slice1.manifest.json", "Users/test/tibxsrc", "macos"},
+		{"macos-s2", "tibx-macos-files.tibx", "", 2, "tibx-macos-files-slice2.manifest.json", "Users/test/tibxsrc", "macos"},
+		{"macos-s3", "tibx-macos-files.tibx", "", 3, "tibx-macos-files-slice3.manifest.json", "Users/test/tibxsrc", "macos"},
+		{"macos-enc", "tibx-macos-files-aes256-password-tibpass.tibx", "tibpass", 1, "tibx-macos-files-slice1.manifest.json", "Users/test/tibxsrc", "macos"},
 		{"win-s1", "tibx-windows-files.tibx", "", 1, "tibx-windows-files-slice1.manifest.json", "S:/tree", "windows"},
 		{"win-s2", "tibx-windows-files.tibx", "", 2, "tibx-windows-files-slice2.manifest.json", "S:/tree", "windows"},
 		{"win-s3", "tibx-windows-files.tibx", "", 3, "tibx-windows-files-slice3.manifest.json", "S:/tree", "windows"},
@@ -779,10 +779,11 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 	t.Run("macos extract resource fork and xattr", func(t *testing.T) {
 		t.Parallel()
 		arch := openArchive(t, filepath.Join(fixturesDir(t), "tibx-macos-files.tibx"))
+		dest := t.TempDir()
 		var xattrs []string
 		sum, err := openSlice(t, arch, SliceOptions{Number: 1}).Extract(t.Context(), ExtractOptions{
-			Dest:     t.TempDir(),
-			Patterns: mustPatterns(t, "resfork.txt"),
+			Dest:     dest,
+			Patterns: mustPatterns(t, "/Users/test/tibxsrc/xattr/resfork.txt"),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, name)
 			},
@@ -792,6 +793,76 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		}
 		if sum.Extracted != 1 || sum.SkippedXattrs != 1 || !slices.Contains(xattrs, "com.apple.ResourceFork") {
 			t.Fatalf("resfork extract: sum=%+v xattrs=%v", sum, xattrs)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "Users", "test", "tibxsrc", "xattr", "resfork.txt")); err != nil {
+			t.Fatalf("extracted file missing without root/ prefix: %v", err)
+		}
+	})
+
+	t.Run("macos root stripping and implicit parent dirs", func(t *testing.T) {
+		t.Parallel()
+		makeMeta := func(tag uint16) []byte {
+			b := make([]byte, 26)
+			binary.BigEndian.PutUint16(b[24:26], tag)
+			return b
+		}
+		macMeta := makeMeta(tibxMetaTagMacOS)
+		linuxMeta := makeMeta(0x0200)
+
+		// Single-root macOS slice strips root/.
+		macItems := []tibxItemEntry{
+			{subtype: tibxSubtypeDir, rawPath: "root/Users/ori/Documents", userMeta: macMeta},
+			{subtype: tibxSubtypeRegular, rawPath: "root/Users/ori/Documents/a.txt", userMeta: macMeta},
+			{subtype: tibxSubtypeRegular, rawPath: "root/Users/ori/Pictures/b.jpg", userMeta: macMeta},
+			{subtype: tibxSubtypeRegular, rawPath: "root/Users/bob/notes.txt", userMeta: macMeta},
+		}
+		files, _ := resolveTibxFileItems(macItems)
+		sl := &tibxFileSlice{files: files}
+		var all []ListItem
+		for item, err := range sl.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, item)
+		}
+		var gotPaths []string
+		for _, it := range all {
+			gotPaths = append(gotPaths, it.Path)
+			if it.Path == "Users" || it.Path == "Users/bob" || it.Path == "Users/ori" || it.Path == "Users/ori/Pictures" {
+				if it.Kind != "dir" || it.Size != -1 || !it.Time.IsZero() {
+					t.Errorf("implicit dir %q has fabricated metadata: %+v", it.Path, it)
+				}
+			}
+		}
+		wantPaths := []string{
+			"Users",
+			"Users/bob",
+			"Users/bob/notes.txt",
+			"Users/ori",
+			"Users/ori/Documents",
+			"Users/ori/Documents/a.txt",
+			"Users/ori/Pictures",
+			"Users/ori/Pictures/b.jpg",
+		}
+		if !slices.Equal(gotPaths, wantPaths) {
+			t.Errorf("all paths = %q, want %q", gotPaths, wantPaths)
+		}
+
+		// Multi-volume macOS slice keeps volume prefixes to avoid collisions.
+		multiVol, _ := resolveTibxFileItems([]tibxItemEntry{
+			{subtype: tibxSubtypeRegular, rawPath: "root/Users/ori/a.txt", userMeta: macMeta},
+			{subtype: tibxSubtypeRegular, rawPath: "External/Users/ori/a.txt", userMeta: macMeta},
+		})
+		if multiVol[0].path != "External/Users/ori/a.txt" || multiVol[1].path != "root/Users/ori/a.txt" {
+			t.Errorf("multi-volume macOS paths = [%q, %q]", multiVol[0].path, multiVol[1].path)
+		}
+
+		// Non-macOS slice starting with root/ is not stripped.
+		linuxFiles, _ := resolveTibxFileItems([]tibxItemEntry{
+			{subtype: tibxSubtypeRegular, rawPath: "root/file.txt", userMeta: linuxMeta},
+		})
+		if linuxFiles[0].path != "root/file.txt" {
+			t.Errorf("linux path = %q, want root/file.txt", linuxFiles[0].path)
 		}
 	})
 

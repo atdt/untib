@@ -33,6 +33,7 @@ const (
 	tibxSubtypeReparse   uint8 = 0x11
 
 	tibxMetaTagWindows uint16 = 0x0100
+	tibxMetaTagMacOS   uint16 = 0x0300
 )
 
 type rawTibxSlice struct {
@@ -256,6 +257,8 @@ type tibxFileItem struct {
 }
 
 func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindows bool) {
+	isMacOS := false
+	allUnderRoot := true
 	for _, e := range items {
 		if isTibxMetaPath(e.rawPath) || e.subtype == tibxSubtypeContainer {
 			continue
@@ -264,12 +267,18 @@ func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindow
 		var mtime time.Time
 		if len(e.userMeta) >= 26 {
 			mtime = unixNanoUTC(binary.BigEndian.Uint64(e.userMeta[:8]))
-			if binary.BigEndian.Uint16(e.userMeta[24:26]) == tibxMetaTagWindows {
+			switch binary.BigEndian.Uint16(e.userMeta[24:26]) {
+			case tibxMetaTagWindows:
 				isWindows = true
+			case tibxMetaTagMacOS:
+				isMacOS = true
 			}
 		}
 		if len(comps) > 0 && isDrive(comps[0]) {
 			isWindows = true
+		}
+		if len(comps) < 2 || comps[0] != "root" {
+			allUnderRoot = false
 		}
 		var size int64
 		if e.subtype == tibxSubtypeRegular {
@@ -285,10 +294,35 @@ func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindow
 			size:       size,
 		})
 	}
+	if isMacOS && allUnderRoot {
+		for i := range files {
+			files[i].components = files[i].components[1:]
+			files[i].path = displayPath(files[i].components)
+		}
+	}
 	slices.SortFunc(files, func(a, b tibxFileItem) int {
 		return slices.Compare(a.components, b.components)
 	})
 	return files, isWindows
+}
+
+func tibxStripMacRoot(items []tibxItemEntry) bool {
+	isMacOS := false
+	hasFiles := false
+	for _, e := range items {
+		if isTibxMetaPath(e.rawPath) || e.subtype == tibxSubtypeContainer {
+			continue
+		}
+		hasFiles = true
+		comps := decodeTibxPathComponents(e.rawPath)
+		if len(comps) < 2 || comps[0] != "root" {
+			return false
+		}
+		if len(e.userMeta) >= 26 && binary.BigEndian.Uint16(e.userMeta[24:26]) == tibxMetaTagMacOS {
+			isMacOS = true
+		}
+	}
+	return hasFiles && isMacOS
 }
 
 type tibxXattr struct {

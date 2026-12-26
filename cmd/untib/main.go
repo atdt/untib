@@ -719,9 +719,9 @@ const patternHelp = `
 Patterns match whole path components, ignoring case, with / as the separator.
 * and ? match within one name; ** matches zero or more folders. Quote wildcards
 so the shell does not expand them. A folder matches everything inside it, and /
-means the root. A leading / anchors to the path as 'untib list' prints it (macOS
-.tibx backups start with root/ and Linux ones with a device such as sda1/; omit
-the leading / to match at any depth).
+means the root. A leading / anchors to the path as 'untib list' prints it (Linux
+.tibx backups start with a device such as sda1/ and Windows file-level backups
+with a drive letter such as C:/; omit the leading / to match at any depth).
 `
 
 type boolFlag interface {

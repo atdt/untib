@@ -51,22 +51,22 @@ func ParsePatterns(raw []string) (*Patterns, error) {
 }
 
 func (o ListOptions) match(path string) bool {
-	return o.Patterns.match(path, o.Depth, 0)
+	return o.Patterns.match(path, o.Depth)
 }
 
 // Match records every matching pattern, even when several select the same path.
 func (p *Patterns) Match(path string) bool {
-	return p.match(path, 0, 0)
+	return p.match(path, 0)
 }
 
-func (p *Patterns) match(path string, maxDepth, missingAncestors int) bool {
+func (p *Patterns) match(path string, maxDepth int) bool {
 	if p == nil {
-		return maxDepth <= 0 || pathDepth(path)-missingAncestors <= maxDepth
+		return maxDepth <= 0 || pathDepth(path) <= maxDepth
 	}
 	names := splitNonEmpty(normalizePath(path))
 	found := false
 	for i, pat := range p.list {
-		if maxDepth > 0 && len(names)-max(pat.base, missingAncestors) > maxDepth {
+		if maxDepth > 0 && len(names)-pat.base > maxDepth {
 			continue
 		}
 		if matchParts(pat.parts, names, false) {

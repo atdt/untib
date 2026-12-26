@@ -83,7 +83,7 @@ func TestVersionAndUsage(t *testing.T) {
 	for _, cmd := range []string{"list", "extract"} {
 		code, out, errOut := runCLI("", nil, cmd, "-h")
 		if code != 0 || errOut != "" || !strings.HasPrefix(out, "Usage: untib "+cmd+" ") || !strings.Contains(out, "  -slice int\n") ||
-			!strings.Contains(out, "root/") || !strings.Contains(out, "sda1/") {
+			strings.Contains(out, "root/") || !strings.Contains(out, "sda1/") {
 			t.Errorf("%s -h: code=%d out=%q err=%q", cmd, code, out, errOut)
 		}
 		if code, helpOut, _ := runCLI("", nil, "help", cmd); code != 0 || helpOut != out {
@@ -1211,13 +1211,16 @@ func TestCLIListDepthAndRoot(t *testing.T) {
 		{[]string{"-depth", "1", filepath.Join(fix, "files-4468-ntfs.tib")}, []string{"C:"}},
 		{[]string{"-depth", "1", filepath.Join(fix, "mac-files.tib")}, []string{"Users"}},
 		{[]string{"-depth", "1", filepath.Join(fix, "mac-files.tib"), "/Users"}, []string{"Users", "Users/test"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx")}, []string{"S:/tree"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx"), "/"}, []string{"S:/tree"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-linux-files.tibx")}, []string{"sda1/tree"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx")}, []string{"root/Users/test/tibxsrc"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/"}, []string{"root/Users/test/tibxsrc"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/root/Users"}, []string{"root/Users/test/tibxsrc"}},
-		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/root/Users/test/tibxsrc/acl"}, []string{"root/Users/test/tibxsrc/acl", "root/Users/test/tibxsrc/acl/mac-acl.txt"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx")}, []string{"S:"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx"), "/"}, []string{"S:"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-windows-files.tibx"), "/S:"}, []string{"S:", "S:/tree"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-linux-files.tibx")}, []string{"sda1"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-linux-files.tibx"), "/sda1"}, []string{"sda1", "sda1/tree"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx")}, []string{"Users"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/"}, []string{"Users"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/Users"}, []string{"Users", "Users/test"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/Users/test"}, []string{"Users/test", "Users/test/tibxsrc"}},
+		{[]string{"-depth", "1", filepath.Join(fix, "tibx-macos-files.tibx"), "/Users/test/tibxsrc/acl"}, []string{"Users/test/tibxsrc/acl", "Users/test/tibxsrc/acl/mac-acl.txt"}},
 	} {
 		if got := listPaths(t, tc.args...); !slices.Equal(got, tc.want) {
 			t.Errorf("list %q = %q, want %q", tc.args, got, tc.want)
@@ -1230,6 +1233,18 @@ func TestCLIListDepthAndRoot(t *testing.T) {
 	}
 	if code, out, errOut := runCLI("", nil, "extract", "-partition", "1", mbr, "/", "-d", t.TempDir()); code != 0 || !strings.Contains(out, "extracted files: 9") {
 		t.Errorf("extract /: code=%d out=%q err=%q", code, out, errOut)
+	}
+	// Implicit macOS ancestor directories are distinguished from nonexistent paths, and extract drops root/.
+	macTibx := filepath.Join(fix, "tibx-macos-files.tibx")
+	if code, _, errOut := runCLI("", nil, "list", "-depth", "1", macTibx, "/Users/nosuch"); code != 1 || !strings.Contains(errOut, `untib: no paths match "/Users/nosuch"`) {
+		t.Errorf("mac list /Users/nosuch: code=%d err=%q", code, errOut)
+	}
+	macDest := t.TempDir()
+	if code, out, errOut := runCLI("", nil, "extract", macTibx, "/Users/test/tibxsrc/acl", "-d", macDest); code != 0 || !strings.Contains(out, "extracted files: 1") {
+		t.Errorf("mac extract /Users/test/tibxsrc/acl: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(macDest, "Users", "test", "tibxsrc", "acl", "mac-acl.txt")); err != nil {
+		t.Errorf("mac extracted file missing: %v", err)
 	}
 }
 
