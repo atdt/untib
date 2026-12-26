@@ -377,6 +377,7 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 		SliceCount:  len(selected),
 		HasFiles:    true,
 	}
+	rec := newVerifyRecorder()
 
 	cr := newContentVerifier(a.dataStream)
 	cr.ctx = ctx
@@ -387,22 +388,31 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 		}
 		nParts, err := cr.verifyNode(sl.rootNode)
 		if err != nil {
-			return VerifyReport{}, fmt.Errorf("slice %d: %w", sl.number, err)
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return VerifyReport{}, err
+			}
+			rec.add(sl.number, "", false, err)
+		} else {
+			rep.Blobs += nParts
 		}
-		rep.Blobs += nParts
 
 		for _, e := range sl.entries {
 			if err := ctx.Err(); err != nil {
 				return VerifyReport{}, err
 			}
-			if e.info.itemType == itemTypeDir {
+			isDir := e.info.itemType == itemTypeDir
+			if isDir {
 				rep.Dirs++
 			} else {
 				rep.Files++
 			}
 			nParts, err := cr.verifyEntry(sl, e)
 			if err != nil {
-				return VerifyReport{}, fmt.Errorf("slice %d (%s): %w", sl.number, e.path, err)
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					return VerifyReport{}, err
+				}
+				rec.add(sl.number, e.path, !isDir, err)
+				continue
 			}
 			rep.Blobs += nParts
 		}
@@ -425,19 +435,30 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 			continue
 		}
 		entry := cat.unitIndex[off]
+		cr.unitSeen[off] = struct{}{}
 		u, err := a.dataStream.readUnit(int64(off))
 		if err != nil {
-			return VerifyReport{}, fmt.Errorf("indexed data unit at 0x%x: %w", off, err)
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return VerifyReport{}, err
+			}
+			rep.BadChunks++
+			rec.add(0, fmt.Sprintf("indexed data unit at 0x%x", off), false, err)
+			continue
 		}
 		if u.shortWord != entry.headerWord {
-			return VerifyReport{}, fmt.Errorf("indexed data unit at 0x%x header 0x%08x != indexed 0x%08x", off, u.shortWord, entry.headerWord)
+			rep.BadChunks++
+			rec.add(0, fmt.Sprintf("indexed data unit at 0x%x", off), false,
+				fmt.Errorf("header 0x%08x != indexed 0x%08x", u.shortWord, entry.headerWord))
+			continue
 		}
 		if uint32(len(u.payload)) != entry.unpackedLen {
-			return VerifyReport{}, fmt.Errorf("indexed data unit at 0x%x unpacked len %d != indexed %d", off, len(u.payload), entry.unpackedLen)
+			rep.BadChunks++
+			rec.add(0, fmt.Sprintf("indexed data unit at 0x%x", off), false,
+				fmt.Errorf("unpacked len %d != indexed %d", len(u.payload), entry.unpackedLen))
+			continue
 		}
-		cr.unitSeen[off] = struct{}{}
 	}
 
 	rep.Chunks = len(cr.unitSeen)
-	return rep, nil
+	return rec.finish(rep)
 }

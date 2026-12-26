@@ -4,8 +4,12 @@ package tib
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"iter"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -61,9 +65,15 @@ func unixMilliUTC(ms uint64) time.Time {
 	return time.UnixMilli(int64(ms)).UTC()
 }
 
+type errPasswordRequired string
+
+func (e errPasswordRequired) Error() string {
+	return fmt.Sprintf("the archive is encrypted (%s); pass -password or -password-file", string(e))
+}
+
 func requirePassword(fn PasswordFunc, method string) (string, error) {
 	if fn == nil {
-		return "", fmt.Errorf("the archive is encrypted (%s); pass -password or -password-file", method)
+		return "", errPasswordRequired(method)
 	}
 	return fn(method)
 }
@@ -304,18 +314,133 @@ type VerifyOptions struct {
 	Progress ProgressFunc // not called for file-level .tib slices; restarts for each .tib slice
 }
 
+// VerifyProblem describes one verification failure on a slice, file, or chunk.
+type VerifyProblem struct {
+	Slices []int  // 1-based affected slice numbers, sorted, or nil if archive-wide
+	Path   string // file path, disk/partition label, or ""
+	Err    error
+}
+
+func (p VerifyProblem) Error() string {
+	var parts []string
+	if len(p.Slices) > 0 {
+		label := "slice "
+		if len(p.Slices) > 1 {
+			label = "slices "
+		}
+		parts = append(parts, label+formatSliceNumbers(p.Slices))
+	}
+	if p.Path != "" {
+		parts = append(parts, p.Path)
+	}
+	if len(parts) == 0 {
+		return p.Err.Error()
+	}
+	return strings.Join(parts, ": ") + ": " + p.Err.Error()
+}
+
+func (p VerifyProblem) Unwrap() error { return p.Err }
+
+func formatSliceNumbers(nums []int) string {
+	var b strings.Builder
+	for i := 0; i < len(nums); {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		start := nums[i]
+		end := start
+		for i+1 < len(nums) && nums[i+1] == end+1 {
+			i++
+			end = nums[i]
+		}
+		if start == end {
+			fmt.Fprintf(&b, "%d", start)
+		} else {
+			fmt.Fprintf(&b, "%d-%d", start, end)
+		}
+		i++
+	}
+	return b.String()
+}
+
 // VerifyReport holds verification counts across verified slices.
 type VerifyReport struct {
-	SliceNumber int // 0 means whole archive
-	SliceCount  int
-	HasFiles    bool
-	Files       int
-	Dirs        int
-	Blobs       int
-	Chunks      int
-	Maps        int
-	Blocks      int
-	EndVolume   int // non-zero for sequential archives (1..EndVolume)
+	SliceNumber    int // 0 means whole archive
+	SliceCount     int
+	HasFiles       bool
+	Files          int
+	Dirs           int
+	Blobs          int
+	BadBlobs       int
+	Chunks         int
+	BadChunks      int
+	Maps           int
+	Blocks         int
+	EndVolume      int // non-zero for sequential archives (1..EndVolume)
+	BadFiles       int // distinct affected files (when HasFiles is true)
+	AffectedSlices []int
+	Problems       []VerifyProblem
+}
+
+type verifyProblemKey struct {
+	path string
+	msg  string
+}
+
+type verifyRecorder struct {
+	problems []VerifyProblem
+	byKey    map[verifyProblemKey]int
+	badFiles map[string]struct{}
+	badSlice map[int]struct{}
+}
+
+func newVerifyRecorder() *verifyRecorder {
+	return &verifyRecorder{
+		byKey:    make(map[verifyProblemKey]int),
+		badFiles: make(map[string]struct{}),
+		badSlice: make(map[int]struct{}),
+	}
+}
+
+func (r *verifyRecorder) add(sliceNum int, path string, isFile bool, err error) {
+	if sliceNum > 0 {
+		r.badSlice[sliceNum] = struct{}{}
+	}
+	if isFile && path != "" {
+		r.badFiles[path] = struct{}{}
+	}
+	key := verifyProblemKey{path: path, msg: err.Error()}
+	if idx, ok := r.byKey[key]; ok {
+		if sliceNum > 0 && !slices.Contains(r.problems[idx].Slices, sliceNum) {
+			r.problems[idx].Slices = append(r.problems[idx].Slices, sliceNum)
+			slices.Sort(r.problems[idx].Slices)
+		}
+		return
+	}
+	var sls []int
+	if sliceNum > 0 {
+		sls = []int{sliceNum}
+	}
+	r.byKey[key] = len(r.problems)
+	r.problems = append(r.problems, VerifyProblem{
+		Slices: sls,
+		Path:   path,
+		Err:    err,
+	})
+}
+
+func (r *verifyRecorder) finish(rep VerifyReport) (VerifyReport, error) {
+	rep.Problems = r.problems
+	rep.BadFiles = len(r.badFiles)
+	rep.AffectedSlices = slices.Sorted(maps.Keys(r.badSlice))
+	if len(r.problems) == 0 {
+		return rep, nil
+	}
+	errs := make([]error, len(r.problems))
+	for i, p := range r.problems {
+		errs[i] = p
+	}
+	return rep, errors.Join(errs...)
 }
 
 // InfoOptions controls archive inspection.

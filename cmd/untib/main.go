@@ -800,10 +800,21 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 		Progress: progressFunc(status),
 	})
 	status.stop()
-	if err != nil {
+	if err != nil && len(rep.Problems) == 0 {
 		return err
 	}
+	for _, p := range rep.Problems {
+		fmt.Fprintf(a.stderr, "error: %s\n", printableLines(p.Error()))
+	}
 	printVerifyReport(a.stdout, rep)
+	if len(rep.Problems) > 0 {
+		if rep.HasFiles {
+			fmt.Fprintln(a.stderr, "Other files may still be readable with 'untib extract'.")
+		} else {
+			fmt.Fprintln(a.stderr, "Undamaged data may still be readable with 'untib extract' or 'untib rebuild'.")
+		}
+		return errReported
+	}
 	return nil
 }
 

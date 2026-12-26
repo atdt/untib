@@ -1326,6 +1326,41 @@ func TestCLIDamagedImage(t *testing.T) {
 			t.Errorf("%s: code=%d out=%s err=%s", tc.args[0], code, out, errOut)
 		}
 	}
+
+	// Verify on the damaged disk image reports the damaged chunk and suggests recovery.
+	code, out, errOut := runCLI("", nil, "verify", path)
+	if code != 1 || !strings.Contains(out, "archive: 1 problem found\n") ||
+		!strings.Contains(out, "(1 damaged)") ||
+		!strings.Contains(errOut, "error: slice 1") ||
+		!strings.Contains(errOut, "untib rebuild") {
+		t.Errorf("verify damaged disk: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Verify on a damaged file-level .tibx reports affected slices, file path, and suggests extract.
+	tibxOrig, err := os.ReadFile(filepath.Join(fixturesDir(t), "tibx-windows-files.tibx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Flip a byte in a data segment page (page 20 is in the file data region).
+	tibxBad := bytes.Clone(tibxOrig)
+	var badPath string
+	for page := 10; page < len(tibxBad)/4096-4; page++ {
+		if tibxBad[page*4096+1] == 0xff {
+			tibxBad[page*4096+100] ^= 0xa5
+			badPath = filepath.Join(t.TempDir(), "docs-bad.tibx")
+			if err := os.WriteFile(badPath, tibxBad, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	code, out, errOut = runCLI("", nil, "verify", badPath)
+	if code != 1 || !strings.Contains(out, "problem") || !strings.Contains(out, "affected file") ||
+		!strings.Contains(out, "(1 damaged)") ||
+		!strings.Contains(errOut, "error: slice") ||
+		!strings.Contains(errOut, "untib extract") {
+		t.Errorf("verify damaged tibx: code=%d out=%q err=%q", code, out, errOut)
+	}
 }
 
 func TestCLIInfoDamagedSlice(t *testing.T) {

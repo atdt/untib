@@ -76,8 +76,12 @@ func TestVerifyWarnsOfUnusableChunkMD5Table(t *testing.T) {
 			tc.change(sm.tags)
 			var warns []string
 			warn := func(s string) { warns = append(warns, s) }
-			if _, err := newChunkVerifier().verifyMaps(t.Context(), loaded.reader, []SliceMap{sm}, 1, nil, warn); err != nil {
+			rec := newVerifyRecorder()
+			if _, err := newChunkVerifier().verifyMaps(t.Context(), loaded.reader, []SliceMap{sm}, 1, 1, nil, warn, rec); err != nil {
 				t.Fatal(err)
+			}
+			if len(rec.problems) > 0 {
+				t.Fatalf("unexpected verify problems: %v", rec.problems)
 			}
 			if tc.want == "" {
 				if len(warns) != 0 {

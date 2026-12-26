@@ -418,7 +418,7 @@ func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 	return report, nil
 }
 
-func (a *trailerArchive) verifySectorBounds(ctx context.Context, cv *chunkVerifier, bounds []sliceBounds, sliceNum int, lastOnly bool, opts VerifyOptions, rep *VerifyReport) (int, error) {
+func (a *trailerArchive) verifySectorBounds(ctx context.Context, cv *chunkVerifier, bounds []sliceBounds, sliceNum int, lastOnly bool, opts VerifyOptions, rep *VerifyReport, rec *verifyRecorder) (int, error) {
 	loaded, err := loadSectorSlices(a.segs, bounds, opts.Password, true)
 	if err != nil {
 		return 0, err
@@ -435,13 +435,18 @@ func (a *trailerArchive) verifySectorBounds(ctx context.Context, cv *chunkVerifi
 			return 0, err
 		}
 	}
-	for _, sl := range chosen {
-		counts, err := cv.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs, opts.Progress, opts.Warn)
+	for i, sl := range chosen {
+		num := sliceNum
+		if !lastOnly && num == 0 {
+			num = i + 1
+		}
+		counts, err := cv.verifyMaps(ctx, loaded.reader, sl.maps, num, opts.Jobs, opts.Progress, opts.Warn, rec)
 		if err != nil {
 			return 0, err
 		}
 		rep.Maps += counts.maps
 		rep.Chunks += counts.chunks
+		rep.BadChunks += counts.badChunks
 		rep.Blocks += counts.blocks
 	}
 	return len(chosen), nil
@@ -452,14 +457,15 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		return VerifyReport{}, fmt.Errorf("%s: invalid volume header checksum", a.invalidHeader)
 	}
 	cv := newChunkVerifier()
+	rec := newVerifyRecorder()
 	if a.isDiskOnly() {
 		rep := VerifyReport{SliceNumber: opts.Slice}
-		n, err := a.verifySectorBounds(ctx, cv, a.sliceBounds(), opts.Slice, false, opts, &rep)
+		n, err := a.verifySectorBounds(ctx, cv, a.sliceBounds(), opts.Slice, false, opts, &rep, rec)
 		if err != nil {
 			return VerifyReport{}, err
 		}
 		rep.SliceCount = n
-		return rep, nil
+		return rec.finish(rep)
 	}
 
 	chosen, err := selectSlices(a.slices, opts.Slice)
@@ -471,16 +477,21 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 	type verifiedBlob struct {
 		md5    [16]byte
 		length int
+		err    error
 	}
 	verifiedBlobs := make(map[int64]verifiedBlob)
 	rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen)}
 
-	for _, s := range chosen {
+	for i, s := range chosen {
 		if err := ctx.Err(); err != nil {
 			return VerifyReport{}, err
 		}
+		sliceNum := opts.Slice
+		if sliceNum == 0 {
+			sliceNum = i + 1
+		}
 		if s.form == formSector {
-			if _, err := a.verifySectorBounds(ctx, cv, []sliceBounds{{start: s.start, end: s.end}}, 0, true, opts, &rep); err != nil {
+			if _, err := a.verifySectorBounds(ctx, cv, []sliceBounds{{start: s.start, end: s.end}}, sliceNum, true, opts, &rep, rec); err != nil {
 				return VerifyReport{}, err
 			}
 			continue
@@ -489,25 +500,30 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		rep.HasFiles = true
 		fs, err := a.openFileSlice(ctx, s, opts.Password)
 		if err != nil {
-			return VerifyReport{}, err
+			var needPW errPasswordRequired
+			if ctx.Err() != nil || errors.Is(err, ErrWrongPassword) || errors.As(err, &needPW) || len(chosen) == 1 {
+				return VerifyReport{}, err
+			}
+			rec.add(sliceNum, "", false, err)
+			continue
 		}
 		err = fs.forEachEntry(ctx, func(e winEntry) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			wrapErr := func(err error) error {
+			isDir := e.flags&listingDirectoryFlag != 0
+			item, err := scanWinItem(ctx, fs.reader, e, false, nil)
+			if err != nil {
 				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 					return err
 				}
-				return fmt.Errorf("%s: %w", e.displayPath(), err)
-			}
-			item, err := scanWinItem(ctx, fs.reader, e, false, nil)
-			if err != nil {
-				return wrapErr(err)
+				rec.add(sliceNum, e.displayPath(), !isDir, err)
+				return nil
 			}
 			resolved, err := resolveWinItem(e, item)
 			if err != nil {
-				return wrapErr(err)
+				rec.add(sliceNum, e.displayPath(), !isDir, err)
+				return nil
 			}
 			if resolved.isDir {
 				rep.Dirs++
@@ -521,14 +537,25 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 						return err
 					}
 					if cached, ok := verifiedBlobs[ob.blob.recordOffset]; ok {
+						if cached.err != nil {
+							rec.add(sliceNum, e.displayPath(), true, cached.err)
+							return nil
+						}
 						if err := checkWinBlob(ob.off, ob.blob, cached.md5, cached.length, st.size); err != nil {
-							return wrapErr(err)
+							rec.add(sliceNum, e.displayPath(), true, err)
+							return nil
 						}
 						continue
 					}
 					data, sum, err := readWinBlob(fs.reader, ob.off, ob.blob, st.size)
 					if err != nil {
-						return wrapErr(err)
+						if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+							return err
+						}
+						verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{err: err}
+						rep.BadBlobs++
+						rec.add(sliceNum, e.displayPath(), true, err)
+						return nil
 					}
 					verifiedBlobs[ob.blob.recordOffset] = verifiedBlob{md5: sum, length: len(data)}
 				}
@@ -536,11 +563,14 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			return nil
 		})
 		if err != nil {
-			return VerifyReport{}, err
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return VerifyReport{}, err
+			}
+			rec.add(sliceNum, "", false, err)
 		}
 	}
 	rep.Blobs = len(verifiedBlobs)
-	return rep, nil
+	return rec.finish(rep)
 }
 
 type trailerFileSlice struct {

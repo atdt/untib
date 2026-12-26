@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1311,4 +1312,120 @@ func TestMarkSourceError(t *testing.T) {
 			t.Errorf("%s: marked = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestVerifyContinuesPastDamage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("disk-tib-two-chunks", func(t *testing.T) {
+		p := copyFixture(t, "whole-disk.tib")
+		arch := openArchive(t, p).(*trailerArchive)
+		loaded, err := loadSectorSlices(arch.segs, arch.sliceBounds(), nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := loadChunkMap(loaded.reader, loaded.slices[0].maps[1].MapOffset, loaded.slices[0].maps[1].MapEnd)
+		if err != nil || len(m.Chunks) < 2 {
+			t.Fatalf("loadChunkMap: len=%d err=%v", len(m.Chunks), err)
+		}
+		hdrLen := volumeHeaderLen(t, p)
+		off0 := hdrLen + m.Chunks[0].Offset + 8
+		off1 := hdrLen + m.Chunks[1].Offset + 8
+		arch.Close()
+
+		flipFileByte(t, p, off0)
+		flipFileByte(t, p, off1)
+
+		rep, err := openArchive(t, p).Verify(t.Context(), VerifyOptions{Jobs: 2})
+		if err == nil {
+			t.Fatal("expected Verify error")
+		}
+		if rep.BadChunks != 2 || len(rep.Problems) != 2 || rep.Chunks <= 2 || !slices.Equal(rep.AffectedSlices, []int{1}) {
+			t.Fatalf("disk Verify = %+v, err=%v", rep, err)
+		}
+	})
+
+	t.Run("file-tib-two-items", func(t *testing.T) {
+		p := copyFixture(t, "files.tib")
+		arch := openArchive(t, p).(*trailerArchive)
+		fs, err := arch.openFileSlice(t.Context(), arch.slices[0], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var itemOffs []int64
+		if err := fs.forEachEntry(t.Context(), func(e winEntry) error {
+			if e.flags&listingDirectoryFlag == 0 && e.metaOffset > 0 {
+				itemOffs = append(itemOffs, e.metaOffset+4)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hdrLen := volumeHeaderLen(t, p)
+		arch.Close()
+		if len(itemOffs) < 2 {
+			t.Fatalf("need at least 2 files, found %d", len(itemOffs))
+		}
+		flipFileByte(t, p, hdrLen+itemOffs[0])
+		flipFileByte(t, p, hdrLen+itemOffs[1])
+
+		rep, err := openArchive(t, p).Verify(t.Context(), VerifyOptions{})
+		if err == nil {
+			t.Fatal("expected Verify error")
+		}
+		if rep.BadFiles != 2 || len(rep.Problems) != 2 || rep.Files <= 2 {
+			t.Fatalf("file Verify = %+v, err=%v", rep, err)
+		}
+	})
+
+	t.Run("container-tib-two-units", func(t *testing.T) {
+		dir := t.TempDir()
+		p := copyFixtureTo(t, dir, "mac-files.tib")
+		copyFixtureTo(t, dir, "mac-files.tib.metadata")
+		arch := openArchive(t, p).(*containerArchive)
+		cat, _, err := arch.loadCatalog(nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := arch.unlockData(nil); err != nil {
+			t.Fatal(err)
+		}
+		var unitOffs []int64
+		for off, u := range cat.unitIndex {
+			if u.unpackedLen > 16 {
+				unitOffs = append(unitOffs, int64(off))
+			}
+		}
+		slices.Sort(unitOffs)
+		if len(unitOffs) < 2 {
+			t.Fatalf("need at least 2 units, found %d", len(unitOffs))
+		}
+		rawFile, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var physOffs []int64
+		for _, off := range unitOffs[:2] {
+			var probe [16]byte
+			if _, err := arch.dataStream.raw.ReadAt(probe[:], off); err != nil {
+				t.Fatal(err)
+			}
+			idx := bytes.Index(rawFile, probe[:])
+			if idx < 0 {
+				t.Fatalf("unit at 0x%x not found in file", off)
+			}
+			physOffs = append(physOffs, int64(idx))
+		}
+		arch.Close()
+		flipFileByte(t, p, physOffs[0])
+		flipFileByte(t, p, physOffs[1])
+
+		rep, err := openArchive(t, p).Verify(t.Context(), VerifyOptions{})
+		if err == nil {
+			t.Fatal("expected Verify error")
+		}
+		if rep.BadChunks < 2 || len(rep.Problems) < 2 || rep.Chunks <= 2 {
+			t.Fatalf("container Verify = %+v, err=%v", rep, err)
+		}
+	})
 }

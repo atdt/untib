@@ -333,29 +333,89 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	}
 }
 
+func formatSliceRanges(nums []int) string {
+	var b strings.Builder
+	for i := 0; i < len(nums); {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		start := nums[i]
+		end := start
+		for i+1 < len(nums) && nums[i+1] == end+1 {
+			i++
+			end = nums[i]
+		}
+		if start == end {
+			fmt.Fprintf(&b, "%d", start)
+		} else {
+			fmt.Fprintf(&b, "%d-%d", start, end)
+		}
+		i++
+	}
+	return b.String()
+}
+
+func healthySlices(total int, affected []int) []int {
+	var healthy []int
+	for i := 1; i <= total; i++ {
+		if !slices.Contains(affected, i) {
+			healthy = append(healthy, i)
+		}
+	}
+	return healthy
+}
+
 func printVerifyReport(w io.Writer, rep tib.VerifyReport) {
+	status := "valid"
+	if n := len(rep.Problems); n == 1 {
+		status = "1 problem found"
+	} else if n > 1 {
+		status = fmt.Sprintf("%d problems found", n)
+	}
 	if rep.SliceNumber == 0 {
-		fmt.Fprintln(w, "archive: valid")
-		fmt.Fprintf(w, "slices: %d\n", rep.SliceCount)
+		fmt.Fprintf(w, "archive: %s\n", status)
+		if len(rep.AffectedSlices) > 0 {
+			detail := "affected: " + formatSliceRanges(rep.AffectedSlices)
+			if healthy := healthySlices(rep.SliceCount, rep.AffectedSlices); len(healthy) > 0 {
+				detail += "; healthy: " + formatSliceRanges(healthy)
+			}
+			fmt.Fprintf(w, "slices: %d (%s)\n", rep.SliceCount, detail)
+		} else {
+			fmt.Fprintf(w, "slices: %d\n", rep.SliceCount)
+		}
 	} else {
-		fmt.Fprintf(w, "slice %d: valid\n", rep.SliceNumber)
+		fmt.Fprintf(w, "slice %d: %s\n", rep.SliceNumber, status)
 	}
 	if rep.EndVolume > 0 {
 		fmt.Fprintf(w, "volumes: 1-%d\n", rep.EndVolume)
 	}
 	if rep.HasFiles {
-		fmt.Fprintf(w, "entries: %d (%d files, %d directories)\n", rep.Files+rep.Dirs, rep.Files, rep.Dirs)
-		if rep.Blobs > 0 {
-			fmt.Fprintf(w, "blobs: %d\n", rep.Blobs)
+		extra := ""
+		if rep.BadFiles == 1 {
+			extra = "; 1 affected file"
+		} else if rep.BadFiles > 1 {
+			extra = fmt.Sprintf("; %d affected files", rep.BadFiles)
 		}
+		fmt.Fprintf(w, "entries: %d (%d files, %d directories%s)\n", rep.Files+rep.Dirs, rep.Files, rep.Dirs, extra)
+		if rep.Blobs > 0 {
+			if rep.BadBlobs > 0 {
+				fmt.Fprintf(w, "blobs: %d (%d damaged)\n", rep.Blobs, rep.BadBlobs)
+			} else {
+				fmt.Fprintf(w, "blobs: %d\n", rep.Blobs)
+			}
+		}
+	}
+	chunks := strconv.Itoa(rep.Chunks)
+	if rep.BadChunks > 0 {
+		chunks = fmt.Sprintf("%d (%d damaged)", rep.Chunks, rep.BadChunks)
 	}
 	if rep.Maps > 0 {
 		if rep.HasFiles {
-			fmt.Fprintf(w, "maps: %d, chunks: %d\n", rep.Maps, rep.Chunks)
+			fmt.Fprintf(w, "maps: %d, chunks: %s\n", rep.Maps, chunks)
 		} else {
-			fmt.Fprintf(w, "maps: %d, chunks: %d, blocks: %d\n", rep.Maps, rep.Chunks, rep.Blocks)
+			fmt.Fprintf(w, "maps: %d, chunks: %s, blocks: %d\n", rep.Maps, chunks, rep.Blocks)
 		}
 	} else if rep.Chunks > 0 {
-		fmt.Fprintf(w, "chunks: %d\n", rep.Chunks)
+		fmt.Fprintf(w, "chunks: %s\n", chunks)
 	}
 }

@@ -2179,3 +2179,97 @@ func TestTibxExtractDamagedFiles(t *testing.T) {
 		t.Error("no damaged page affected only some of the files")
 	}
 }
+
+func TestTibxVerifyContinuesPastDamage(t *testing.T) {
+	t.Parallel()
+	src := filepath.Join(fixturesDir(t), "tibx-windows-files.tibx")
+	orig, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Find two distinct file data segments referenced in the archive, including
+	// one referenced only by slice 3.
+	a0 := openArchive(t, src).(*tibxArchive)
+	sls, err := a0.slices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := a0.items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	segSlices := make(map[uint64]map[int]bool)
+	segOffsets := make(map[uint64]uint64)
+	for _, sl := range sls {
+		for _, item := range resolveTibxSliceItems(items, sl) {
+			if isTibxMetaPath(item.rawPath) || item.subtype != tibxSubtypeRegular {
+				continue
+			}
+			s0, ok := item.stream(0)
+			if !ok {
+				continue
+			}
+			sm, err := a0.store.openStream(s0, sl.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range sm.runs {
+				if segSlices[r.segID] == nil {
+					segSlices[r.segID] = make(map[int]bool)
+				}
+				segSlices[r.segID][sl.number] = true
+				if _, ok := segOffsets[r.segID]; !ok {
+					idx, err := a0.store.lookupSegment(r.segID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					segOffsets[r.segID] = idx.globalOffset
+				}
+			}
+		}
+	}
+	var allSliceSeg, slice3OnlySeg uint64
+	for id, slMap := range segSlices {
+		if len(slMap) == 3 && allSliceSeg == 0 {
+			allSliceSeg = id
+		}
+		if len(slMap) == 1 && slMap[3] && slice3OnlySeg == 0 {
+			slice3OnlySeg = id
+		}
+	}
+	if allSliceSeg == 0 || slice3OnlySeg == 0 {
+		t.Fatalf("did not find expected segments (all=%d slice3=%d)", allSliceSeg, slice3OnlySeg)
+	}
+
+	// Corrupt both segments: Verify must report both instead of stopping at the first.
+	both := bytes.Clone(orig)
+	both[segOffsets[allSliceSeg]+100] ^= 0xa5
+	both[segOffsets[slice3OnlySeg]+100] ^= 0xa5
+	bothPath := filepath.Join(t.TempDir(), "both.tibx")
+	if err := os.WriteFile(bothPath, both, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := openArchive(t, bothPath).Verify(t.Context(), VerifyOptions{})
+	if err == nil {
+		t.Fatal("expected Verify error")
+	}
+	if rep.BadChunks != 2 || rep.BadFiles < 2 || len(rep.Problems) < 2 || !slices.Equal(rep.AffectedSlices, []int{1, 2, 3}) {
+		t.Fatalf("both damaged: rep=%+v err=%v", rep, err)
+	}
+
+	// Corrupt only the slice-3 segment: slices 1 and 2 remain unaffected.
+	s3 := bytes.Clone(orig)
+	s3[segOffsets[slice3OnlySeg]+100] ^= 0xa5
+	s3Path := filepath.Join(t.TempDir(), "slice3.tibx")
+	if err := os.WriteFile(s3Path, s3, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = openArchive(t, s3Path).Verify(t.Context(), VerifyOptions{})
+	if err == nil {
+		t.Fatal("expected Verify error")
+	}
+	if rep.BadChunks != 1 || rep.BadFiles < 1 || !slices.Equal(rep.AffectedSlices, []int{3}) {
+		t.Fatalf("slice3 damaged: rep=%+v err=%v", rep, err)
+	}
+}

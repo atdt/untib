@@ -456,14 +456,35 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 		SliceCount:  len(selected),
 		HasFiles:    a.store.scheme == "file",
 	}
+	rec := newVerifyRecorder()
 
+	type segRef struct {
+		slice  int
+		path   string
+		isFile bool
+	}
 	type segCheck struct {
 		segID     uint64
 		maxNeeded int64
 		idx       tibxSegIndexEntry
+		lookupErr error
+		refs      []segRef
+	}
+	type metaStreamKey struct {
+		sliceID uint32
+		rawPath string
+		stream  uint8
 	}
 	segMap := make(map[uint64]*segCheck)
 	var segOrder []*segCheck
+	metaStreamSegs := make(map[metaStreamKey][]uint64)
+
+	itemDisplay := func(item tibxItemEntry) (string, bool) {
+		if a.store.scheme == "file" && !isTibxMetaPath(item.rawPath) && item.subtype != tibxSubtypeContainer {
+			return displayPath(decodeTibxPathComponents(item.rawPath)), item.subtype != tibxSubtypeDir
+		}
+		return item.rawPath, false
+	}
 
 	for _, sl := range selected {
 		if err := ctx.Err(); err != nil {
@@ -474,6 +495,7 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 			if err := ctx.Err(); err != nil {
 				return VerifyReport{}, err
 			}
+			dispPath, isRegularFile := itemDisplay(item)
 			if a.store.scheme == "file" && !isTibxMetaPath(item.rawPath) && item.subtype != tibxSubtypeContainer {
 				if item.subtype == tibxSubtypeDir {
 					rep.Dirs++
@@ -484,22 +506,28 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 			for _, sd := range item.streams {
 				sm, err := a.store.openStream(sd, sl.id)
 				if err != nil {
-					return VerifyReport{}, fmt.Errorf("slice %d (%s stream %d): %w", sl.number, item.rawPath, sd.ID, err)
+					rec.add(sl.number, dispPath, isRegularFile, fmt.Errorf("stream %d: %w", sd.ID, err))
+					continue
+				}
+				var key metaStreamKey
+				if sd.ID > 0 {
+					key = metaStreamKey{sliceID: sl.id, rawPath: item.rawPath, stream: sd.ID}
 				}
 				for _, r := range sm.runs {
+					if sd.ID > 0 {
+						metaStreamSegs[key] = append(metaStreamSegs[key], r.segID)
+					}
 					end := r.segOffset + r.length
 					sc, ok := segMap[r.segID]
 					if !ok {
 						idx, err := a.store.lookupSegment(r.segID)
-						if err != nil {
-							return VerifyReport{}, fmt.Errorf("slice %d (%s): %w", sl.number, item.rawPath, err)
-						}
-						sc = &segCheck{segID: r.segID, maxNeeded: end, idx: idx}
+						sc = &segCheck{segID: r.segID, maxNeeded: end, idx: idx, lookupErr: err}
 						segMap[r.segID] = sc
 						segOrder = append(segOrder, sc)
 					} else if end > sc.maxNeeded {
 						sc.maxNeeded = end
 					}
+					sc.refs = append(sc.refs, segRef{slice: sl.number, path: dispPath, isFile: isRegularFile})
 				}
 			}
 		}
@@ -507,27 +535,55 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 
 	var totalBytes int64
 	for _, sc := range segOrder {
-		totalBytes += int64(sc.idx.pageCount) * tibxPagePayload
+		if sc.lookupErr == nil {
+			totalBytes += int64(sc.idx.pageCount) * tibxPagePayload
+		}
 	}
 	prog := newRebuildProgress(opts.Progress, len(segOrder), totalBytes)
 
 	// Verify each unique referenced segment once (page CRCs, decryption, decompression, SHA-1).
+	segErrs := make([]error, len(segOrder))
 	err = parallelDo(ctx, len(segOrder), opts.Jobs, func(i int) error {
 		sc := segOrder[i]
+		if sc.lookupErr != nil {
+			segErrs[i] = sc.lookupErr
+			prog.record(0)
+			return nil
+		}
 		bufs := decodeBufPool.Get().(*decodeBuffers)
 		defer decodeBufPool.Put(bufs)
 		data, err := a.store.decodeSegment(sc.segID, sc.idx, bufs)
 		if err != nil {
-			return err
-		}
-		if sc.maxNeeded > int64(len(data)) {
-			return fmt.Errorf("segment %d: extent requires %d bytes, decompressed length is %d", sc.segID, sc.maxNeeded, len(data))
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return err
+			}
+			segErrs[i] = err
+		} else if sc.maxNeeded > int64(len(data)) {
+			segErrs[i] = fmt.Errorf("segment %d: extent requires %d bytes, decompressed length is %d", sc.segID, sc.maxNeeded, len(data))
 		}
 		prog.record(int(sc.idx.pageCount) * tibxPagePayload)
 		return nil
 	})
 	if err != nil {
 		return VerifyReport{}, err
+	}
+
+	badSegs := make(map[uint64]bool)
+	for i, sc := range segOrder {
+		if segErrs[i] == nil {
+			continue
+		}
+		rep.BadChunks++
+		badSegs[sc.segID] = true
+		for _, ref := range sc.refs {
+			rec.add(ref.slice, ref.path, ref.isFile, segErrs[i])
+		}
+	}
+
+	streamDamaged := func(sliceID uint32, rawPath string, sid uint8) bool {
+		return slices.ContainsFunc(metaStreamSegs[metaStreamKey{sliceID: sliceID, rawPath: rawPath, stream: sid}], func(id uint64) bool {
+			return badSegs[id]
+		})
 	}
 
 	// Validate structured metadata streams (disk tags, xattrs, WIN32_STREAM_ID).
@@ -540,34 +596,36 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 			if err := ctx.Err(); err != nil {
 				return VerifyReport{}, err
 			}
+			dispPath, isRegularFile := itemDisplay(item)
 			switch a.store.scheme {
 			case "disk":
-				if _, pIdx, ok := parseTibxDiskPath(item.rawPath); ok {
+				if _, pIdx, ok := parseTibxDiskPath(item.rawPath); ok && !streamDamaged(sl.id, item.rawPath, 1) {
 					kind := "disk"
 					if pIdx > 0 {
 						kind = "partition"
 					}
 					if _, err := decodeTibxItemTags(a.store, item, sl.id, kind); err != nil {
-						return VerifyReport{}, fmt.Errorf("slice %d (%s): %w", sl.number, item.rawPath, err)
+						rec.add(sl.number, dispPath, false, err)
 					}
 				}
 			case "file":
 				if isTibxMetaPath(item.rawPath) || item.subtype == tibxSubtypeContainer {
 					continue
 				}
-				if s2, ok := item.stream(2); ok && s2.Size > 0 {
+				if s2, ok := item.stream(2); ok && s2.Size > 0 && !streamDamaged(sl.id, item.rawPath, 2) {
 					if _, err := readTibxXattrs(a.store, s2, sl.id); err != nil {
-						return VerifyReport{}, fmt.Errorf("slice %d (%s xattrs): %w", sl.number, item.rawPath, err)
+						rec.add(sl.number, dispPath, isRegularFile, fmt.Errorf("xattrs: %w", err))
 					}
 				}
 				for _, sid := range []uint8{4, 5} {
-					if sd, ok := item.stream(sid); ok && sd.Size > 0 {
+					if sd, ok := item.stream(sid); ok && sd.Size > 0 && !streamDamaged(sl.id, item.rawPath, sid) {
 						sm, err := a.store.openStream(sd, sl.id)
 						if err != nil {
-							return VerifyReport{}, fmt.Errorf("slice %d (%s stream %d): %w", sl.number, item.rawPath, sid, err)
+							rec.add(sl.number, dispPath, isRegularFile, fmt.Errorf("stream %d: %w", sid, err))
+							continue
 						}
 						if _, err := feedStreamToNTFS(sm, false); err != nil {
-							return VerifyReport{}, fmt.Errorf("slice %d (%s stream %d): %w", sl.number, item.rawPath, sid, err)
+							rec.add(sl.number, dispPath, isRegularFile, fmt.Errorf("stream %d: %w", sid, err))
 						}
 					}
 				}
@@ -576,5 +634,5 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	}
 
 	rep.Chunks = len(segOrder)
-	return rep, nil
+	return rec.finish(rep)
 }
