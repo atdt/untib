@@ -9,6 +9,7 @@ import (
 	"iter"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/atdt/untib/internal/fat"
 	"github.com/atdt/untib/internal/ntfs"
@@ -179,6 +180,25 @@ func imageKind(d fs.DirEntry) string {
 	return "file"
 }
 
+func modTimeNoZone(info fs.FileInfo) bool {
+	n, ok := info.(interface{ ModTimeNoZone() bool })
+	return ok && n.ModTimeNoZone()
+}
+
+// extractModTimeIn returns the modification time to apply when extracting a
+// file or folder. Timestamps without a recorded time zone (such as FAT) are
+// interpreted in loc so extracted files keep their recorded wall-clock time.
+func extractModTimeIn(info fs.FileInfo, loc *time.Location) time.Time {
+	t := info.ModTime()
+	if t.IsZero() || !modTimeNoZone(info) {
+		return t
+	}
+	t = t.UTC()
+	y, mo, d := t.Date()
+	h, mi, s := t.Clock()
+	return time.Date(y, mo, d, h, mi, s, t.Nanosecond(), loc)
+}
+
 func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc, yield func(ListItem, error) bool) {
 	fail := func(p string, err error) { reportError(opts.OnError, warn, p, err) }
 	finished := walkImage(ctx, fsys, ".", opts.Patterns, opts.Depth, fail, func(p string, d fs.DirEntry) bool {
@@ -190,6 +210,7 @@ func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc,
 			fail(p, trimPathError(err))
 		} else {
 			item.Time = info.ModTime()
+			item.TimeNoZone = modTimeNoZone(info)
 			if item.Kind == "file" {
 				item.Size = info.Size()
 			}
@@ -249,7 +270,7 @@ func imageEntries(ctx context.Context, fsys fs.FS, subdir string, x *extractor) 
 				return true
 			}
 			e.size = info.Size()
-			e.mtime = info.ModTime()
+			e.mtime = extractModTimeIn(info, time.Local)
 			e.write = func(dst *os.File) error { return copySparse(ctx, dst, f, info.Size()) }
 			if s, ok := f.(interface{ NamedStreams() []string }); ok {
 				e.afterMeta = func() {

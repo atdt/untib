@@ -773,14 +773,19 @@ func TestModTime(t *testing.T) {
 	for _, c := range []struct {
 		date, clock uint16
 		want        string
+		wantNoZone  bool
 	}{
-		{0, 0, "0001-01-01 00:00:00"},
-		{0x0021, 0, "1980-01-01 00:00:00"},
-		{0xff9f, 0xbf7d, "2107-12-31 23:59:58"},
-		{44 << 9, 0, "2024-01-01 00:00:00"}, // month and day are 0
+		{0, 0, "0001-01-01 00:00:00", false},
+		{0x0021, 0, "1980-01-01 00:00:00", true},
+		{0xff9f, 0xbf7d, "2107-12-31 23:59:58", true},
+		{44 << 9, 0, "2024-01-01 00:00:00", true}, // month and day are 0
 	} {
-		if got := (dirEntry{date: c.date, clock: c.clock}).ModTime().Format(time.DateTime); got != c.want {
+		e := dirEntry{date: c.date, clock: c.clock}
+		if got := e.ModTime().Format(time.DateTime); got != c.want {
 			t.Errorf("ModTime(%#x, %#x) = %s, want %s", c.date, c.clock, got, c.want)
+		}
+		if got := e.ModTimeNoZone(); got != c.wantNoZone {
+			t.Errorf("ModTimeNoZone(%#x, %#x) = %v, want %v", c.date, c.clock, got, c.wantNoZone)
 		}
 	}
 }

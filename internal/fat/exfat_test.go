@@ -377,17 +377,24 @@ func TestExFATModTime(t *testing.T) {
 	for _, c := range []struct {
 		hundredths, zone byte
 		want             string
+		wantNoZone       bool
 	}{
-		{0, 0, "2024-01-02 03:04:06"},
-		{199, 0x80, "2024-01-02 03:04:07.99"},
-		{0, 0x80 | 4, "2024-01-02 02:04:06"},           // UTC+1
-		{0, 0x80 | (0x80 - 28), "2024-01-02 10:04:06"}, // UTC-7
-		{0, 0x80 | 22, "2024-01-01 21:34:06"},          // UTC+5:30
+		{0, 0, "2024-01-02 03:04:06", true},
+		{199, 0x80, "2024-01-02 03:04:07.99", false},
+		{0, 0x80 | 4, "2024-01-02 02:04:06", false},           // UTC+1
+		{0, 0x80 | (0x80 - 28), "2024-01-02 10:04:06", false}, // UTC-7
+		{0, 0x80 | 22, "2024-01-01 21:34:06", false},          // UTC+5:30
 	} {
 		e := dirEntry{date: 44<<9 | 1<<5 | 2, clock: 3<<11 | 4<<5 | 3, hundredths: c.hundredths, zone: c.zone}
 		if got := e.ModTime().Format("2006-01-02 15:04:05.99"); got != c.want {
 			t.Errorf("hundredths %d, zone %#x: %s, want %s", c.hundredths, c.zone, got, c.want)
 		}
+		if got := e.ModTimeNoZone(); got != c.wantNoZone {
+			t.Errorf("hundredths %d, zone %#x: ModTimeNoZone = %v, want %v", c.hundredths, c.zone, got, c.wantNoZone)
+		}
+	}
+	if (dirEntry{zone: 0}).ModTimeNoZone() {
+		t.Error("zero date reported ModTimeNoZone = true")
 	}
 }
 

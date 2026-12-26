@@ -118,6 +118,11 @@ func (e dirEntry) ModTime() time.Time {
 	return t
 }
 
+// ModTimeNoZone reports whether ModTime has no recorded time zone.
+func (e dirEntry) ModTimeNoZone() bool {
+	return e.date != 0 && e.zone&0x80 == 0
+}
+
 type openFile struct {
 	*io.SectionReader
 	entry dirEntry

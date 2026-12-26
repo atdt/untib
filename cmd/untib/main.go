@@ -963,11 +963,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 				sizeStr = formatSize(item.Size)
 			}
 		}
-		timeStr := "-"
-		if !item.Time.IsZero() {
-			timeStr = formatTimestamp(item.Time)
-		}
-		fmt.Fprintf(out, "%-4s %*s %20s %s\n", item.Kind, width, sizeStr, timeStr, printable(item.Path))
+		fmt.Fprintf(out, "%-4s %*s %s %s\n", item.Kind, width, sizeStr, formatListTimestamp(item.Time, item.TimeNoZone), printable(item.Path))
 		count++
 		if limit > 0 && count >= limit {
 			return failed.err()

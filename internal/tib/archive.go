@@ -242,11 +242,14 @@ type MapRange struct {
 // ListItem describes one file or directory entry.
 // Size is -1 when the format does not store a logical size.
 // Time is the zero time.Time when unavailable.
+// TimeNoZone reports that Time has no recorded time zone and stores
+// wall-clock time as if it were UTC.
 type ListItem struct {
-	Kind string
-	Size int64
-	Time time.Time
-	Path string
+	Kind       string
+	Size       int64
+	Time       time.Time
+	TimeNoZone bool
+	Path       string
 }
 
 // ListOptions controls file listing.

@@ -142,12 +142,16 @@ func TestImageFilesMatchSource(t *testing.T) {
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
 			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
 			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
+			wantNoZone := !tc.extent.ntfs && tc.source != exfat
 			listed := make(map[string]string)
 			for item, err := range sl.List(t.Context(), ListOptions{
 				Partition: tc.partition, OnError: fail,
 			}) {
 				if err != nil {
 					t.Fatal(err)
+				}
+				if !item.Time.IsZero() && item.TimeNoZone != wantNoZone {
+					t.Errorf("%s: TimeNoZone = %v, want %v", item.Path, item.TimeNoZone, wantNoZone)
 				}
 				listed[item.Path] = "dir"
 				if item.Kind == "file" {
@@ -194,8 +198,9 @@ func checkTimes(t *testing.T, source fs.FS, dest string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if delta := got.ModTime().Sub(want.ModTime()).Abs(); delta > time.Second {
-			t.Errorf("%s has time %v, want %v", p, got.ModTime().UTC(), want.ModTime())
+		wantTime := extractModTimeIn(want, time.Local)
+		if delta := got.ModTime().Sub(wantTime).Abs(); delta > time.Second {
+			t.Errorf("%s has time %v, want %v", p, got.ModTime().UTC(), wantTime)
 		}
 		return true
 	})
@@ -685,5 +690,38 @@ func TestOnExtractSize(t *testing.T) {
 				t.Errorf("extracted %d files, reported %d bytes, want %d", sum.Extracted, total, want)
 			}
 		})
+	}
+}
+
+func TestExtractModTimeIn(t *testing.T) {
+	t.Parallel()
+	est := time.FixedZone("EST", -5*3600)
+
+	fatImg := sourceDisk(t, "source-disk.img.bz2")[18495*512 : (18495+10240)*512]
+	fatFS, err := fat.Open(bytes.NewReader(fatImg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fatInfo, err := fs.Stat(fatFS, "BIG/LINES.TXT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// FAT16 stores 2004-12-31 19:00:00 without a zone; in EST that is 2005-01-01T00:00:00Z.
+	wantFAT := time.Date(2005, 1, 1, 0, 0, 0, 0, time.UTC)
+	if got := extractModTimeIn(fatInfo, est); !got.Equal(wantFAT) {
+		t.Errorf("FAT16 in EST = %v, want %v", got.UTC(), wantFAT)
+	}
+
+	exfatFS, err := fat.Open(bytes.NewReader(sourceDisk(t, "source-exfat-partition.img.bz2")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exfatInfo, err := fs.Stat(exfatFS, "dir/Mixed Case.TXT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExFAT := time.Date(2021, 3, 4, 5, 6, 8, 0, time.UTC)
+	if got := extractModTimeIn(exfatInfo, est); !got.Equal(wantExFAT) {
+		t.Errorf("exFAT with UTC offset in EST = %v, want %v", got.UTC(), wantExFAT)
 	}
 }

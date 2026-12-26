@@ -33,6 +33,19 @@ func formatTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+// formatListTimestamp formats a list timestamp column to 20 characters.
+// Zero times are right-aligned "-"; non-zero times are left-aligned so times
+// without a recorded time zone (no trailing "Z") align with UTC times.
+func formatListTimestamp(t time.Time, noZone bool) string {
+	if t.IsZero() {
+		return fmt.Sprintf("%20s", "-")
+	}
+	if noZone {
+		return fmt.Sprintf("%-20s", t.UTC().Format("2006-01-02T15:04:05"))
+	}
+	return fmt.Sprintf("%-20s", formatTimestamp(t))
+}
+
 func formatProgress(done, total int, doneBytes, totalBytes int64, elapsed time.Duration) string {
 	secs := max(elapsed.Seconds(), 1e-9)
 	rate := float64(doneBytes) / secs / (1 << 20)

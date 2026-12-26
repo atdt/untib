@@ -1717,3 +1717,39 @@ func TestPasswordFileStdinCancel(t *testing.T) {
 		t.Fatal("list -password-file - did not exit when ctx was canceled")
 	}
 }
+
+func TestCLIListTimestamps(t *testing.T) {
+	fix := fixturesDir(t)
+	for _, tc := range []struct {
+		name    string
+		archive string
+		pattern string
+		want    string
+	}{
+		{
+			name:    "FAT16 omits Z",
+			archive: filepath.Join(fix, "fat16-partition-no-compression.tib"),
+			pattern: "BIG/LINES.TXT",
+			want:    "file  300.0 KiB 2004-12-31T19:00:00  BIG/LINES.TXT\n",
+		},
+		{
+			name:    "exFAT with UTC offset keeps Z",
+			archive: filepath.Join(fix, "tibx-exfat-partition.tibx"),
+			pattern: "dir/Mixed Case.TXT",
+			want:    "file        4 B 2021-03-04T05:06:08Z dir/Mixed Case.TXT\n",
+		},
+		{
+			name:    "NTFS keeps Z",
+			archive: filepath.Join(fix, "ntfs-partition.tib"),
+			pattern: "BIG/LINES.TXT",
+			want:    "file  300.0 KiB 2005-01-01T00:00:00Z BIG/LINES.TXT\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := runCLI("", nil, "list", tc.archive, tc.pattern)
+			if code != 0 || errOut != "" || out != tc.want {
+				t.Fatalf("code=%d err=%q out=%q, want %q", code, errOut, out, tc.want)
+			}
+		})
+	}
+}
