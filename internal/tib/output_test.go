@@ -178,7 +178,7 @@ func TestExtractLazyDest(t *testing.T) {
 		{"link", 1},
 	} {
 		dest := filepath.Join(t.TempDir(), "out")
-		sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)}, nil)
+		sum, err := extractImage(t.Context(), fsys, "C", ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)}, nil)
 		if err != nil || sum.Skipped != tc.skipped {
 			t.Errorf("%s: sum=%+v err=%v", tc.pattern, sum, err)
 		}

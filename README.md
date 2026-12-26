@@ -141,8 +141,10 @@ Patterns are optional and work the same way for `list` and `extract`:
   anchored patterns skip unrelated folders such as `Windows/`.
 
 This works for file-level backups and for NTFS, FAT and exFAT
-partitions in disk images. If a disk image has several partitions, pass
-`-partition N`:
+partitions in disk images. Files from a disk-image partition go into a
+subfolder of the `-d` folder, named for the partition's drive letter,
+such as `C`, or `partition-N` if it has no unique drive letter. If a
+disk image has several partitions, pass `-partition N`:
 
 ```sh
 untib list -partition 2 backup.tib
@@ -158,9 +160,9 @@ and alternate data streams are not restored.
 
 Re-running `extract` into the same directory skips existing files, so an
 interrupted extraction can be resumed. To extract another slice, use an
-empty folder: files kept from the first slice are not replaced. `extract`
-warns if existing files have a different size or date than in the
-backup.
+empty folder: files kept from the first slice are not replaced, and
+`extract` reports an error and exits with status 1 if any existing files
+differ in size or date from the backup.
 
 ## Options
 

@@ -169,8 +169,16 @@ func TestImageFilesMatchSource(t *testing.T) {
 			if tc.source == gpt && sum.SkippedNamedStreams != 2 {
 				t.Errorf("%d alternate streams reported, want 2", sum.SkippedNamedStreams)
 			}
-			diffContents(t, contents(t, os.DirFS(dest)), want)
-			checkTimes(t, source, dest)
+			if sum.Subdir == "" {
+				t.Fatalf("Extract returned empty Subdir")
+			}
+			ents, err := os.ReadDir(dest)
+			if err != nil || len(ents) != 1 || ents[0].Name() != sum.Subdir {
+				t.Fatalf("dest entries = %v (err=%v), want single folder %q", ents, err, sum.Subdir)
+			}
+			subDest := filepath.Join(dest, sum.Subdir)
+			diffContents(t, contents(t, os.DirFS(subDest)), want)
+			checkTimes(t, source, subDest)
 		})
 	}
 }
@@ -230,6 +238,36 @@ func TestPartitionChoice(t *testing.T) {
 	}
 }
 
+func TestPartitionSubdir(t *testing.T) {
+	t.Parallel()
+	descs := []DiskDescriptor{
+		{Kind: "disk", Disk: 1},
+		{Kind: "partition", Partition: 1, Drive: "C:"},
+		{Kind: "partition", Partition: 2, Drive: "d:"},
+		{Kind: "partition", Partition: 3},
+	}
+	if got := partitionSubdir(descs, descs[1]); got != "C" {
+		t.Errorf("unique drive C: = %q, want C", got)
+	}
+	if got := partitionSubdir(descs, descs[2]); got != "D" {
+		t.Errorf("unique drive d: = %q, want D", got)
+	}
+	if got := partitionSubdir(descs, descs[3]); got != "partition-3" {
+		t.Errorf("no drive = %q, want partition-3", got)
+	}
+
+	dup := []DiskDescriptor{
+		{Kind: "partition", Partition: 1, Drive: "C:"},
+		{Kind: "partition", Partition: 2, Drive: "c:"},
+	}
+	if got := partitionSubdir(dup, dup[0]); got != "partition-1" {
+		t.Errorf("duplicate drive 1 = %q, want partition-1", got)
+	}
+	if got := partitionSubdir(dup, dup[1]); got != "partition-2" {
+		t.Errorf("duplicate drive 2 = %q, want partition-2", got)
+	}
+}
+
 // TestDamagedChunkLosesOnlyItsFiles damages one chunk that holds part of a
 // file, and checks that files elsewhere are still extracted.
 func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
@@ -271,8 +309,8 @@ func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
 			delete(want, p)
 		}
 	}
-	diffContents(t, contents(t, os.DirFS(dest)), want)
-	assertNoTempFiles(t, dest)
+	diffContents(t, contents(t, os.DirFS(filepath.Join(dest, sum.Subdir))), want)
+	assertNoTempFiles(t, filepath.Join(dest, sum.Subdir))
 }
 
 // oddFS is a filesystem with faults.
@@ -341,7 +379,7 @@ func TestExtractImageFaults(t *testing.T) {
 	}
 	failed, skipped := make(map[string]error), make(map[string]string)
 	patterns := mustPatterns(t, "**", "a/opening", "b/cloud", "b/link")
-	sum, err := extractImage(t.Context(), fsys, ExtractOptions{
+	sum, err := extractImage(t.Context(), fsys, "", ExtractOptions{
 		Dest:     dest,
 		Patterns: patterns,
 		OnError:  func(p string, err error) { failed[p] = err },
@@ -383,7 +421,7 @@ func TestExtractImageStopsWhenItCannotWrite(t *testing.T) {
 	}
 	defer os.Chmod(dest, 0o700)
 	fsys := fstest.MapFS{"a": {}, "b": {}}
-	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+	sum, err := extractImage(t.Context(), fsys, "", ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		t.Errorf("continued after %s: %v", p, err)
 	}}, nil)
 	if !errors.Is(err, os.ErrPermission) {
@@ -401,7 +439,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}, dirErrs: map[string]error{"other": errors.New("damaged")}}
 
 	dest := t.TempDir()
-	if _, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}, nil); err != nil {
+	if _, err := extractImage(t.Context(), fsys, "", ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
@@ -412,7 +450,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	var prunedErrs int
 	anchored := mustPatterns(t, "/Tax")
 	dest = t.TempDir()
-	if _, err := extractImage(t.Context(), fsys, ExtractOptions{
+	if _, err := extractImage(t.Context(), fsys, "", ExtractOptions{
 		Dest:     dest,
 		Patterns: anchored,
 		OnError:  func(string, error) { prunedErrs++ },
@@ -433,7 +471,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}
 
 	dest = t.TempDir()
-	sum, err := extractImage(t.Context(), fsys, ExtractOptions{Dest: dest, Limit: 1}, nil)
+	sum, err := extractImage(t.Context(), fsys, "", ExtractOptions{Dest: dest, Limit: 1}, nil)
 	if err != nil || sum.Extracted != 1 || sum.Failed != 0 {
 		t.Errorf("with a limit, Extract = %+v, %v", sum, err)
 	}
@@ -453,7 +491,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	if len(paths) != 1 || !errors.Is(last, context.Canceled) {
 		t.Errorf("a cancelled listing gave %q, %v", paths, last)
 	}
-	if _, err := extractImage(ctx, fsys, ExtractOptions{Dest: t.TempDir()}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := extractImage(ctx, fsys, "", ExtractOptions{Dest: t.TempDir()}, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled extraction gave %v", err)
 	}
 

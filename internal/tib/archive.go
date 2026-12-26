@@ -261,6 +261,7 @@ type ExtractOptions struct {
 
 // ExtractSummary reports extraction counts.
 type ExtractSummary struct {
+	Subdir              string // subfolder inside Dest for a disk-image partition, or ""
 	Extracted           int
 	Skipped             int
 	Existing            int // skipped files that existed before the run

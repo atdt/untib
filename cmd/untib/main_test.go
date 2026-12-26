@@ -300,8 +300,9 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	if code != 0 || !strings.HasSuffix(out, " HELLO.TXT\n") || strings.Count(out, "\n") != 1 {
 		t.Fatalf("list -partition 1: code=%d out=%s err=%s", code, out, errOut)
 	}
-	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", "-d", t.TempDir(), diskVol)
-	if code != 0 || !strings.Contains(out, "skipped: 0\n") || !strings.Contains(errOut, "2 alternate data streams") {
+	partDest := t.TempDir()
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", "-d", partDest, diskVol)
+	if code != 0 || !strings.Contains(out, "skipped: 0 (in ") || !strings.Contains(errOut, "2 alternate data streams") {
 		t.Fatalf("extract -partition 1: code=%d out=%s err=%s", code, out, errOut)
 	}
 
@@ -900,6 +901,23 @@ func TestCLITibxCommands(t *testing.T) {
 		t.Fatalf("rebuild -disk 2 failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 
+	// Extracting multiple partitions into the same -d folder puts each in its own subfolder.
+	multiDest := t.TempDir()
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", twoDisks, "-d", multiDest)
+	if code != 0 || !strings.Contains(out, "(in "+filepath.Join(multiDest, "C")+")") {
+		t.Fatalf("extract partition 1: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runCLI("", nil, "extract", "-partition", "2", twoDisks, "-d", multiDest)
+	if code != 0 || !strings.Contains(out, "skipped: 0 (in "+filepath.Join(multiDest, "D")+")") {
+		t.Fatalf("extract partition 2: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(multiDest, "C", "BIG", "LINES.TXT")); err != nil {
+		t.Fatalf("partition 1 file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(multiDest, "D", "BIG", "LINES.TXT")); err != nil {
+		t.Fatalf("partition 2 file missing: %v", err)
+	}
+
 	// -map-offset/-map-end rejected cleanly on .tibx.
 	code, _, errOut = runCLI("", nil, "info", "-map-offset", "0", "-map-end", "16", twoDisks)
 	if code == 0 || !strings.Contains(errOut, ".tibx") {
@@ -931,10 +949,10 @@ func TestCLIPaths(t *testing.T) {
 		want    []string // files and folders below the destination
 		missing string
 	}{
-		{disk, []string{"BIG/LINES.TXT"}, []string{"BIG", "BIG/LINES.TXT"}, ""},
-		{disk, []string{"DEEP/A/B/", "HELLO.TXT"}, []string{"DEEP", "DEEP/A", "DEEP/A/B", "DEEP/A/B/C", "DEEP/A/B/C/BOTTOM.TXT", "HELLO.TXT"}, ""},
+		{disk, []string{"BIG/LINES.TXT"}, []string{"C", "C/BIG", "C/BIG/LINES.TXT"}, ""},
+		{disk, []string{"DEEP/A/B/", "HELLO.TXT"}, []string{"C", "C/DEEP", "C/DEEP/A", "C/DEEP/A/B", "C/DEEP/A/B/C", "C/DEEP/A/B/C/BOTTOM.TXT", "C/HELLO.TXT"}, ""},
 		{disk, []string{"BIG/LINES"}, nil, "BIG/LINES"},
-		{disk, []string{"HELLO.TXT", "out/"}, []string{"HELLO.TXT"}, "out/"},
+		{disk, []string{"HELLO.TXT", "out/"}, []string{"C", "C/HELLO.TXT"}, "out/"},
 		{files, []string{"C:/BIG/TEXT.TXT"}, []string{"C", "C/BIG", "C/BIG/TEXT.TXT"}, ""},
 		{files, []string{"C:/big"}, []string{"C", "C/BIG", "C/BIG/LINES.TXT", "C/BIG/TEXT.TXT"}, ""},
 		{seq, []string{"C:/BIG"}, []string{"C", "C/BIG", "C/BIG/LINES.TXT"}, ""},
@@ -1101,17 +1119,18 @@ func TestCLIExistingFiles(t *testing.T) {
 		t.Fatalf("first extract: code=%d err=%s", code, errOut)
 	}
 	for _, tc := range []struct {
-		args    []string
-		want    string
-		wantNot string
+		args     []string
+		wantCode int
+		want     string
+		wantNot  string
 	}{
-		{nil, "23 files already exist and were kept (pass -v to list)\n", "differ"},
-		{[]string{"-slice", "1"}, "warning: 9 of these files differ in size or date from the backup and were not replaced; ", "evolving.txt"},
-		{[]string{"-slice", "1", "-v"}, "skip S:/tree/evolving.txt: already exists (different size or date)\n", "pass -v"},
+		{nil, 0, "23 files already exist and were kept (pass -v to list)\n", "differ"},
+		{[]string{"-slice", "1"}, 1, "error: 9 of these files differ in size or date from the backup and were not replaced; ", "evolving.txt"},
+		{[]string{"-slice", "1", "-v"}, 1, "skip S:/tree/evolving.txt: already exists (different size or date)\n", "pass -v"},
 	} {
 		code, _, errOut := runCLI("", nil, append([]string{"extract", archive, "-d", dest}, tc.args...)...)
-		if code != 0 || !strings.Contains(errOut, tc.want) || strings.Contains(errOut, tc.wantNot) {
-			t.Errorf("%q: code=%d err=%s", tc.args, code, errOut)
+		if code != tc.wantCode || !strings.Contains(errOut, tc.want) || strings.Contains(errOut, tc.wantNot) {
+			t.Errorf("%q: code=%d (want %d) err=%s", tc.args, code, tc.wantCode, errOut)
 		}
 	}
 }
@@ -1241,7 +1260,7 @@ func TestCLIDamagedImage(t *testing.T) {
 	if code, _, errOut := runCLI("", nil, "extract", "-d", healthy, fixture, "LINES.TXT"); code != 0 {
 		t.Fatal(errOut)
 	}
-	lines, err := os.ReadFile(filepath.Join(healthy, "BIG", "LINES.TXT"))
+	lines, err := os.ReadFile(filepath.Join(healthy, "E", "BIG", "LINES.TXT"))
 	if err != nil {
 		t.Fatal(err)
 	}

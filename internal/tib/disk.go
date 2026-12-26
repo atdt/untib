@@ -179,16 +179,20 @@ var _ DiskSlice = (*diskSlice)(nil)
 
 func (s *diskSlice) Number() int { return s.number }
 
-func (s *diskSlice) openPartition(partition int) (fs.FS, error) {
+func (s *diskSlice) openPartition(partition int) (fs.FS, DiskDescriptor, error) {
 	desc, err := choosePartition(s.image.partitions(), partition)
 	if err != nil {
-		return nil, err
+		return nil, DiskDescriptor{}, err
 	}
 	layout, err := s.image.planLayout(0, desc.Partition, nil)
 	if err != nil {
-		return nil, err
+		return nil, DiskDescriptor{}, err
 	}
-	return openPartitionFS(layout, desc, s.warn)
+	fsys, err := openPartitionFS(layout, desc, s.warn)
+	if err != nil {
+		return nil, DiskDescriptor{}, err
+	}
+	return fsys, desc, nil
 }
 
 func (s *diskSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
@@ -197,7 +201,7 @@ func (s *diskSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListIt
 			yield(ListItem{}, err)
 			return
 		}
-		fsys, err := s.openPartition(opts.Partition)
+		fsys, _, err := s.openPartition(opts.Partition)
 		if err != nil {
 			yield(ListItem{}, err)
 			return
@@ -210,11 +214,12 @@ func (s *diskSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSu
 	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}
-	fsys, err := s.openPartition(opts.Partition)
+	fsys, desc, err := s.openPartition(opts.Partition)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	return extractImage(ctx, fsys, opts, s.warn)
+	subdir := partitionSubdir(s.image.partitions(), desc)
+	return extractImage(ctx, fsys, subdir, opts, s.warn)
 }
 
 func (s *diskSlice) OpenDisk(opts DiskOptions) (*Disk, error) {

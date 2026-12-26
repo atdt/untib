@@ -57,6 +57,23 @@ func choosePartition(descs []DiskDescriptor, number int) (DiskDescriptor, error)
 	return parts[0], nil
 }
 
+// partitionSubdir names the folder under Dest for a partition's files: its
+// drive letter (such as "C") if unique in the slice, or "partition-N".
+func partitionSubdir(descs []DiskDescriptor, chosen DiskDescriptor) string {
+	if isDrive(chosen.Drive) {
+		count := 0
+		for _, d := range descs {
+			if d.Kind == "partition" && strings.EqualFold(d.Drive, chosen.Drive) {
+				count++
+			}
+		}
+		if count == 1 {
+			return strings.ToUpper(chosen.Drive[:1])
+		}
+	}
+	return fmt.Sprintf("partition-%d", chosen.Partition)
+}
+
 // openPartitionFS opens the filesystem of the partition that layout covers.
 // It goes by the boot sector, because archives label FAT12 volumes as FAT16.
 func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.FS, error) {
@@ -161,7 +178,7 @@ func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc,
 	}
 }
 
-func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions, warn WarnFunc) (ExtractSummary, error) {
+func extractImage(ctx context.Context, fsys fs.FS, subdir string, opts ExtractOptions, warn WarnFunc) (ExtractSummary, error) {
 	// Names have no drive letter, and can contain backslashes.
 	x, err := newExtractor(opts, false, warn)
 	if err != nil {
@@ -169,16 +186,22 @@ func extractImage(ctx context.Context, fsys fs.FS, opts ExtractOptions, warn War
 	}
 	defer x.close()
 	x.keepGoing = true
-	return x.extractEntries(ctx, imageEntries(ctx, fsys, x))
+	sum, err := x.extractEntries(ctx, imageEntries(ctx, fsys, subdir, x))
+	sum.Subdir = subdir
+	return sum, err
 }
 
-func imageEntries(ctx context.Context, fsys fs.FS, x *extractor) iter.Seq[extractEntry] {
+func imageEntries(ctx context.Context, fsys fs.FS, subdir string, x *extractor) iter.Seq[extractEntry] {
 	return func(yield func(extractEntry) bool) {
 		walkImage(ctx, fsys, ".", x.patterns, x.fail, func(p string, d fs.DirEntry) bool {
 			if !x.patterns.Match(p) {
 				return true
 			}
-			e := extractEntry{components: strings.Split(p, "/"), path: p, kind: imageKind(d)}
+			parts := strings.Split(p, "/")
+			if subdir != "" {
+				parts = append([]string{subdir}, parts...)
+			}
+			e := extractEntry{components: parts, path: p, kind: imageKind(d)}
 			if e.kind == "symlink" {
 				e.skipReason = "symbolic link"
 				return yield(e)

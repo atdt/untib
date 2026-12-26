@@ -927,7 +927,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	showCount()
 	sum, err := sl.Extract(ctx, opts)
 	status.stop()
-	if err != nil && sum == (tib.ExtractSummary{}) {
+	if err != nil && sum == (tib.ExtractSummary{Subdir: sum.Subdir}) {
 		return describeChoices(err)
 	}
 	report := func(count int, singular, plural string) {
@@ -952,20 +952,30 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		if sum.Differing == 1 {
 			differ, were = "differs", "was"
 		}
-		fmt.Fprintf(a.stderr, "warning: %d of these files %s in size or date from the backup and %s not replaced; to get the backup's versions, extract to an empty folder\n", sum.Differing, differ, were)
+		fmt.Fprintf(a.stderr, "error: %d of these files %s in size or date from the backup and %s not replaced; to get the backup's versions, extract to an empty folder\n", sum.Differing, differ, were)
 	}
 	fmt.Fprintf(a.stdout, "extracted files: %d, skipped: %d", sum.Extracted, sum.Skipped)
 	if sum.Failed > 0 {
 		fmt.Fprintf(a.stdout, ", failed: %d", sum.Failed)
+	}
+	if sum.Subdir != "" && (sum.Extracted > 0 || sum.Existing > 0) {
+		fmt.Fprintf(a.stdout, " (in %s)", printable(filepath.Join(dest, sum.Subdir)))
 	}
 	fmt.Fprintln(a.stdout)
 	if err != nil {
 		return err
 	}
 	if limit > 0 && sum.Extracted >= limit {
-		return failed.err()
+		if err := failed.err(); err != nil {
+			return err
+		}
+	} else if err := a.finishMatched(patterns, &failed); err != nil {
+		return err
 	}
-	return a.finishMatched(patterns, &failed)
+	if sum.Differing > 0 {
+		return errReported
+	}
+	return nil
 }
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
