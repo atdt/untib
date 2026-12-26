@@ -101,10 +101,9 @@ func backupGPT(r io.ReaderAt, sectorSize, size int64, warn WarnFunc) (int64, []b
 	_, _ = binary.Encode(raw[:92], binary.LittleEndian, h)
 	binary.LittleEndian.PutUint32(raw[16:20], crc32.ChecksumIEEE(raw[:h.Length]))
 
-	patch := make([]byte, size-offset)
-	copy(patch, entries)
-	copy(patch[int64(h.Current)*sectorSize-offset:], raw[:h.Length])
-	return offset, patch, nil
+	copy(backupArea, entries)
+	copy(backupArea[int64(h.Current)*sectorSize-offset:], raw[:h.Length])
+	return offset, backupArea, nil
 }
 
 // restoreBackupGPT writes the reconstructed secondary GPT patch to rw when

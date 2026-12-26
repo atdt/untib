@@ -418,33 +418,47 @@ func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 	return report, nil
 }
 
+func (a *trailerArchive) verifySectorBounds(ctx context.Context, cv *chunkVerifier, bounds []sliceBounds, sliceNum int, lastOnly bool, opts VerifyOptions, rep *VerifyReport) (int, error) {
+	loaded, err := loadSectorSlices(a.segs, bounds, opts.Password, true)
+	if err != nil {
+		return 0, err
+	}
+	if len(loaded.slices) == 0 {
+		return 0, errors.New("no slice directory found to verify")
+	}
+	var chosen []sectorSlice
+	if lastOnly {
+		chosen = loaded.slices[len(loaded.slices)-1:]
+	} else {
+		chosen, err = selectSlices(loaded.slices, sliceNum)
+		if err != nil {
+			return 0, err
+		}
+	}
+	for _, sl := range chosen {
+		counts, err := cv.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs, opts.Progress, opts.Warn)
+		if err != nil {
+			return 0, err
+		}
+		rep.Maps += counts.maps
+		rep.Chunks += counts.chunks
+		rep.Blocks += counts.blocks
+	}
+	return len(chosen), nil
+}
+
 func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if a.invalidHeader != "" {
 		return VerifyReport{}, fmt.Errorf("%s: invalid volume header checksum", a.invalidHeader)
 	}
+	cv := newChunkVerifier()
 	if a.isDiskOnly() {
-		loaded, err := loadSectorSlices(a.segs, a.sliceBounds(), opts.Password, true)
+		rep := VerifyReport{SliceNumber: opts.Slice}
+		n, err := a.verifySectorBounds(ctx, cv, a.sliceBounds(), opts.Slice, false, opts, &rep)
 		if err != nil {
 			return VerifyReport{}, err
 		}
-		if len(loaded.slices) == 0 {
-			return VerifyReport{}, errors.New("no slice directory found to verify")
-		}
-		chosen, err := selectSlices(loaded.slices, opts.Slice)
-		if err != nil {
-			return VerifyReport{}, err
-		}
-		v := newChunkVerifier()
-		rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen)}
-		for _, sl := range chosen {
-			counts, err := v.verifyMaps(ctx, loaded.reader, sl.maps, opts.Jobs, opts.Progress, opts.Warn)
-			if err != nil {
-				return VerifyReport{}, err
-			}
-			rep.Maps += counts.maps
-			rep.Chunks += counts.chunks
-			rep.Blocks += counts.blocks
-		}
+		rep.SliceCount = n
 		return rep, nil
 	}
 
@@ -452,14 +466,13 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	pwFunc := cachePassword(opts.Password)
+	opts.Password = cachePassword(opts.Password)
 
 	type verifiedBlob struct {
 		md5    [16]byte
 		length int
 	}
 	verifiedBlobs := make(map[int64]verifiedBlob)
-	cv := newChunkVerifier()
 	rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen)}
 
 	for _, s := range chosen {
@@ -467,25 +480,14 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			return VerifyReport{}, err
 		}
 		if s.form == formSector {
-			loaded, err := loadSectorSlices(a.segs, []sliceBounds{{start: s.start, end: s.end}}, pwFunc, true)
-			if err != nil {
+			if _, err := a.verifySectorBounds(ctx, cv, []sliceBounds{{start: s.start, end: s.end}}, 0, true, opts, &rep); err != nil {
 				return VerifyReport{}, err
 			}
-			if len(loaded.slices) == 0 {
-				return VerifyReport{}, errors.New("no slice directory found to verify")
-			}
-			counts, err := cv.verifyMaps(ctx, loaded.reader, loaded.slices[len(loaded.slices)-1].maps, opts.Jobs, opts.Progress, opts.Warn)
-			if err != nil {
-				return VerifyReport{}, err
-			}
-			rep.Maps += counts.maps
-			rep.Chunks += counts.chunks
-			rep.Blocks += counts.blocks
 			continue
 		}
 
 		rep.HasFiles = true
-		fs, err := a.openFileSlice(ctx, s, pwFunc)
+		fs, err := a.openFileSlice(ctx, s, opts.Password)
 		if err != nil {
 			return VerifyReport{}, err
 		}
@@ -549,7 +551,7 @@ type trailerFileSlice struct {
 
 func (s *trailerFileSlice) Number() int { return s.number }
 
-func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, visibleNum int, opts SliceOptions) (Slice, error) {
+func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, pickNum, number int, opts SliceOptions) (Slice, error) {
 	loaded, err := loadSectorSlices(a.segs, bounds, opts.Password, true)
 	if err != nil {
 		return nil, err
@@ -557,20 +559,12 @@ func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, visibleNum int, o
 	if len(loaded.slices) == 0 {
 		return nil, errors.New("no slice directory found; pass -map-offset and -map-end")
 	}
-	pickNum := 0
-	if visibleNum == 0 {
-		pickNum = opts.Number
-	}
 	sl, err := pickSlice(loaded.slices, pickNum)
 	if err != nil {
 		return nil, err
 	}
-	number := visibleNum
 	if number == 0 {
-		number = opts.Number
-		if number == 0 {
-			number = len(loaded.slices)
-		}
+		number = len(loaded.slices)
 	}
 	return &diskSlice{
 		number: number,
@@ -584,7 +578,7 @@ func (a *trailerArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slic
 		return nil, err
 	}
 	if a.isDiskOnly() {
-		return a.openSectorSlice(a.sliceBounds(), 0, opts)
+		return a.openSectorSlice(a.sliceBounds(), opts.Number, opts.Number, opts)
 	}
 
 	s, err := pickSlice(a.slices, opts.Number)
@@ -596,7 +590,7 @@ func (a *trailerArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slic
 		number = len(a.slices)
 	}
 	if s.form == formSector {
-		return a.openSectorSlice([]sliceBounds{{start: s.start, end: s.end}}, number, opts)
+		return a.openSectorSlice([]sliceBounds{{start: s.start, end: s.end}}, 0, number, opts)
 	}
 
 	fs, err := a.openFileSlice(ctx, s, opts.Password)

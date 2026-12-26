@@ -21,29 +21,23 @@ const progressInterval = 100 * time.Millisecond
 // parallelDo runs fn(0..n-1) across up to jobs goroutines, stopping early on
 // context cancellation or the first error.
 func parallelDo(ctx context.Context, n, jobs int, fn func(i int) error) error {
-	if jobs <= 1 || n <= 1 {
-		for i := range n {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := fn(i); err != nil {
-				return err
-			}
-		}
+	if n <= 0 {
 		return nil
 	}
-	workers := min(jobs, n)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	var next atomic.Int64
-	var failed atomic.Bool
-	var firstErr error
 	var errOnce sync.Once
+	var firstErr error
 	var wg sync.WaitGroup
-	for range workers {
+	for range min(max(jobs, 1), n) {
 		wg.Go(func() {
-			for !failed.Load() {
-				if err := ctx.Err(); err != nil {
-					errOnce.Do(func() { firstErr = err })
-					failed.Store(true)
+			for {
+				if runCtx.Err() != nil {
+					if err := ctx.Err(); err != nil {
+						errOnce.Do(func() { firstErr = err })
+					}
 					return
 				}
 				i := int(next.Add(1) - 1)
@@ -52,7 +46,7 @@ func parallelDo(ctx context.Context, n, jobs int, fn func(i int) error) error {
 				}
 				if err := fn(i); err != nil {
 					errOnce.Do(func() { firstErr = err })
-					failed.Store(true)
+					cancel()
 					return
 				}
 			}

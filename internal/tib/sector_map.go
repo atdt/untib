@@ -318,9 +318,19 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 		clusterSectors = 1
 	}
 
-	_, hasWideA := rawTags[tagWidePerChunkA]
-	_, hasWideB := rawTags[tagWidePerChunkB]
-	hasWide := hasWideA || hasWideB
+	var perChunk uint64
+	hasWide := false
+	for _, t := range []uint16{tagWidePerChunkA, tagWidePerChunkB, tagPerChunk} {
+		v, ok, err := tagUint(rawTags, t)
+		if err != nil {
+			return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
+		}
+		if ok {
+			perChunk = v
+			hasWide = t != tagPerChunk
+			break
+		}
+	}
 	indexed := !hasCluster && !hasWide
 	_, hasIndexed64 := rawTags[tagIndexed64]
 
@@ -329,18 +339,6 @@ func loadChunkMap(r io.ReaderAt, start, end int64) (*ChunkMap, error) {
 		width = 20
 	} else if indexed {
 		width = 16
-	}
-
-	var perChunk uint64
-	for _, t := range []uint16{tagWidePerChunkA, tagWidePerChunkB, tagPerChunk} {
-		v, ok, err := tagUint(rawTags, t)
-		if err != nil {
-			return nil, fmt.Errorf("chunk map at 0x%x: %w", start, err)
-		}
-		if ok {
-			perChunk = v
-			break
-		}
 	}
 	if sectorSize == 0 || clusterSectors == 0 || perChunk == 0 ||
 		clusterSectors > uint64(defaultMaxRecordSize)/sectorSize {

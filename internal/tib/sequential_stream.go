@@ -252,9 +252,8 @@ func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, v
 	if consume != nil {
 		consumeErr = consume(lr)
 	}
-	var drainErr error
 	if capture.err == nil && lr.N > 0 {
-		_, drainErr = io.Copy(io.Discard, lr)
+		_, _ = io.Copy(io.Discard, lr)
 	}
 	closeErr := rc.Close()
 
@@ -263,9 +262,6 @@ func readSeqField(chain *seqChain, limit int64, consume func(io.Reader) error, v
 	}
 	if lr.N == 0 {
 		return 0, fmt.Errorf("field at 0x%x exceeds output limit %d", start, limit)
-	}
-	if drainErr != nil {
-		return 0, wrapStreamErr(drainErr)
 	}
 	if closeErr != nil {
 		return 0, wrapStreamErr(closeErr)

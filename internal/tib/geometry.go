@@ -147,14 +147,6 @@ func decodeASCIIReplace(raw []byte) string {
 	return b.String()
 }
 
-func decodeDrive(tags map[uint16][]byte) string {
-	letter := bytes.TrimRight(tags[tagDriveLetter], "\x00")
-	if len(letter) == 1 && ((letter[0] >= 'a' && letter[0] <= 'z') || (letter[0] >= 'A' && letter[0] <= 'Z')) {
-		return string(letter) + ":"
-	}
-	return ""
-}
-
 func decodeDevice(tags map[uint16][]byte) (string, error) {
 	raw, ok := tags[tagDevice]
 	if !ok || len(raw) == 0 {
@@ -165,14 +157,6 @@ func decodeDevice(tags map[uint16][]byte) (string, error) {
 		return "", fmt.Errorf("device tag length %d exceeds %d-byte payload", n, len(raw)-1)
 	}
 	return strings.TrimRight(decodeASCIIReplace(raw[1:1+n]), "\x00"), nil
-}
-
-func decodeDiskModel(tags map[uint16][]byte) string {
-	raw := tags[tagDiskName]
-	if len(raw) == 0 {
-		return ""
-	}
-	return strings.TrimRight(decodeASCIIReplace(raw), "\x00")
 }
 
 func volumeLabel(tags map[uint16][]byte, fsType string) string {
@@ -291,7 +275,10 @@ func decodeDiskDescriptor(tags map[uint16][]byte, kind string) (DiskDescriptor, 
 	var used int64
 	var hasUsed, sectorBySector bool
 	if kind == "partition" {
-		drive = decodeDrive(tags)
+		if letter := bytes.TrimRight(tags[tagDriveLetter], "\x00"); len(letter) == 1 &&
+			((letter[0] >= 'a' && letter[0] <= 'z') || (letter[0] >= 'A' && letter[0] <= 'Z')) {
+			drive = string(letter) + ":"
+		}
 		_, sectorBySector = tags[tagSectorBySector]
 		used, hasUsed, err = usedSize(tags, sectorSize, hasSectorSize)
 		if err != nil {
@@ -330,7 +317,7 @@ func decodeDiskDescriptor(tags map[uint16][]byte, kind string) (DiskDescriptor, 
 		FSType:         fsType,
 		Drive:          drive,
 		Label:          volumeLabel(tags, fsType),
-		Model:          decodeDiskModel(tags),
+		Model:          strings.TrimRight(decodeASCIIReplace(tags[tagDiskName]), "\x00"),
 		Device:         device,
 	}, nil
 }

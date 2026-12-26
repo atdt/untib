@@ -190,18 +190,10 @@ func consumeWinRecord(ctx context.Context, r sizedReaderAt, offset, maxBytes int
 	var limitErr error
 	if bodyErr == nil && capture.err == nil && limit >= 0 && cr.n == limit {
 		var extra [1]byte
-		for {
-			m, extraErr := csrc.Read(extra[:])
-			if m > 0 {
-				limitErr = fmt.Errorf("%w (%d bytes)", errDecompressedLimit, limit)
-				break
-			}
-			if extraErr != nil {
-				if !errors.Is(extraErr, io.EOF) && capture.err == nil {
-					bodyErr = extraErr
-				}
-				break
-			}
+		if _, extraErr := io.ReadFull(csrc, extra[:]); extraErr == nil {
+			limitErr = fmt.Errorf("%w (%d bytes)", errDecompressedLimit, limit)
+		} else if !errors.Is(extraErr, io.EOF) && capture.err == nil {
+			bodyErr = extraErr
 		}
 	}
 	closeErr := rc.Close()
@@ -393,18 +385,6 @@ func parseWinConfig(data []byte) (winConfig, error) {
 	}, nil
 }
 
-func metainfoEncryption(cfg winConfig) string {
-	for _, attr := range cfg.attributes {
-		if attr.Key != "metainfo" {
-			continue
-		}
-		if m := reMetainfoEnc.FindStringSubmatch(attr.Value); len(m) == 2 && m[1] != "none" {
-			return m[1]
-		}
-	}
-	return ""
-}
-
 func sliceConfigs(records []winRecord) ([]winConfig, error) {
 	var out []winConfig
 	for _, rec := range records {
@@ -444,8 +424,15 @@ func sliceEncryption(records []winRecord, configs []winConfig) (string, *winConf
 		}
 	}
 	for _, c := range configs {
-		if m := metainfoEncryption(c); m != "" {
-			return m, cfg
+		for _, attr := range c.attributes {
+			if attr.Key == "metainfo" {
+				if m := reMetainfoEnc.FindStringSubmatch(attr.Value); len(m) == 2 && m[1] != "none" {
+					if m[1] == "" {
+						break
+					}
+					return m[1], cfg
+				}
+			}
 		}
 	}
 	if hasKeyBlob {
@@ -598,14 +585,15 @@ func parseWinTreeListingStream(r io.Reader, ver winVersion, yield func(winEntry)
 	if err := s.expectEOF(); err != nil {
 		return errMalformedListing
 	}
-	var walk func(nodes []treeNode, prefix []string) error
-	walk = func(nodes []treeNode, prefix []string) error {
+	var parts []string
+	var walk func(nodes []treeNode) error
+	walk = func(nodes []treeNode) error {
 		for _, node := range nodes {
 			part := strings.TrimRight(node.name, `/\`)
 			if part == "" {
 				part = node.name
 			}
-			parts := append(slices.Clone(prefix), part)
+			parts = append(parts, part)
 			if err := yield(winEntry{
 				path:       strings.Join(parts, "/"),
 				name:       part,
@@ -617,13 +605,14 @@ func parseWinTreeListingStream(r io.Reader, ver winVersion, yield func(winEntry)
 			}); err != nil {
 				return err
 			}
-			if err := walk(node.children, parts); err != nil {
+			if err := walk(node.children); err != nil {
 				return err
 			}
+			parts = parts[:len(parts)-1]
 		}
 		return nil
 	}
-	return walk(roots, nil)
+	return walk(roots)
 }
 
 func streamWinListing(ctx context.Context, r sizedReaderAt, offset int64, cfg *winConfig, yield func(winEntry) error) error {

@@ -7,6 +7,24 @@ import (
 	"slices"
 )
 
+func readLZ4ExtraLen(src []byte, pos, base, limit int, what string) (int, int, error) {
+	n := base
+	for {
+		if pos >= len(src) {
+			return 0, pos, fmt.Errorf("lz4: truncated %s length", what)
+		}
+		b := src[pos]
+		pos++
+		n += int(b)
+		if n > limit {
+			return 0, pos, fmt.Errorf("lz4: %s length exceeds output limit", what)
+		}
+		if b != 255 {
+			return n, pos, nil
+		}
+	}
+}
+
 // decodeLZ4Block decompresses a raw LZ4 block and appends the output to dst.
 // Back-copy matches may reference bytes already in dst (for streaming LZ4
 // blocks with a sliding dictionary). wantTotal is the expected len(dst) after
@@ -14,12 +32,6 @@ import (
 func decodeLZ4Block(dst, src []byte, wantTotal int) ([]byte, error) {
 	if wantTotal < len(dst) {
 		return nil, errors.New("lz4: target length precedes output buffer")
-	}
-	if len(src) == 0 {
-		if len(dst) != wantTotal {
-			return nil, fmt.Errorf("lz4: empty block produced %d bytes, want %d", len(dst), wantTotal)
-		}
-		return dst, nil
 	}
 
 	pos := 0
@@ -29,19 +41,10 @@ func decodeLZ4Block(dst, src []byte, wantTotal int) ([]byte, error) {
 
 		litLen := int(token >> 4)
 		if litLen == 15 {
-			for {
-				if pos >= len(src) {
-					return nil, errors.New("lz4: truncated literal length")
-				}
-				b := src[pos]
-				pos++
-				litLen += int(b)
-				if litLen > wantTotal-len(dst) {
-					return nil, errors.New("lz4: literal length exceeds output limit")
-				}
-				if b != 255 {
-					break
-				}
+			var err error
+			litLen, pos, err = readLZ4ExtraLen(src, pos, litLen, wantTotal-len(dst), "literal")
+			if err != nil {
+				return nil, err
 			}
 		}
 		if litLen > len(src)-pos {
@@ -67,19 +70,10 @@ func decodeLZ4Block(dst, src []byte, wantTotal int) ([]byte, error) {
 
 		matchLen := int(token&0x0f) + 4
 		if token&0x0f == 15 {
-			for {
-				if pos >= len(src) {
-					return nil, errors.New("lz4: truncated match length")
-				}
-				b := src[pos]
-				pos++
-				matchLen += int(b)
-				if matchLen > wantTotal-len(dst) {
-					return nil, errors.New("lz4: match length exceeds output limit")
-				}
-				if b != 255 {
-					break
-				}
+			var err error
+			matchLen, pos, err = readLZ4ExtraLen(src, pos, matchLen, wantTotal-len(dst), "match")
+			if err != nil {
+				return nil, err
 			}
 		}
 		if matchLen > wantTotal-len(dst) {

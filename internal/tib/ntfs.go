@@ -1,7 +1,6 @@
 package tib
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -87,7 +86,8 @@ func (d *ntfsStreamDecoder) recordName() error {
 		return fmt.Errorf("NTFS alternate stream names exceed %d-byte limit", maxNTFSNamedBytes)
 	}
 	d.namedBytes += len(d.nameBuf)
-	d.named = append(d.named, bytes.Clone(d.nameBuf))
+	d.named = append(d.named, d.nameBuf)
+	d.nameBuf = nil
 	return nil
 }
 
@@ -210,7 +210,7 @@ func (d *ntfsStreamDecoder) Write(p []byte) (int, error) {
 			if d.hdr.nameSize > 0 {
 				d.remaining = uint64(d.hdr.nameSize)
 				if !d.inSparse && d.collectNamed {
-					d.nameBuf = d.nameBuf[:0]
+					d.nameBuf = make([]byte, 0, d.hdr.nameSize)
 				}
 				d.state = ntfsStateName
 				continue
