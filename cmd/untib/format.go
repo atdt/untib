@@ -245,11 +245,6 @@ func printInfoHeader(w io.Writer, rep *tib.InfoReport, verbose bool) {
 	}
 }
 
-func printInfoReport(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
-	printInfoHeader(w, rep, verbose)
-	printInfoSlices(w, rep, verbose, showPassHint)
-}
-
 func printEncryption(w io.Writer, indent, method string, passwordOnly bool, hintTarget string) {
 	if method != "" {
 		if hintTarget != "" {
@@ -346,9 +341,6 @@ func printVerifyReport(w io.Writer, rep tib.VerifyReport) {
 		if rep.Blobs > 0 {
 			fmt.Fprintf(w, "blobs: %d\n", rep.Blobs)
 		}
-		if rep.Chunks > 0 && rep.Maps == 0 {
-			fmt.Fprintf(w, "chunks: %d\n", rep.Chunks)
-		}
 	}
 	if rep.Maps > 0 {
 		if rep.HasFiles {
@@ -356,7 +348,7 @@ func printVerifyReport(w io.Writer, rep tib.VerifyReport) {
 		} else {
 			fmt.Fprintf(w, "maps: %d, chunks: %d, blocks: %d\n", rep.Maps, rep.Chunks, rep.Blocks)
 		}
-	} else if !rep.HasFiles && rep.Chunks > 0 {
+	} else if rep.Chunks > 0 {
 		fmt.Fprintf(w, "chunks: %d\n", rep.Chunks)
 	}
 }

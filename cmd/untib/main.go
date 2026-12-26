@@ -292,6 +292,12 @@ func anyFlagSet(fs *flag.FlagSet, names ...string) bool {
 	return found
 }
 
+type intMinCheck struct {
+	name   string
+	ptr    *int
+	minVal int
+}
+
 type commandFlags struct {
 	*flag.FlagSet
 	app          *app
@@ -300,12 +306,13 @@ type commandFlags struct {
 	notes        string
 	password     string
 	passwordFile string
+	minChecks    []intMinCheck
 }
 
 func (a *app) newFlagSet(name, posUsage string) *commandFlags {
 	usage := fmt.Sprintf("untib %s [flags] %s", name, posUsage)
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	// parseAtLeast prints errors and help itself. FlagSet would print the full
+	// parsePos prints errors and help itself. FlagSet would print the full
 	// help after every error.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
@@ -327,15 +334,20 @@ func (f *commandFlags) printHelp(w io.Writer) {
 	fmt.Fprint(w, f.notes)
 }
 
+func (f *commandFlags) intMinVar(p *int, name string, value, minVal int, usage string) {
+	f.IntVar(p, name, value, usage)
+	f.minChecks = append(f.minChecks, intMinCheck{name: name, ptr: p, minVal: minVal})
+}
+
 func (f *commandFlags) parse(args []string, wantPos int) ([]string, error) {
-	pos, err := f.parseAtLeast(args, wantPos)
-	if err == nil && len(pos) > wantPos {
-		return nil, fmt.Errorf("usage: %s", f.usage)
-	}
-	return pos, err
+	return f.parsePos(args, wantPos, wantPos)
 }
 
 func (f *commandFlags) parseAtLeast(args []string, minPos int) ([]string, error) {
+	return f.parsePos(args, minPos, -1)
+}
+
+func (f *commandFlags) parsePos(args []string, minPos, maxPos int) ([]string, error) {
 	pos, err := parseInterspersed(f.FlagSet, args)
 	if errors.Is(err, flag.ErrHelp) {
 		f.printHelp(f.app.stdout)
@@ -345,20 +357,22 @@ func (f *commandFlags) parseAtLeast(args []string, minPos int) ([]string, error)
 		fmt.Fprintf(f.app.stderr, "untib: %s\nRun 'untib %s -h' for usage.\n", printable(err.Error()), f.name)
 		return nil, errReported
 	}
-	if len(pos) < minPos {
+	if len(pos) < minPos || (maxPos >= 0 && len(pos) > maxPos) {
 		return nil, fmt.Errorf("usage: %s", f.usage)
 	}
 	if anyFlagSet(f.FlagSet, "password") && anyFlagSet(f.FlagSet, "password-file") {
 		return nil, errors.New("pass only one of -password and -password-file")
 	}
-	return pos, nil
-}
-
-func (f *commandFlags) checkMin(name string, val, minVal int) error {
-	if anyFlagSet(f.FlagSet, name) && val < minVal {
-		return fmt.Errorf("-%s must be >= %d (got %d)", name, minVal, val)
+	var errs []error
+	for _, c := range f.minChecks {
+		if anyFlagSet(f.FlagSet, c.name) && *c.ptr < c.minVal {
+			errs = append(errs, fmt.Errorf("-%s must be >= %d (got %d)", c.name, c.minVal, *c.ptr))
+		}
 	}
-	return nil
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return pos, nil
 }
 
 func readLine(ctx context.Context, r io.Reader) (string, error) {
@@ -436,67 +450,64 @@ func (f *commandFlags) openArchive(path string) (tib.Archive, error) {
 	return arch, nil
 }
 
-func (f *commandFlags) openArchiveSlice(ctx context.Context, arch tib.Archive, sliceNum int) (tib.Slice, error) {
+func (f *commandFlags) openSliceWith(ctx context.Context, path string, sliceNum int, wantDisk bool, preCheck func(tib.Archive) error) (tib.Archive, tib.Slice, error) {
+	arch, err := f.openArchive(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := preCheck(arch); err != nil {
+		arch.Close()
+		return nil, nil, err
+	}
 	pw, err := f.resolvePassword(ctx)
 	if err != nil {
-		return nil, err
+		arch.Close()
+		return nil, nil, err
 	}
-	return arch.OpenSlice(ctx, tib.SliceOptions{
+	sl, err := arch.OpenSlice(ctx, tib.SliceOptions{
 		Number:   sliceNum,
 		Password: pw,
 		Warn:     f.app.warnFunc(),
 	})
-}
-
-func (f *commandFlags) reportDefaultSlice(requested, actual int) {
-	if requested == 0 && actual > 1 {
-		fmt.Fprintf(f.app.stderr, "reading slice %d (latest)\n", actual)
-	}
-}
-
-func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum, partNum int) (tib.Archive, tib.Slice, error) {
-	arch, err := f.openArchive(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if partNum != 0 && tib.IsFileSlice(arch, sliceNum) {
-		arch.Close()
-		return nil, nil, errors.New("-partition applies only to disk images, and this is a file-level backup")
-	}
-	sl, err := f.openArchiveSlice(ctx, arch, sliceNum)
 	if err != nil {
 		arch.Close()
 		return nil, nil, err
 	}
-	f.reportDefaultSlice(sliceNum, sl.Number())
+	if wantDisk {
+		if _, ok := sl.(tib.DiskSlice); !ok {
+			arch.Close()
+			return nil, nil, errors.New("not a disk image")
+		}
+	}
+	if sliceNum == 0 && sl.Number() > 1 {
+		fmt.Fprintf(f.app.stderr, "reading slice %d (latest)\n", sl.Number())
+	}
 	return arch, sl, nil
 }
 
+func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum, partNum int) (tib.Archive, tib.Slice, error) {
+	return f.openSliceWith(ctx, path, sliceNum, false, func(arch tib.Archive) error {
+		if partNum != 0 && tib.IsFileSlice(arch, sliceNum) {
+			return errors.New("-partition applies only to disk images, and this is a file-level backup")
+		}
+		return nil
+	})
+}
+
 func (f *commandFlags) openDiskSlice(ctx context.Context, path string, sliceNum, diskNum int) (tib.Archive, tib.DiskSlice, error) {
-	arch, err := f.openArchive(path)
+	arch, sl, err := f.openSliceWith(ctx, path, sliceNum, true, func(arch tib.Archive) error {
+		if tib.IsFileSlice(arch, sliceNum) {
+			return errors.New("not a disk image")
+		}
+		if diskNum != 0 && !tib.SupportsDiskSelection(arch) {
+			return errors.New("-disk is only supported for .tibx archives")
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if tib.IsFileSlice(arch, sliceNum) {
-		arch.Close()
-		return nil, nil, errors.New("not a disk image")
-	}
-	if diskNum != 0 && !tib.SupportsDiskSelection(arch) {
-		arch.Close()
-		return nil, nil, errors.New("-disk is only supported for .tibx archives")
-	}
-	sl, err := f.openArchiveSlice(ctx, arch, sliceNum)
-	if err != nil {
-		arch.Close()
-		return nil, nil, err
-	}
-	ds, ok := sl.(tib.DiskSlice)
-	if !ok {
-		arch.Close()
-		return nil, nil, errors.New("not a disk image")
-	}
-	f.reportDefaultSlice(sliceNum, ds.Number())
-	return arch, ds, nil
+	return arch, sl.(tib.DiskSlice), nil
 }
 
 func (a *app) warnFunc() tib.WarnFunc {
@@ -682,29 +693,26 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	method := rep.SkippedEncryption()
-	if pwFunc != nil || method == "" || a.isTTY == nil || !a.isTTY() {
-		printInfoReport(a.stdout, rep, verbose, pwFunc == nil)
-		return sliceErrors(rep)
-	}
-
-	// Interactive TTY with encrypted archive: print header summary, then offer unlock.
 	printInfoHeader(a.stdout, rep, verbose)
-	pw, err := a.readPass(ctx, fmt.Sprintf("Password (%s, enter to skip): ", method))
-	if err != nil {
-		return err
+	showPassHint := pwFunc == nil
+	if method := rep.SkippedEncryption(); showPassHint && method != "" && a.isTTY != nil && a.isTTY() {
+		showPassHint = false
+		pw, err := a.readPass(ctx, fmt.Sprintf("Password (%s, enter to skip): ", method))
+		if err != nil {
+			return err
+		}
+		if pw == "" {
+			printInfoSlices(a.stdout, rep, verbose, false)
+			return nil
+		}
+		opts.Password = tib.StaticPassword(pw)
+		rep, err = arch.Info(opts)
+		if err != nil {
+			return err
+		}
 	}
-	if pw == "" {
-		printInfoSlices(a.stdout, rep, verbose, false)
-		return nil
-	}
-	opts.Password = tib.StaticPassword(pw)
-	unlocked, err := arch.Info(opts)
-	if err != nil {
-		return err
-	}
-	printInfoSlices(a.stdout, unlocked, verbose, false)
-	return sliceErrors(unlocked)
+	printInfoSlices(a.stdout, rep, verbose, showPassHint)
+	return sliceErrors(rep)
 }
 
 // sliceErrors counts the slices whose errors the report has already shown.
@@ -727,14 +735,11 @@ func sliceErrors(rep *tib.InfoReport) error {
 func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("verify", "<archive>")
 	var sliceNum, jobs int
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: all)")
-	fs.IntVar(&jobs, "jobs", runtime.GOMAXPROCS(0), "parallel workers for disk chunk verification")
+	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: all)")
+	fs.intMinVar(&jobs, "jobs", runtime.GOMAXPROCS(0), 1, "parallel workers for disk chunk verification")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
-		return err
-	}
-	if err := errors.Join(fs.checkMin("slice", sliceNum, 1), fs.checkMin("jobs", jobs, 1)); err != nil {
 		return err
 	}
 
@@ -769,20 +774,13 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs.notes = patternHelp
 	var sliceNum, partNum, limit int
 	var exactBytes bool
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
-	fs.IntVar(&partNum, "partition", 0, partitionUsage)
-	fs.IntVar(&limit, "limit", 0, "stop after this many entries (0 = no limit)")
+	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&partNum, "partition", 0, 1, partitionUsage)
+	fs.intMinVar(&limit, "limit", 0, 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
 
 	pos, err := fs.parseAtLeast(args, 1)
 	if err != nil {
-		return err
-	}
-	if err := errors.Join(
-		fs.checkMin("slice", sliceNum, 1),
-		fs.checkMin("partition", partNum, 1),
-		fs.checkMin("limit", limit, 0),
-	); err != nil {
 		return err
 	}
 	patterns, err := tib.ParsePatterns(pos[1:])
@@ -850,20 +848,13 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	var dest string
 	fs.StringVar(&dest, "d", "", "extract into this `folder`, creating it if needed (required)")
 	var verbose bool
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
-	fs.IntVar(&partNum, "partition", 0, partitionUsage)
-	fs.IntVar(&limit, "limit", 0, "stop after extracting this many files (0 = no limit)")
+	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&partNum, "partition", 0, 1, partitionUsage)
+	fs.intMinVar(&limit, "limit", 0, 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, existing file, skipped alternate data stream, and skipped extended attribute")
 
 	pos, err := fs.parseAtLeast(args, 1)
 	if err != nil {
-		return err
-	}
-	if err := errors.Join(
-		fs.checkMin("slice", sliceNum, 1),
-		fs.checkMin("partition", partNum, 1),
-		fs.checkMin("limit", limit, 0),
-	); err != nil {
 		return err
 	}
 	if !anyFlagSet(fs.FlagSet, "d") {
@@ -974,24 +965,16 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <image>")
 	var sliceNum, diskNum, partNum, jobs int
 	var mapOff, mapEnd, sizeFlag numFlag
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
-	fs.IntVar(&diskNum, "disk", 0, "rebuild only disk N from 'untib info' (.tibx only)")
-	fs.IntVar(&partNum, "partition", 0, "rebuild only partition N from 'untib info'")
+	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&diskNum, "disk", 0, 1, "rebuild only disk N from 'untib info' (.tibx only)")
+	fs.intMinVar(&partNum, "partition", 0, 1, "rebuild only partition N from 'untib info'")
 	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
 	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
 	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for raw-map recovery or archives without size metadata; disables GPT reconstruction)")
-	fs.IntVar(&jobs, "jobs", runtime.GOMAXPROCS(0), "parallel workers for chunk decoding")
+	fs.intMinVar(&jobs, "jobs", runtime.GOMAXPROCS(0), 1, "parallel workers for chunk decoding")
 
 	pos, err := fs.parse(args, 2)
 	if err != nil {
-		return err
-	}
-	if err := errors.Join(
-		fs.checkMin("slice", sliceNum, 1),
-		fs.checkMin("disk", diskNum, 1),
-		fs.checkMin("partition", partNum, 1),
-		fs.checkMin("jobs", jobs, 1),
-	); err != nil {
 		return err
 	}
 	if diskNum != 0 && partNum != 0 {
@@ -1051,19 +1034,12 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	var listenAddr string
 	var sliceNum, diskNum, partNum int
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
-	fs.IntVar(&sliceNum, "slice", 0, "slice number from 1 (default: latest)")
-	fs.IntVar(&diskNum, "disk", 0, "serve only disk N from 'untib info' (.tibx only)")
-	fs.IntVar(&partNum, "partition", 0, "serve only partition N from 'untib info'")
+	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&diskNum, "disk", 0, 1, "serve only disk N from 'untib info' (.tibx only)")
+	fs.intMinVar(&partNum, "partition", 0, 1, "serve only partition N from 'untib info'")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
-		return err
-	}
-	if err := errors.Join(
-		fs.checkMin("slice", sliceNum, 1),
-		fs.checkMin("disk", diskNum, 1),
-		fs.checkMin("partition", partNum, 1),
-	); err != nil {
 		return err
 	}
 	if diskNum != 0 && partNum != 0 {
