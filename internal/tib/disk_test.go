@@ -15,14 +15,14 @@ import (
 func TestDiskBoundsAndErrors(t *testing.T) {
 	fix := fixturesDir(t)
 
-	// File-level archive slice does not implement DiskSlice.
-	fsl := openSlice(t, openArchive(t, filepath.Join(fix, "files.tib")), SliceOptions{})
-	if _, ok := fsl.(DiskSlice); ok {
-		t.Fatal("file-level slice should not implement DiskSlice")
+	// File-level archive slice does not implement DiskSnapshot.
+	fsl := openSlice(t, openArchive(t, filepath.Join(fix, "files.tib")), SnapshotOptions{})
+	if _, ok := fsl.(DiskSnapshot); ok {
+		t.Fatal("file-level slice should not implement DiskSnapshot")
 	}
 
 	arch := openArchive(t, filepath.Join(fix, "windows-gpt-disk.tib"))
-	disk, err := openDiskSlice(t, arch, SliceOptions{}).OpenDisk(DiskOptions{})
+	disk, err := openDiskSlice(t, arch, SnapshotOptions{}).OpenDisk(DiskOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestDiskConcurrentReads(t *testing.T) {
 	t.Parallel()
 	volPath := filepath.Join(fixturesDir(t), "whole-disk-aes256-password-tibpass.tib")
 	arch := openArchive(t, volPath)
-	ds := openDiskSlice(t, arch, SliceOptions{Password: StaticPassword("tibpass")})
+	ds := openDiskSlice(t, arch, SnapshotOptions{Password: StaticPassword("tibpass")})
 
 	imgPath := filepath.Join(t.TempDir(), "ref.img")
 	if _, err := ds.Rebuild(context.Background(), RebuildOptions{Output: imgPath}); err != nil {

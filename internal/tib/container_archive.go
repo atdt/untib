@@ -190,7 +190,7 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	}
 
 	for _, sl := range cat.slices {
-		si := SliceInfo{
+		si := SnapshotInfo{
 			Number:        sl.number,
 			Kind:          "file-level",
 			BackupType:    sl.kind,
@@ -206,7 +206,7 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if sl.diskParams != nil {
 			si.Disks = slices.Clone(sl.diskParams.Entries)
 		}
-		rep.Slices = append(rep.Slices, si)
+		rep.Snapshots = append(rep.Snapshots, si)
 	}
 	if cat.incomplete {
 		warnf(opts.Warn, "%v", errUnterminatedSession)
@@ -221,7 +221,7 @@ type openedContainerSlice struct {
 	warn    WarnFunc
 }
 
-func (a *containerArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+func (a *containerArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -364,18 +364,18 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 	if err := a.unlockData(pw); err != nil {
 		return VerifyReport{}, err
 	}
-	if cat.incomplete && (opts.Slice == 0 || len(cat.slices) == 0) {
+	if cat.incomplete && (opts.Snapshot == 0 || len(cat.slices) == 0) {
 		return VerifyReport{}, errUnterminatedSession
 	}
-	selected, err := selectSlices(cat.slices, opts.Slice)
+	selected, err := selectSlices(cat.slices, opts.Snapshot)
 	if err != nil {
 		return VerifyReport{}, err
 	}
 
 	rep := VerifyReport{
-		SliceNumber: opts.Slice,
-		SliceCount:  len(selected),
-		HasFiles:    true,
+		SnapshotNumber: opts.Snapshot,
+		SnapshotCount:  len(selected),
+		HasFiles:       true,
 	}
 	rec := newVerifyRecorder()
 
@@ -431,7 +431,7 @@ func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (Veri
 			return VerifyReport{}, err
 		}
 		_, referenced := cr.unitSeen[off]
-		if !referenced && (opts.Slice != 0 || cat.hasInvalidated) {
+		if !referenced && (opts.Snapshot != 0 || cat.hasInvalidated) {
 			continue
 		}
 		entry := cat.unitIndex[off]

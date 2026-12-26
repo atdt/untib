@@ -176,20 +176,20 @@ func readFullAt(r io.ReaderAt, dst []byte, off int64) error {
 func pickSlice[T any](items []T, number int) (T, error) {
 	var zero T
 	if len(items) == 0 {
-		return zero, errors.New("the archive holds no slices")
+		return zero, errors.New("the archive holds no snapshots")
 	}
 	if number == 0 {
 		return items[len(items)-1], nil
 	}
 	if number < 1 || number > len(items) {
-		return zero, fmt.Errorf("no slice %d; the archive has %d", number, len(items))
+		return zero, fmt.Errorf("no snapshot %d; the archive has %d", number, len(items))
 	}
 	return items[number-1], nil
 }
 
 func selectSlices[T any](items []T, number int) ([]T, error) {
 	if len(items) == 0 {
-		return nil, errors.New("the archive holds no slices")
+		return nil, errors.New("the archive holds no snapshots")
 	}
 	if number == 0 {
 		return items, nil

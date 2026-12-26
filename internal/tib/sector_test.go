@@ -299,7 +299,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 			}
 
 			arch := openArchive(t, volPath)
-			ds := openDiskSlice(t, arch, SliceOptions{Number: tc.slice, Password: pwFn})
+			ds := openDiskSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: pwFn})
 
 			// Rebuild sequentially and in parallel; verify byte-for-byte identical output.
 			seqOut := filepath.Join(t.TempDir(), "seq.img")
@@ -384,7 +384,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 
 			if tc.partition == 0 {
 				rep, err := arch.Verify(context.Background(), VerifyOptions{
-					Slice:    tc.slice,
+					Snapshot: tc.slice,
 					Jobs:     4,
 					Password: pwFn,
 				})
@@ -401,7 +401,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	encArch := openArchive(t, filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"))
 
 	// Wrong password must return ErrWrongPassword.
-	_, err := encArch.OpenSlice(t.Context(), SliceOptions{
+	_, err := encArch.OpenSnapshot(t.Context(), SnapshotOptions{
 		Password: StaticPassword("wrong"),
 	})
 	if !errors.Is(err, ErrWrongPassword) {
@@ -409,7 +409,7 @@ func TestRealDiskImageFixtures(t *testing.T) {
 	}
 
 	// Missing password must report encryption method.
-	_, err = encArch.OpenSlice(t.Context(), SliceOptions{})
+	_, err = encArch.OpenSnapshot(t.Context(), SnapshotOptions{})
 	if err == nil || !strings.Contains(err.Error(), "encrypted (aes256)") {
 		t.Fatalf("missing password err = %v", err)
 	}
@@ -441,11 +441,11 @@ func Test8F5CFixtures(t *testing.T) {
 			if info.Magic != magic8F5C {
 				t.Fatalf("magic = %#x, want %#x", info.Magic, magic8F5C)
 			}
-			if len(info.Slices) != 1 {
-				t.Fatalf("slices = %d, want 1", len(info.Slices))
+			if len(info.Snapshots) != 1 {
+				t.Fatalf("slices = %d, want 1", len(info.Snapshots))
 			}
 			var vols []string
-			for _, v := range info.Slices[0].Volumes {
+			for _, v := range info.Snapshots[0].Volumes {
 				vols = append(vols, filepath.Base(v))
 			}
 			if fmt.Sprint(vols) != fmt.Sprint(tc.volumes) {
@@ -476,7 +476,7 @@ func TestDiskKDFs(t *testing.T) {
 			arch := openArchive(t, filepath.Join(fix, tc.file))
 
 			out := filepath.Join(t.TempDir(), "disk.img")
-			ds := openDiskSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
+			ds := openDiskSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
 			sum, err := ds.Rebuild(t.Context(), RebuildOptions{Output: out})
 			if err != nil {
 				t.Fatal(err)

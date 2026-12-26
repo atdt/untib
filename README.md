@@ -31,7 +31,7 @@ untib extract -partition C: backup.tibx -d recovered  # multi-partition disk ima
 
 | Command | Purpose |
 | --- | --- |
-| `untib info <archive>` | Show backup type, slices, partitions, and volumes |
+| `untib info <archive>` | Show backup type, snapshots, partitions, and volumes |
 | `untib list <archive> [pattern...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
 | `untib extract <archive> [pattern...] -d <folder>` | Extract files from either |
 | `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
@@ -40,13 +40,12 @@ untib extract -partition C: backup.tibx -d recovered  # multi-partition disk ima
 | `untib version` | Print the version string |
 
 Start with `untib info backup.tib` (or `backup.tibx`) to check whether
-an archive is a disk image or a file-level backup and to find slice,
-disk, and partition numbers (a *slice* is one point-in-time backup in a
-full/incremental chain). Pass any volume of a split archive, or the
+an archive is a disk image or a file-level backup and to find snapshot,
+disk, and partition numbers. Pass any volume of a split archive, or the
 latest `.tib` file in an incremental chain; `untib` finds the other
 volumes automatically. Passing any `.tibx` volume opens the whole
-archive and reads the latest slice by default; use `-slice N` to read an
-earlier slice.
+archive and reads the latest snapshot by default; use `-snapshot N` to
+read an earlier snapshot.
 
 For disk images, use `list` and `extract` to recover files from NTFS,
 FAT and exFAT partitions. For other filesystems, use `rebuild` with `7z` if you
@@ -105,10 +104,10 @@ files and cloud files that were not downloaded are skipped. Permissions
 and alternate data streams are not restored.
 
 Re-running `extract` into the same directory skips existing files, so an
-interrupted extraction can be resumed. To extract another slice, use an
-empty folder: files kept from the first slice are not replaced, and
-`extract` reports an error and exits with status 1 if any existing files
-differ in size or date from the backup.
+interrupted extraction can be resumed. To extract another snapshot, use
+an empty folder: files kept from the first snapshot are not replaced,
+and `extract` reports an error and exits with status 1 if any existing
+files differ in size or date from the backup.
 
 ## Rebuild a disk image
 
@@ -187,9 +186,9 @@ multi-core bulk reads.
 ## Options
 
 - **Incremental chains:** `list`, `extract`, `rebuild`, and `serve` read
-  the latest slice by default and, if the archive has more than one, print
-  its number to stderr. Pass `-slice N` (from `untib info`) to read an
-  earlier slice.
+  the latest snapshot by default and, if the archive has more than one,
+  print its number to stderr. Pass `-snapshot N` (from `untib info`) to
+  read an earlier snapshot.
 - **Passwords:** In a terminal, `untib` prompts for the password
   automatically. For non-interactive use, set `UNTIB_PASSWORD`, pass
   `-password-file PATH` (`-` reads stdin), or pass `-password PASSWORD`.

@@ -31,21 +31,21 @@ func openArchive(t *testing.T, path string) Archive {
 	return arch
 }
 
-func openSlice(t *testing.T, arch Archive, opts SliceOptions) Slice {
+func openSlice(t *testing.T, arch Archive, opts SnapshotOptions) Snapshot {
 	t.Helper()
-	sl, err := arch.OpenSlice(t.Context(), opts)
+	sl, err := arch.OpenSnapshot(t.Context(), opts)
 	if err != nil {
-		t.Fatalf("OpenSlice(%+v): %v", opts, err)
+		t.Fatalf("OpenSnapshot(%+v): %v", opts, err)
 	}
 	return sl
 }
 
-func openDiskSlice(t *testing.T, arch Archive, opts SliceOptions) DiskSlice {
+func openDiskSlice(t *testing.T, arch Archive, opts SnapshotOptions) DiskSnapshot {
 	t.Helper()
 	sl := openSlice(t, arch, opts)
-	ds, ok := sl.(DiskSlice)
+	ds, ok := sl.(DiskSnapshot)
 	if !ok {
-		t.Fatalf("slice %d (%T) does not implement DiskSlice", sl.Number(), sl)
+		t.Fatalf("slice %d (%T) does not implement DiskSnapshot", sl.Number(), sl)
 	}
 	return ds
 }
@@ -64,7 +64,7 @@ func fixturesDir(t *testing.T) string {
 func extractOneFailure(t *testing.T, arch Archive, dest, wantPath, wantErr string) {
 	t.Helper()
 	var failed []string
-	sum, err := openSlice(t, arch, SliceOptions{}).Extract(t.Context(), ExtractOptions{
+	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(t.Context(), ExtractOptions{
 		Dest: dest,
 		OnError: func(p string, err error) {
 			failed = append(failed, p)

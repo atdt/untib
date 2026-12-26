@@ -46,7 +46,7 @@ func rebuildDamaged(t *testing.T, fixture, damaged string, opts RebuildOptions) 
 	var layout diskLayout
 	rebuild := func(path string) []byte {
 		warns = nil
-		ds := openDiskSlice(t, openArchive(t, path), SliceOptions{Warn: func(s string) { warns = append(warns, s) }}).(*diskSlice)
+		ds := openDiskSlice(t, openArchive(t, path), SnapshotOptions{Warn: func(s string) { warns = append(warns, s) }}).(*diskSlice)
 		opts.Output = filepath.Join(t.TempDir(), "rebuilt.img")
 		sum, err := ds.Rebuild(t.Context(), opts)
 		if err != nil || sum.Problems != len(warns) {
@@ -162,7 +162,7 @@ func TestRebuildDamagedTibxSegment(t *testing.T) {
 	const fixture = "tibx-ext-groups-disk.tibx"
 	vol := copyFixture(t, fixture)
 	arch := openArchive(t, vol)
-	ds := openDiskSlice(t, arch, SliceOptions{}).(*diskSlice)
+	ds := openDiskSlice(t, arch, SnapshotOptions{}).(*diskSlice)
 	layout, err := ds.image.planLayout(0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestRebuildDamagedMetadata(t *testing.T) {
 func TestRebuildUnreadableInodeBitmap(t *testing.T) {
 	t.Parallel()
 	var warns []string
-	ds := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), "ext-groups-disk.tib")), SliceOptions{
+	ds := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), "ext-groups-disk.tib")), SnapshotOptions{
 		Warn: func(s string) { warns = append(warns, s) },
 	}).(*diskSlice)
 	ds.image.(*sectorDiskImage).maps[3].tags[tagInodeBits] = []byte{0, 0, 0, 0, 1}

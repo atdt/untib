@@ -82,7 +82,7 @@ func TestVersionAndUsage(t *testing.T) {
 	}
 	for _, cmd := range []string{"list", "extract"} {
 		code, out, errOut := runCLI("", nil, cmd, "-h")
-		if code != 0 || errOut != "" || !strings.HasPrefix(out, "Usage: untib "+cmd+" ") || !strings.Contains(out, "  -slice int\n") ||
+		if code != 0 || errOut != "" || !strings.HasPrefix(out, "Usage: untib "+cmd+" ") || !strings.Contains(out, "  -snapshot int\n") ||
 			strings.Contains(out, "root/") || !strings.Contains(out, "sda1/") {
 			t.Errorf("%s -h: code=%d out=%q err=%q", cmd, code, out, errOut)
 		}
@@ -94,7 +94,7 @@ func TestVersionAndUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"list", "x.tib", "-slice", "two"}, "untib: invalid value \"two\" for flag -slice: parse error\nRun 'untib list -h' for usage.\n"},
+		{[]string{"list", "x.tib", "-snapshot", "two"}, "untib: invalid value \"two\" for flag -snapshot: parse error\nRun 'untib list -h' for usage.\n"},
 		{[]string{"info", "-nope", "x.tib"}, "untib: flag provided but not defined: -nope\nRun 'untib info -h' for usage.\n"},
 	} {
 		if code, out, errOut := runCLI("", nil, tc.args...); code != 1 || out != "" || errOut != tc.want {
@@ -182,18 +182,18 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 		t.Fatalf("unexpected info output:\n%s", out)
 	}
 
-	// Interactive TTY info: empty Enter skips cleanly, password unlocks without duplicating slices,
+	// Interactive TTY info: empty Enter skips cleanly, password unlocks without duplicating snapshots,
 	// and an explicit -password skips prompting and suppresses hints.
 	for _, tc := range []struct {
-		name        string
-		extraArgs   []string
-		answer      string
-		readErr     error
-		wantCode    int
-		wantPrompts int
-		wantSlices  int
-		wantEntries bool
-		wantErr     string
+		name          string
+		extraArgs     []string
+		answer        string
+		readErr       error
+		wantCode      int
+		wantPrompts   int
+		wantSnapshots int
+		wantEntries   bool
+		wantErr       string
 	}{
 		{"skip", nil, "", nil, 0, 1, 1, false, ""},
 		{"eof", nil, "", io.EOF, 1, 1, 0, false, "untib: EOF\n"},
@@ -228,8 +228,8 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 			if strings.Count(outBuf.String(), "format:") != 1 {
 				t.Fatalf("format header printed more than once:\n%s", outBuf.String())
 			}
-			if got := strings.Count(outBuf.String(), "slice 1:"); got != tc.wantSlices {
-				t.Fatalf("slice 1 printed %d times, want %d:\n%s", got, tc.wantSlices, outBuf.String())
+			if got := strings.Count(outBuf.String(), "snapshot 1:"); got != tc.wantSnapshots {
+				t.Fatalf("snapshot 1 printed %d times, want %d:\n%s", got, tc.wantSnapshots, outBuf.String())
 			}
 			if strings.Contains(outBuf.String(), "entries:") != tc.wantEntries {
 				t.Fatalf("entries presence mismatch in:\n%s", outBuf.String())
@@ -810,17 +810,17 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 		t.Fatalf("encrypted file container info should not mention partitions:\n%s", out)
 	}
 
-	// Archive-wide encryption on an unlocked multi-slice container must appear
-	// above slice 1 rather than indented under the last slice.
+	// Archive-wide encryption on an unlocked multi-snapshot container must appear
+	// above snapshot 1 rather than indented under the last snapshot.
 	encIncPath := filepath.Join(fix, "mac-files-aes256-incremental-password-tibpass.tib")
 	code, out, errOut = runCLI("", nil, "info", "-password", "tibpass", encIncPath)
 	if code != 0 {
 		t.Fatalf("info(enc-inc) failed (%d): %s", code, errOut)
 	}
 	encPos := strings.Index(out, "\nencryption: aes256\n")
-	slice1Pos := strings.Index(out, "\nslice 1:")
-	if encPos < 0 || slice1Pos < 0 || encPos > slice1Pos {
-		t.Fatalf("archive encryption must appear before slice 1:\n%s", out)
+	snap1Pos := strings.Index(out, "\nsnapshot 1:")
+	if encPos < 0 || snap1Pos < 0 || encPos > snap1Pos {
+		t.Fatalf("archive encryption must appear before snapshot 1:\n%s", out)
 	}
 
 	// 2. Disk-backed container info renders disk/partition descriptors without
@@ -830,7 +830,7 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("info(disk) failed (%d): %s", code, errOut)
 	}
-	for _, want := range []string{"format: container", "slice 1: full", "entries:", "disk: 1.0 GiB", "QEMU HARDDISK", "partition 1:", "Source"} {
+	for _, want := range []string{"format: container", "snapshot 1: full", "entries:", "disk: 1.0 GiB", "QEMU HARDDISK", "partition 1:", "Source"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("disk container info missing %q:\n%s", want, out)
 		}
@@ -892,28 +892,28 @@ func TestCLIListLimitStopsBeforeNextEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, out, errOut := runCLI("", nil, "list", "-slice", "1", "-limit", "1", path)
+	code, out, errOut := runCLI("", nil, "list", "-snapshot", "1", "-limit", "1", path)
 	if code != 0 {
-		t.Fatalf("list -slice 1 -limit 1 failed (%d): %s", code, errOut)
+		t.Fatalf("list -snapshot 1 -limit 1 failed (%d): %s", code, errOut)
 	}
 	if !strings.Contains(out, "C:") {
 		t.Fatalf("unexpected list stdout:\n%s", out)
 	}
-	if code, _, _ := runCLI("", nil, "list", "-slice", "1", "-limit", "2", path); code == 0 {
-		t.Fatalf("expected list -slice 1 -limit 2 to fail on bad second entry")
+	if code, _, _ := runCLI("", nil, "list", "-snapshot", "1", "-limit", "2", path); code == 0 {
+		t.Fatalf("expected list -snapshot 1 -limit 2 to fail on bad second entry")
 	}
 }
 
 func TestCLITibxCommands(t *testing.T) {
 	fix := fixturesDir(t)
 
-	// Info without password on encrypted .tibx shows cipher name, slices, and hint.
+	// Info without password on encrypted .tibx shows cipher name, snapshots, and hint.
 	encDisk := filepath.Join(fix, "tibx-gpt-disk-aes256-gcm-password-tibpass.tibx")
 	code, out, errOut := runCLI("", nil, "info", encDisk)
 	if code != 0 {
 		t.Fatalf("info locked failed (%d): %s", code, errOut)
 	}
-	if !strings.Contains(out, "encryption: aes256-gcm (pass -password <password> or -password-file <path> to list partitions)") || !strings.Contains(out, "slice 1: full") {
+	if !strings.Contains(out, "encryption: aes256-gcm (pass -password <password> or -password-file <path> to list partitions)") || !strings.Contains(out, "snapshot 1: full") {
 		t.Fatalf("unexpected locked info:\n%s", out)
 	}
 
@@ -986,8 +986,8 @@ func TestCLITibxCommands(t *testing.T) {
 		strings.Contains(errOut, "TI80NTFS) [use rebuild") {
 		t.Fatalf("list partition chooser: code=%d err=%q", code, errOut)
 	}
-	code, _, errOut = runCLI("", nil, "extract", "-slice", "1", "-partition", "4", twoDisks, "-d", t.TempDir())
-	wantCmd := "untib rebuild -slice 1 -partition 4 " + twoDisks + " partition-4.img"
+	code, _, errOut = runCLI("", nil, "extract", "-snapshot", "1", "-partition", "4", twoDisks, "-d", t.TempDir())
+	wantCmd := "untib rebuild -snapshot 1 -partition 4 " + twoDisks + " partition-4.img"
 	if code != 1 || !strings.Contains(errOut, wantCmd) {
 		t.Fatalf("extract unsupported partition: code=%d err=%q, want %q", code, errOut, wantCmd)
 	}
@@ -1018,12 +1018,12 @@ func TestCLITibxCommands(t *testing.T) {
 
 	// File-level list and extract on .tibx.
 	linuxFiles := filepath.Join(fix, "tibx-linux-files.tibx")
-	code, out, errOut = runCLI("", nil, "list", "-slice", "1", linuxFiles, `back\slash.txt`)
+	code, out, errOut = runCLI("", nil, "list", "-snapshot", "1", linuxFiles, `back\slash.txt`)
 	if code != 0 || !strings.Contains(out, `sda1/tree/back\slash.txt`) {
 		t.Fatalf("list .tibx failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	dest := t.TempDir()
-	code, out, errOut = runCLI("", nil, "extract", "-slice", "1", linuxFiles, "hello.txt", "-d", dest)
+	code, out, errOut = runCLI("", nil, "extract", "-snapshot", "1", linuxFiles, "hello.txt", "-d", dest)
 	if code != 0 || !strings.Contains(out, "extracted files: 1") {
 		t.Fatalf("extract .tibx failed: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -1034,7 +1034,7 @@ func TestCLIPaths(t *testing.T) {
 	disk := []string{"-partition", "1", filepath.Join(fix, "windows-gpt-disk.tib")}
 	files := []string{filepath.Join(fix, "files.tib")}
 	seq := []string{filepath.Join(fix, "files-4468-ntfs.tib")}
-	tibx := []string{"-slice", "1", filepath.Join(fix, "tibx-linux-files.tibx")}
+	tibx := []string{"-snapshot", "1", filepath.Join(fix, "tibx-linux-files.tibx")}
 	for _, tc := range []struct {
 		archive []string
 		paths   []string
@@ -1141,7 +1141,7 @@ func TestCLIListPatterns(t *testing.T) {
 	}
 
 	macFiles := filepath.Join(fix, "tibx-macos-files.tibx")
-	if code, out, errOut := runCLI("", nil, "list", "-slice", "1", macFiles, "café.txt"); code != 0 || !strings.Contains(out, "cafe\u0301.txt") {
+	if code, out, errOut := runCLI("", nil, "list", "-snapshot", "1", macFiles, "café.txt"); code != 0 || !strings.Contains(out, "cafe\u0301.txt") {
 		t.Errorf("mac NFC match: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -1303,8 +1303,8 @@ func TestCLIExistingFiles(t *testing.T) {
 		wantNot  string
 	}{
 		{nil, 0, "23 files already exist and were kept (pass -v to list)\n", "differ"},
-		{[]string{"-slice", "1"}, 1, "error: 9 of these files differ in size or date from the backup and were not replaced; ", "evolving.txt"},
-		{[]string{"-slice", "1", "-v"}, 1, "skip S:/tree/evolving.txt: already exists (different size or date)\n", "pass -v"},
+		{[]string{"-snapshot", "1"}, 1, "error: 9 of these files differ in size or date from the backup and were not replaced; ", "evolving.txt"},
+		{[]string{"-snapshot", "1", "-v"}, 1, "skip S:/tree/evolving.txt: already exists (different size or date)\n", "pass -v"},
 	} {
 		code, _, errOut := runCLI("", nil, append([]string{"extract", archive, "-d", dest}, tc.args...)...)
 		if code != tc.wantCode || !strings.Contains(errOut, tc.want) || strings.Contains(errOut, tc.wantNot) {
@@ -1313,11 +1313,11 @@ func TestCLIExistingFiles(t *testing.T) {
 	}
 }
 
-func TestCLIDefaultSlice(t *testing.T) {
+func TestCLIDefaultSnapshot(t *testing.T) {
 	fix := fixturesDir(t)
 	const (
-		latest2 = "reading slice 2 (latest)\n"
-		latest3 = "reading slice 3 (latest)\n"
+		latest2 = "reading snapshot 2 (latest)\n"
+		latest3 = "reading snapshot 3 (latest)\n"
 	)
 	for _, tc := range []struct {
 		archive string
@@ -1326,7 +1326,7 @@ func TestCLIDefaultSlice(t *testing.T) {
 	}{
 		{"tibx-windows-files.tibx", []string{"list"}, latest3},
 		{"tibx-windows-files.tibx", []string{"extract", "-d", t.TempDir()}, latest3},
-		{"tibx-windows-files.tibx", []string{"list", "-slice", "3"}, ""},
+		{"tibx-windows-files.tibx", []string{"list", "-snapshot", "3"}, ""},
 		{"tibx-windows-files.tibx", []string{"verify"}, ""},
 		{"tibx-mbr-disk-incremental.tibx", []string{"rebuild", filepath.Join(t.TempDir(), "tibx.img")}, latest3},
 		{"mac-files-chain-3slices.tib", []string{"list"}, latest3},
@@ -1341,23 +1341,23 @@ func TestCLIDefaultSlice(t *testing.T) {
 		code, _, errOut := runCLI("", nil, args...)
 		var got string
 		for line := range strings.Lines(errOut) {
-			if strings.HasPrefix(line, "reading slice ") {
+			if strings.HasPrefix(line, "reading snapshot ") {
 				got += line
 			}
 		}
 		if code != 0 || got != tc.want {
-			t.Errorf("%s %q: code=%d, slice message %q, want %q\n%s", tc.archive, tc.args, code, got, tc.want, errOut)
+			t.Errorf("%s %q: code=%d, snapshot message %q, want %q\n%s", tc.archive, tc.args, code, got, tc.want, errOut)
 		}
 	}
 
-	// serve on a multi-slice archive prints the default slice line once.
+	// serve on a multi-snapshot archive prints the default snapshot line once.
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
 		{"default", []string{"serve", "-listen", "127.0.0.1:0", filepath.Join(fix, "whole-disk-incremental.tib")}, latest2},
-		{"explicit", []string{"serve", "-listen", "127.0.0.1:0", "-slice", "2", filepath.Join(fix, "whole-disk-incremental.tib")}, ""},
+		{"explicit", []string{"serve", "-listen", "127.0.0.1:0", "-snapshot", "2", filepath.Join(fix, "whole-disk-incremental.tib")}, ""},
 	} {
 		t.Run("serve-"+tc.name, func(t *testing.T) {
 			pr, pw := io.Pipe()
@@ -1382,7 +1382,7 @@ func TestCLIDefaultSlice(t *testing.T) {
 				if err != nil {
 					t.Fatalf("reading serve stderr: %v", err)
 				}
-				if strings.HasPrefix(line, "reading slice ") {
+				if strings.HasPrefix(line, "reading snapshot ") {
 					got += line
 				}
 				if strings.HasPrefix(line, "serving ") {
@@ -1392,7 +1392,7 @@ func TestCLIDefaultSlice(t *testing.T) {
 			}
 			rest, _ := io.ReadAll(br)
 			for line := range strings.Lines(string(rest)) {
-				if strings.HasPrefix(line, "reading slice ") {
+				if strings.HasPrefix(line, "reading snapshot ") {
 					got += line
 				}
 			}
@@ -1400,7 +1400,7 @@ func TestCLIDefaultSlice(t *testing.T) {
 				t.Fatalf("serve exit code = %d, want 0", code)
 			}
 			if got != tc.want {
-				t.Errorf("serve slice message = %q, want %q", got, tc.want)
+				t.Errorf("serve snapshot message = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -1484,12 +1484,12 @@ func TestCLIDamagedImage(t *testing.T) {
 	code, out, errOut := runCLI("", nil, "verify", path)
 	if code != 1 || !strings.Contains(out, "archive: 1 problem found\n") ||
 		!strings.Contains(out, "(1 damaged)") ||
-		!strings.Contains(errOut, "error: slice 1") ||
+		!strings.Contains(errOut, "error: snapshot 1") ||
 		!strings.Contains(errOut, "untib rebuild") {
 		t.Errorf("verify damaged disk: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Verify on a damaged file-level .tibx reports affected slices, file path, and suggests extract.
+	// Verify on a damaged file-level .tibx reports affected snapshots, file path, and suggests extract.
 	tibxOrig, err := os.ReadFile(filepath.Join(fixturesDir(t), "tibx-windows-files.tibx"))
 	if err != nil {
 		t.Fatal(err)
@@ -1510,34 +1510,34 @@ func TestCLIDamagedImage(t *testing.T) {
 	code, out, errOut = runCLI("", nil, "verify", badPath)
 	if code != 1 || !strings.Contains(out, "problem") || !strings.Contains(out, "affected file") ||
 		!strings.Contains(out, "(1 damaged)") ||
-		!strings.Contains(errOut, "error: slice") ||
+		!strings.Contains(errOut, "error: snapshot") ||
 		!strings.Contains(errOut, "untib extract") {
 		t.Errorf("verify damaged tibx: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 
-func TestCLIInfoDamagedSlice(t *testing.T) {
+func TestCLIInfoDamagedSnapshot(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(fixturesDir(t), "tibx-mbr-disk-incremental.tibx"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Page 60 holds disk metadata that only slice 1 uses.
+	// Page 60 holds disk metadata that only snapshot 1 uses.
 	copy(raw[60*4096+100:], bytes.Repeat([]byte{0xa5}, 300))
 	path := filepath.Join(t.TempDir(), "damaged.tibx")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut := runCLI("", nil, "info", path)
-	if code != 1 || errOut != "untib: 1 slice could not be read\n" {
+	if code != 1 || errOut != "untib: 1 snapshot could not be read\n" {
 		t.Errorf("code=%d err=%q", code, errOut)
 	}
-	_, slices, _ := strings.Cut(out, "slice 1: ")
-	first, rest, ok := strings.Cut(slices, "slice 2: ")
+	_, snaps, _ := strings.Cut(out, "snapshot 1: ")
+	first, rest, ok := strings.Cut(snaps, "snapshot 2: ")
 	if !ok || !strings.Contains(first, "\n  error: disk1: ") || strings.Contains(first, "partition") {
-		t.Errorf("slice 1 should show only an error:\n%s", out)
+		t.Errorf("snapshot 1 should show only an error:\n%s", out)
 	}
 	if strings.Contains(rest, "error:") || strings.Count(rest, "\n  partition ") != 4 {
-		t.Errorf("slices 2 and 3 should each show 2 partitions:\n%s", out)
+		t.Errorf("snapshots 2 and 3 should each show 2 partitions:\n%s", out)
 	}
 }
 

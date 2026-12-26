@@ -20,7 +20,7 @@ func TestExtInodeBitmapGroups(t *testing.T) {
 	for _, name := range []string{"ext-groups-disk.tib", "tibx-ext-groups-disk.tibx"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			sl := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), name)), SliceOptions{
+			sl := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), name)), SnapshotOptions{
 				Warn: func(s string) { t.Errorf("unexpected warning: %s", s) },
 			})
 			d, err := sl.OpenDisk(DiskOptions{})

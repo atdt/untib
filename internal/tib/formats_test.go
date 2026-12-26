@@ -95,15 +95,15 @@ func TestRealFileLevelFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Info(no pw): %v", err)
 			}
-			if len(infoNoPw.Slices) == 0 {
+			if len(infoNoPw.Snapshots) == 0 {
 				t.Fatalf("Info returned 0 slices")
 			}
-			if tc.wantEnc != "" && infoNoPw.Slices[0].Encryption != tc.wantEnc {
-				t.Fatalf("Info encryption = %q, want %q", infoNoPw.Slices[0].Encryption, tc.wantEnc)
+			if tc.wantEnc != "" && infoNoPw.Snapshots[0].Encryption != tc.wantEnc {
+				t.Fatalf("Info encryption = %q, want %q", infoNoPw.Snapshots[0].Encryption, tc.wantEnc)
 			}
 
 			// Verify
-			rep, err := arch.Verify(context.Background(), VerifyOptions{Slice: tc.slice, Password: pwFn})
+			rep, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: tc.slice, Password: pwFn})
 			if err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
@@ -112,7 +112,7 @@ func TestRealFileLevelFixtures(t *testing.T) {
 			}
 
 			// Open slice once for List and Extract.
-			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: pwFn})
+			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: pwFn})
 
 			// List
 			var listed int
@@ -160,7 +160,7 @@ func TestLargeInlineFixture(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := openSlice(t, arch, SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest})
+	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
@@ -225,12 +225,12 @@ func TestFileKDFs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(info.Slices) == 0 || info.Slices[0].Encryption != tc.method {
-				t.Fatalf("Info: expected %s encryption, got %+v", tc.method, info.Slices)
+			if len(info.Snapshots) == 0 || info.Snapshots[0].Encryption != tc.method {
+				t.Fatalf("Info: expected %s encryption, got %+v", tc.method, info.Snapshots)
 			}
 
 			dest := t.TempDir()
-			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
+			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
 			_, err = sl.Extract(t.Context(), ExtractOptions{Dest: dest})
 			if err != nil {
 				t.Fatal(err)
@@ -269,7 +269,7 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sequential Info: %v", err)
 	}
-	if info.Format != "file-level" || len(info.Volumes) != 2 || len(info.Slices) != 1 {
+	if info.Format != "file-level" || len(info.Volumes) != 2 || len(info.Snapshots) != 1 {
 		t.Fatalf("unexpected sequential info: %+v", info)
 	}
 
@@ -282,7 +282,7 @@ func TestSyntheticSequentialArchive(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
+	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("sequential Extract: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestSequentialSnapshotExtractLimit(t *testing.T) {
 	arch := openArchive(t, vol)
 
 	dest := t.TempDir()
-	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
+	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest, Limit: 1})
 	if err != nil {
 		t.Fatalf("Extract(-limit 1): %v", err)
 	}
@@ -404,16 +404,16 @@ func TestSequentialOpenSlice(t *testing.T) {
 		}
 		a := openArchive(t, vol1)
 
-		sl2, err := a.OpenSlice(t.Context(), SliceOptions{})
+		sl2, err := a.OpenSnapshot(t.Context(), SnapshotOptions{})
 		if err != nil {
-			t.Fatalf("OpenSlice(0): %v", err)
+			t.Fatalf("OpenSnapshot(0): %v", err)
 		}
 		if sl2.Number() != 2 {
 			t.Fatalf("sl2.Number() = %d, want 2", sl2.Number())
 		}
-		sl1, err := a.OpenSlice(t.Context(), SliceOptions{Number: 1})
+		sl1, err := a.OpenSnapshot(t.Context(), SnapshotOptions{Number: 1})
 		if err != nil {
-			t.Fatalf("OpenSlice(1): %v", err)
+			t.Fatalf("OpenSnapshot(1): %v", err)
 		}
 		if sl1.Number() != 1 {
 			t.Fatalf("sl1.Number() = %d, want 1", sl1.Number())
@@ -485,12 +485,12 @@ func TestSequentialOpenSlice(t *testing.T) {
 		}
 		a := openArchive(t, vol)
 
-		if _, err := a.OpenSlice(t.Context(), SliceOptions{}); err == nil || !strings.Contains(err.Error(), "no complete snapshot catalog") {
-			t.Fatalf("OpenSlice(0) without catalog = %v", err)
+		if _, err := a.OpenSnapshot(t.Context(), SnapshotOptions{}); err == nil || !strings.Contains(err.Error(), "no complete snapshot catalog") {
+			t.Fatalf("OpenSnapshot(0) without catalog = %v", err)
 		}
-		sl, err := a.OpenSlice(t.Context(), SliceOptions{Number: 1})
+		sl, err := a.OpenSnapshot(t.Context(), SnapshotOptions{Number: 1})
 		if err != nil {
-			t.Fatalf("OpenSlice(1) without catalog: %v", err)
+			t.Fatalf("OpenSnapshot(1) without catalog: %v", err)
 		}
 		if sl.Number() != 1 {
 			t.Fatalf("sl.Number() = %d, want 1", sl.Number())

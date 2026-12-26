@@ -174,7 +174,7 @@ func TestRebuildMatchesSource(t *testing.T) {
 			}
 
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
-			sopts := SliceOptions{Number: tc.slice}
+			sopts := SnapshotOptions{Number: tc.slice}
 			if tc.pw != "" {
 				sopts.Password = StaticPassword(tc.pw)
 			}

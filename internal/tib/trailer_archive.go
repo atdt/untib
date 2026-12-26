@@ -258,7 +258,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	pwFunc := cachePassword(opts.Password)
 
 	for i, s := range a.slices {
-		si := SliceInfo{
+		si := SnapshotInfo{
 			Number:        i + 1,
 			Volumes:       s.volumes,
 			TotalFileSize: -1,
@@ -281,7 +281,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 				}
 				si.Maps = mapsInfo
 			}
-			report.Slices = append(report.Slices, si)
+			report.Snapshots = append(report.Snapshots, si)
 			continue
 		}
 
@@ -357,7 +357,7 @@ func (a *trailerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 				})
 			}
 		}
-		report.Slices = append(report.Slices, si)
+		report.Snapshots = append(report.Snapshots, si)
 	}
 	return report, nil
 }
@@ -375,7 +375,7 @@ func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 	}
 	if len(loaded.slices) == 0 {
 		for i, s := range a.slices {
-			report.Slices = append(report.Slices, SliceInfo{
+			report.Snapshots = append(report.Snapshots, SnapshotInfo{
 				Number:        i + 1,
 				Volumes:       s.volumes,
 				TotalFileSize: -1,
@@ -400,7 +400,7 @@ func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 		if err != nil {
 			return nil, err
 		}
-		si := SliceInfo{
+		si := SnapshotInfo{
 			Number:        i + 1,
 			Timestamp:     sl.timestamp,
 			Maps:          mapsInfo,
@@ -413,7 +413,7 @@ func (a *trailerArchive) diskOnlyInfo(opts InfoOptions) (*InfoReport, error) {
 				si.PasswordOnly = loaded.protected
 			}
 		}
-		report.Slices = append(report.Slices, si)
+		report.Snapshots = append(report.Snapshots, si)
 	}
 	return report, nil
 }
@@ -459,17 +459,17 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 	cv := newChunkVerifier()
 	rec := newVerifyRecorder()
 	if a.isDiskOnly() {
-		rep := VerifyReport{SliceNumber: opts.Slice}
-		n, err := a.verifySectorBounds(ctx, cv, a.sliceBounds(), opts.Slice, false, opts, &rep, rec)
+		rep := VerifyReport{SnapshotNumber: opts.Snapshot}
+		n, err := a.verifySectorBounds(ctx, cv, a.sliceBounds(), opts.Snapshot, false, opts, &rep, rec)
 		if err != nil {
 			return VerifyReport{}, err
 		}
-		rep.SliceCount = n
+		rep.SnapshotCount = n
 		cv.report(rec)
 		return rec.finish(rep)
 	}
 
-	chosen, err := selectSlices(a.slices, opts.Slice)
+	chosen, err := selectSlices(a.slices, opts.Snapshot)
 	if err != nil {
 		return VerifyReport{}, err
 	}
@@ -481,13 +481,13 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		err    error
 	}
 	verifiedBlobs := make(map[int64]verifiedBlob)
-	rep := VerifyReport{SliceNumber: opts.Slice, SliceCount: len(chosen)}
+	rep := VerifyReport{SnapshotNumber: opts.Snapshot, SnapshotCount: len(chosen)}
 
 	for i, s := range chosen {
 		if err := ctx.Err(); err != nil {
 			return VerifyReport{}, err
 		}
-		sliceNum := opts.Slice
+		sliceNum := opts.Snapshot
 		if sliceNum == 0 {
 			sliceNum = i + 1
 		}
@@ -583,7 +583,7 @@ type trailerFileSlice struct {
 
 func (s *trailerFileSlice) Number() int { return s.number }
 
-func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, pickNum, number int, opts SliceOptions) (Slice, error) {
+func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, pickNum, number int, opts SnapshotOptions) (Snapshot, error) {
 	loaded, err := loadSectorSlices(a.segs, bounds, opts.Password, true)
 	if err != nil {
 		return nil, err
@@ -605,7 +605,7 @@ func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, pickNum, number i
 	}, nil
 }
 
-func (a *trailerArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+func (a *trailerArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

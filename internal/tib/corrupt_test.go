@@ -123,7 +123,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 			arch := openArchive(t, vol)
 
 			// Non-verbose Info still succeeds so the user can inspect the archive layout.
-			if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) == 0 {
+			if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Snapshots) == 0 {
 				t.Fatalf("Info on archive with corrupt chunk: rep=%+v err=%v", rep, err)
 			}
 
@@ -174,7 +174,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatalf("Open reference: %v", err)
 			}
 			refImg := filepath.Join(t.TempDir(), "ref.img")
-			refSum, err := openDiskSlice(t, refArch, SliceOptions{Password: pwFn}).Rebuild(context.Background(), RebuildOptions{
+			refSum, err := openDiskSlice(t, refArch, SnapshotOptions{Password: pwFn}).Rebuild(context.Background(), RebuildOptions{
 				Output:    refImg,
 				Partition: 1,
 			})
@@ -248,7 +248,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Normal Info, Verify, and OpenSlice must fail cleanly.
+			// Normal Info, Verify, and OpenSnapshot must fail cleanly.
 			arch := openArchive(t, vol)
 
 			if _, err := arch.Info(InfoOptions{Password: pwFn}); err == nil {
@@ -257,8 +257,8 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 			if _, err := arch.Verify(context.Background(), VerifyOptions{Password: pwFn}); err == nil {
 				t.Fatal("expected Verify to fail on corrupt slice directory")
 			}
-			if _, err := arch.OpenSlice(t.Context(), SliceOptions{Password: pwFn}); err == nil {
-				t.Fatal("expected normal OpenSlice to fail on corrupt slice directory")
+			if _, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{Password: pwFn}); err == nil {
+				t.Fatal("expected normal OpenSnapshot to fail on corrupt slice directory")
 			}
 
 			// Recovery escape hatch: InspectRawMap and RebuildRawDisk with MapRange
@@ -298,7 +298,7 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	refImg := filepath.Join(t.TempDir(), "ref-p1.img")
-	refSum, err := openDiskSlice(t, refArch, SliceOptions{}).Rebuild(context.Background(), RebuildOptions{
+	refSum, err := openDiskSlice(t, refArch, SnapshotOptions{}).Rebuild(context.Background(), RebuildOptions{
 		Output:    refImg,
 		Partition: 1,
 	})
@@ -425,10 +425,10 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		arch := openArchive(t, vol)
 
 		// Info and List still succeed because slice metadata is intact.
-		if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Slices) != 1 {
+		if rep, err := arch.Info(InfoOptions{}); err != nil || len(rep.Snapshots) != 1 {
 			t.Fatalf("Info: rep=%+v err=%v", rep, err)
 		}
-		sl := openSlice(t, arch, SliceOptions{})
+		sl := openSlice(t, arch, SnapshotOptions{})
 		var listed int
 		for _, err := range sl.List(t.Context(), ListOptions{}) {
 			if err != nil {
@@ -529,7 +529,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 
 		// Healthy blob-backed file in the same archive remains recoverable by pattern.
 		destHealthy := t.TempDir()
-		sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{
+		sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
 			Patterns: mustPatterns(t, "good.txt"),
 		})
@@ -611,11 +611,11 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		if _, err := arch2.Verify(context.Background(), VerifyOptions{}); err == nil {
 			t.Fatal("expected full Verify to fail on corrupt slice 2 listing")
 		}
-		if _, err := arch2.Verify(context.Background(), VerifyOptions{Slice: 1}); err != nil {
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{Snapshot: 1}); err != nil {
 			t.Fatalf("Verify slice 1: %v", err)
 		}
 
-		sl1 := openSlice(t, arch2, SliceOptions{Number: 1})
+		sl1 := openSlice(t, arch2, SnapshotOptions{Number: 1})
 		listed := 0
 		for _, err := range sl1.List(t.Context(), ListOptions{}) {
 			if err != nil {
@@ -665,7 +665,7 @@ func TestCorruptWinMetadataAndTruncation(t *testing.T) {
 		}
 
 		arch2 := openArchive(t, inc)
-		if _, err := arch2.Verify(context.Background(), VerifyOptions{Slice: 2}); err == nil || !strings.Contains(err.Error(), "outside slice") {
+		if _, err := arch2.Verify(context.Background(), VerifyOptions{Snapshot: 2}); err == nil || !strings.Contains(err.Error(), "outside slice") {
 			t.Fatalf("Verify slice 2 err = %v, want outside-slice error", err)
 		}
 	})
@@ -863,20 +863,20 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Info: %v", err)
 		}
-		if len(rep.Slices) != 1 || len(infoWarns) != 1 || !strings.Contains(infoWarns[0], "incomplete trailing snapshot") {
-			t.Fatalf("Info: slices=%d warns=%v", len(rep.Slices), infoWarns)
+		if len(rep.Snapshots) != 1 || len(infoWarns) != 1 || !strings.Contains(infoWarns[0], "incomplete trailing snapshot") {
+			t.Fatalf("Info: slices=%d warns=%v", len(rep.Snapshots), infoWarns)
 		}
 
-		// OpenSlice warns once on open; subsequent List and Extract fall back to slice 1 without repeating it.
+		// OpenSnapshot warns once on open; subsequent List and Extract fall back to slice 1 without repeating it.
 		var sliceWarns []string
-		sl, err := arch.OpenSlice(t.Context(), SliceOptions{
+		sl, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{
 			Warn: func(m string) { sliceWarns = append(sliceWarns, m) },
 		})
 		if err != nil {
-			t.Fatalf("OpenSlice: %v", err)
+			t.Fatalf("OpenSnapshot: %v", err)
 		}
 		if sl.Number() != 1 || len(sliceWarns) != 1 || !strings.Contains(sliceWarns[0], "incomplete trailing snapshot") {
-			t.Fatalf("OpenSlice: number=%d warns=%v", sl.Number(), sliceWarns)
+			t.Fatalf("OpenSnapshot: number=%d warns=%v", sl.Number(), sliceWarns)
 		}
 		var paths []string
 		for item, err := range sl.List(t.Context(), ListOptions{}) {
@@ -906,7 +906,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		} else if _, ok := errors.AsType[*seqIncomplete](err); !ok {
 			t.Fatalf("Verify err = %T (%v), want *seqIncomplete", err, err)
 		}
-		if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err != nil {
+		if _, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: 1}); err != nil {
 			t.Fatalf("Verify slice 1: %v", err)
 		}
 	})
@@ -927,8 +927,8 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatal("expected Verify to fail on corrupt payload")
 		}
 
-		if _, err := arch.OpenSlice(t.Context(), SliceOptions{}); err == nil {
-			t.Fatal("expected OpenSlice to fail on corrupt payload")
+		if _, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{}); err == nil {
+			t.Fatal("expected OpenSnapshot to fail on corrupt payload")
 		}
 	})
 
@@ -956,7 +956,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 		arch := openArchive(t, vol1)
 
 		dest := t.TempDir()
-		_, err := openSlice(t, arch, SliceOptions{Number: 1}).Extract(context.Background(), ExtractOptions{
+		_, err := openSlice(t, arch, SnapshotOptions{Number: 1}).Extract(context.Background(), ExtractOptions{
 			Dest: dest,
 		})
 		if err == nil || !strings.Contains(err.Error(), "hello.txt") {
@@ -1009,8 +1009,8 @@ func TestTruncatedIncrementalRejectedAndBaseRecoverable(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Info(%s): %v", tc.base, err)
 			}
-			if len(rep.Slices) != 1 {
-				t.Fatalf("Info(%s) slices = %d, want 1", tc.base, len(rep.Slices))
+			if len(rep.Snapshots) != 1 {
+				t.Fatalf("Info(%s) slices = %d, want 1", tc.base, len(rep.Snapshots))
 			}
 			if _, err := arch.Verify(context.Background(), VerifyOptions{}); err != nil {
 				t.Fatalf("Verify(%s): %v", tc.base, err)
@@ -1203,7 +1203,7 @@ func TestWinVerifyExtractAgreement(t *testing.T) {
 			t.Fatalf("Verify = %+v, err = %v, want 1 file", rep, err)
 		}
 		dest := t.TempDir()
-		sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
+		sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil || sum.Extracted != 1 {
 			t.Fatalf("Extract = %+v, err = %v, want 1 extracted", sum, err)
 		}
@@ -1237,7 +1237,7 @@ func TestExtractDamagedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			goodDir := t.TempDir()
-			if _, err := openSlice(t, openArchive(t, path), SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: goodDir}); err != nil {
+			if _, err := openSlice(t, openArchive(t, path), SnapshotOptions{}).Extract(t.Context(), ExtractOptions{Dest: goodDir}); err != nil {
 				t.Fatal(err)
 			}
 			want := hashTree(t, goodDir)
@@ -1254,7 +1254,7 @@ func TestExtractDamagedFiles(t *testing.T) {
 				if err != nil {
 					continue
 				}
-				sl, err := arch.OpenSlice(t.Context(), SliceOptions{})
+				sl, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{})
 				if err != nil {
 					arch.Close()
 					continue
@@ -1340,7 +1340,7 @@ func TestVerifyContinuesPastDamage(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected Verify error")
 		}
-		if rep.BadChunks != 2 || len(rep.Problems) != 2 || rep.Chunks <= 2 || !slices.Equal(rep.AffectedSlices, []int{1}) {
+		if rep.BadChunks != 2 || len(rep.Problems) != 2 || rep.Chunks <= 2 || !slices.Equal(rep.AffectedSnapshots, []int{1}) {
 			t.Fatalf("disk Verify = %+v, err=%v", rep, err)
 		}
 		if rep.Problems[0].Path != "partition 1" || rep.Problems[1].Path != "partition 1" {
@@ -1396,8 +1396,8 @@ func TestVerifyContinuesPastDamage(t *testing.T) {
 			t.Fatal("expected Verify error")
 		}
 		if rep.BadChunks != 2 || len(rep.Problems) != 2 ||
-			rep.Problems[0].Path != "disk" || !slices.Equal(rep.Problems[0].Slices, []int{1}) ||
-			rep.Problems[1].Path != "partition 1" || !slices.Equal(rep.Problems[1].Slices, []int{1, 2}) {
+			rep.Problems[0].Path != "disk" || !slices.Equal(rep.Problems[0].Snapshots, []int{1}) ||
+			rep.Problems[1].Path != "partition 1" || !slices.Equal(rep.Problems[1].Snapshots, []int{1, 2}) {
 			t.Fatalf("shared chunk Verify = %+v, err=%v", rep, err)
 		}
 	})

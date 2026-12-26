@@ -89,7 +89,7 @@ func formatVolumes(paths []string, sep string) string {
 	return fmt.Sprintf("%s%s%s", label, sep, strings.Join(names, ", "))
 }
 
-func printSliceHeader(w io.Writer, s tib.SliceInfo, verbose bool) {
+func printSnapshotHeader(w io.Writer, s tib.SnapshotInfo, verbose bool) {
 	var fields []string
 	if s.BackupType != "" {
 		fields = append(fields, s.BackupType)
@@ -105,7 +105,7 @@ func printSliceHeader(w io.Writer, s tib.SliceInfo, verbose bool) {
 	if len(s.Volumes) > 0 {
 		fields = append(fields, formatVolumes(s.Volumes, " "))
 	}
-	fmt.Fprintf(w, "slice %d: %s\n", s.Number, strings.Join(fields, ", "))
+	fmt.Fprintf(w, "snapshot %d: %s\n", s.Number, strings.Join(fields, ", "))
 }
 
 func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
@@ -188,7 +188,7 @@ func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 	return fmt.Sprintf("  %s: %s\n", head, strings.Join(parts, " "))
 }
 
-func printSliceDisks(w io.Writer, disks []tib.DiskDescriptor, verbose bool) {
+func printSnapshotDisks(w io.Writer, disks []tib.DiskDescriptor, verbose bool) {
 	for _, d := range disks {
 		var suffix string
 		if verbose {
@@ -210,7 +210,7 @@ func printSliceDisks(w io.Writer, disks []tib.DiskDescriptor, verbose bool) {
 	}
 }
 
-func printSliceMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
+func printSnapshotMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
 	for _, entry := range mapInfos {
 		var suffix string
 		if verbose {
@@ -277,7 +277,7 @@ func printEncryption(w io.Writer, indent, method string, passwordOnly bool, hint
 	}
 }
 
-func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
+func printInfoSnapshots(w io.Writer, rep *tib.InfoReport, verbose, showPassHint bool) {
 	if len(rep.UnmatchedVolumes) > 0 {
 		fmt.Fprintf(w, "%s\n", formatVolumes(rep.UnmatchedVolumes, ": "))
 		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, "")
@@ -296,14 +296,14 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 		printEncryption(w, "", rep.Encryption, rep.PasswordOnly, hint)
 	}
 
-	for _, s := range rep.Slices {
+	for _, s := range rep.Snapshots {
 		if rep.Layout == tib.LayoutSequential {
-			fmt.Fprintf(w, "slice %d (%s): catalog volume %d, entries %d (%d files, %d directories)\n",
+			fmt.Fprintf(w, "snapshot %d (%s): catalog volume %d, entries %d (%d files, %d directories)\n",
 				s.Number, s.BackupType, s.CatalogVolume, s.EntryCount, s.FileCount, s.DirCount)
 			continue
 		}
 
-		printSliceHeader(w, s, verbose)
+		printSnapshotHeader(w, s, verbose)
 		hint := ""
 		if s.EncryptionSkipped && showPassHint {
 			hint = "entries"
@@ -324,10 +324,10 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 			fmt.Fprintf(w, "  error: %s\n", printable(s.Err.Error()))
 		}
 		if len(s.Disks) > 0 {
-			printSliceDisks(w, s.Disks, verbose)
+			printSnapshotDisks(w, s.Disks, verbose)
 		}
 		if len(s.Maps) > 0 {
-			printSliceMaps(w, s.Maps, verbose)
+			printSnapshotMaps(w, s.Maps, verbose)
 		}
 		if verbose && strings.TrimSpace(s.XML) != "" {
 			for line := range strings.SplitSeq(strings.TrimSpace(s.XML), "\n") {
@@ -346,7 +346,7 @@ func printInfoSlices(w io.Writer, rep *tib.InfoReport, verbose, showPassHint boo
 	}
 }
 
-func formatSliceRanges(nums []int) string {
+func formatSnapshotRanges(nums []int) string {
 	var b strings.Builder
 	for i := 0; i < len(nums); {
 		if i > 0 {
@@ -368,7 +368,7 @@ func formatSliceRanges(nums []int) string {
 	return b.String()
 }
 
-func healthySlices(total int, affected []int) []int {
+func healthySnapshots(total int, affected []int) []int {
 	var healthy []int
 	for i := 1; i <= total; i++ {
 		if !slices.Contains(affected, i) {
@@ -385,19 +385,19 @@ func printVerifyReport(w io.Writer, rep tib.VerifyReport) {
 	} else if n > 1 {
 		status = fmt.Sprintf("%d problems found", n)
 	}
-	if rep.SliceNumber == 0 {
+	if rep.SnapshotNumber == 0 {
 		fmt.Fprintf(w, "archive: %s\n", status)
-		if len(rep.AffectedSlices) > 0 {
-			detail := "affected: " + formatSliceRanges(rep.AffectedSlices)
-			if healthy := healthySlices(rep.SliceCount, rep.AffectedSlices); len(healthy) > 0 {
-				detail += "; healthy: " + formatSliceRanges(healthy)
+		if len(rep.AffectedSnapshots) > 0 {
+			detail := "affected: " + formatSnapshotRanges(rep.AffectedSnapshots)
+			if healthy := healthySnapshots(rep.SnapshotCount, rep.AffectedSnapshots); len(healthy) > 0 {
+				detail += "; healthy: " + formatSnapshotRanges(healthy)
 			}
-			fmt.Fprintf(w, "slices: %d (%s)\n", rep.SliceCount, detail)
+			fmt.Fprintf(w, "snapshots: %d (%s)\n", rep.SnapshotCount, detail)
 		} else {
-			fmt.Fprintf(w, "slices: %d\n", rep.SliceCount)
+			fmt.Fprintf(w, "snapshots: %d\n", rep.SnapshotCount)
 		}
 	} else {
-		fmt.Fprintf(w, "slice %d: %s\n", rep.SliceNumber, status)
+		fmt.Fprintf(w, "snapshot %d: %s\n", rep.SnapshotNumber, status)
 	}
 	if rep.EndVolume > 0 {
 		fmt.Fprintf(w, "volumes: 1-%d\n", rep.EndVolume)

@@ -146,11 +146,11 @@ func formatPartitionLines(parts []tib.DiskDescriptor, markUnsupported bool) stri
 	return b.String()
 }
 
-func (p partitionFlag) resolve(sl tib.Slice, markUnsupported bool) (int, error) {
+func (p partitionFlag) resolve(snap tib.Snapshot, markUnsupported bool) (int, error) {
 	if !p.set {
 		return 0, nil
 	}
-	ds, ok := sl.(tib.DiskSlice)
+	ds, ok := snap.(tib.DiskSnapshot)
 	if !ok {
 		return 0, errors.New("-partition applies only to disk images, and this is a file-level backup")
 	}
@@ -353,7 +353,7 @@ Usage:
   untib <command> [flags] <archive> [...]
 
 Commands:
-  info      Describe an archive's volumes, slices, and partitions
+  info      Describe an archive's volumes, snapshots, and partitions
   verify    Verify an archive's headers, checksums, and streams
   list      List files in a file-level backup or an NTFS, FAT or exFAT partition
   extract   Extract files from either
@@ -533,7 +533,7 @@ func (f *commandFlags) openArchive(path string) (tib.Archive, error) {
 	return arch, nil
 }
 
-func (f *commandFlags) openSliceWith(ctx context.Context, path string, sliceNum int, wantDisk bool, preCheck func(tib.Archive) error) (tib.Archive, tib.Slice, error) {
+func (f *commandFlags) openSnapshotWith(ctx context.Context, path string, snapshotNum int, wantDisk bool, preCheck func(tib.Archive) error) (tib.Archive, tib.Snapshot, error) {
 	arch, err := f.openArchive(path)
 	if err != nil {
 		return nil, nil, err
@@ -547,8 +547,8 @@ func (f *commandFlags) openSliceWith(ctx context.Context, path string, sliceNum 
 		arch.Close()
 		return nil, nil, err
 	}
-	sl, err := arch.OpenSlice(ctx, tib.SliceOptions{
-		Number:   sliceNum,
+	snap, err := arch.OpenSnapshot(ctx, tib.SnapshotOptions{
+		Number:   snapshotNum,
 		Password: pw,
 		Warn:     f.app.warnFunc(),
 	})
@@ -557,29 +557,29 @@ func (f *commandFlags) openSliceWith(ctx context.Context, path string, sliceNum 
 		return nil, nil, err
 	}
 	if wantDisk {
-		if _, ok := sl.(tib.DiskSlice); !ok {
+		if _, ok := snap.(tib.DiskSnapshot); !ok {
 			arch.Close()
 			return nil, nil, errors.New("not a disk image; use untib list or untib extract")
 		}
 	}
-	if sliceNum == 0 && sl.Number() > 1 {
-		fmt.Fprintf(f.app.stderr, "reading slice %d (latest)\n", sl.Number())
+	if snapshotNum == 0 && snap.Number() > 1 {
+		fmt.Fprintf(f.app.stderr, "reading snapshot %d (latest)\n", snap.Number())
 	}
-	return arch, sl, nil
+	return arch, snap, nil
 }
 
-func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum int, hasPart bool) (tib.Archive, tib.Slice, error) {
-	return f.openSliceWith(ctx, path, sliceNum, false, func(arch tib.Archive) error {
-		if hasPart && tib.IsFileSlice(arch, sliceNum) {
+func (f *commandFlags) openSnapshot(ctx context.Context, path string, snapshotNum int, hasPart bool) (tib.Archive, tib.Snapshot, error) {
+	return f.openSnapshotWith(ctx, path, snapshotNum, false, func(arch tib.Archive) error {
+		if hasPart && tib.IsFileSnapshot(arch, snapshotNum) {
 			return errors.New("-partition applies only to disk images, and this is a file-level backup")
 		}
 		return nil
 	})
 }
 
-func (f *commandFlags) openDiskSlice(ctx context.Context, path string, sliceNum, diskNum int) (tib.Archive, tib.DiskSlice, error) {
-	arch, sl, err := f.openSliceWith(ctx, path, sliceNum, true, func(arch tib.Archive) error {
-		if tib.IsFileSlice(arch, sliceNum) {
+func (f *commandFlags) openDiskSnapshot(ctx context.Context, path string, snapshotNum, diskNum int) (tib.Archive, tib.DiskSnapshot, error) {
+	arch, snap, err := f.openSnapshotWith(ctx, path, snapshotNum, true, func(arch tib.Archive) error {
+		if tib.IsFileSnapshot(arch, snapshotNum) {
 			return errors.New("not a disk image; use untib list or untib extract")
 		}
 		if diskNum != 0 && !tib.SupportsDiskSelection(arch) {
@@ -590,7 +590,7 @@ func (f *commandFlags) openDiskSlice(ctx context.Context, path string, sliceNum,
 	if err != nil {
 		return nil, nil, err
 	}
-	return arch, sl.(tib.DiskSlice), nil
+	return arch, snap.(tib.DiskSnapshot), nil
 }
 
 func (a *app) warnFunc() tib.WarnFunc {
@@ -693,7 +693,7 @@ func describeChoices(err error) error {
 	}
 }
 
-func describePartitionError(err error, archive string, sliceNum int) error {
+func describePartitionError(err error, archive string, snapshotNum int) error {
 	var unsup *tib.ErrUnsupportedPartitionFS
 	if !errors.As(err, &unsup) {
 		return describeChoices(err)
@@ -703,8 +703,8 @@ func describePartitionError(err error, archive string, sliceNum int) error {
 		label = " (" + unsup.FSType + ")"
 	}
 	var flags []string
-	if sliceNum != 0 {
-		flags = append(flags, fmt.Sprintf("-slice %d", sliceNum))
+	if snapshotNum != 0 {
+		flags = append(flags, fmt.Sprintf("-snapshot %d", snapshotNum))
 	}
 	flags = append(flags, fmt.Sprintf("-partition %d", unsup.Partition))
 	flagStr := strings.Join(flags, " ")
@@ -818,7 +818,7 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 			return err
 		}
 		if pw == "" {
-			printInfoSlices(a.stdout, rep, verbose, false)
+			printInfoSnapshots(a.stdout, rep, verbose, false)
 			return nil
 		}
 		opts.Password = tib.StaticPassword(pw)
@@ -827,17 +827,17 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	printInfoSlices(a.stdout, rep, verbose, showPassHint)
+	printInfoSnapshots(a.stdout, rep, verbose, showPassHint)
 	if rep.Err != nil {
 		return rep.Err
 	}
-	return sliceErrors(rep)
+	return snapshotErrors(rep)
 }
 
-// sliceErrors counts the slices whose errors the report has already shown.
-func sliceErrors(rep *tib.InfoReport) error {
+// snapshotErrors counts the snapshots whose errors the report has already shown.
+func snapshotErrors(rep *tib.InfoReport) error {
 	count := 0
-	for _, s := range rep.Slices {
+	for _, s := range rep.Snapshots {
 		if s.Err != nil {
 			count++
 		}
@@ -846,15 +846,15 @@ func sliceErrors(rep *tib.InfoReport) error {
 	case 0:
 		return nil
 	case 1:
-		return errors.New("1 slice could not be read")
+		return errors.New("1 snapshot could not be read")
 	}
-	return fmt.Errorf("%d slices could not be read", count)
+	return fmt.Errorf("%d snapshots could not be read", count)
 }
 
 func (a *app) cmdVerify(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("verify", "<archive>")
-	var sliceNum, jobs int
-	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: all)")
+	var snapshotNum, jobs int
+	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: all)")
 	fs.intMinVar(&jobs, "jobs", runtime.GOMAXPROCS(0), 1, "parallel workers for disk chunk verification")
 
 	pos, err := fs.parse(args, 1)
@@ -874,7 +874,7 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 
 	status := a.startStatus()
 	rep, err := arch.Verify(ctx, tib.VerifyOptions{
-		Slice:    sliceNum,
+		Snapshot: snapshotNum,
 		Jobs:     jobs,
 		Password: pwFunc,
 		Warn:     a.warnFunc(),
@@ -902,10 +902,10 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs := a.newFlagSet("list", "<archive> [pattern...]")
 	fs.notes = patternHelp
-	var sliceNum, depth, limit int
+	var snapshotNum, depth, limit int
 	var part partitionFlag
 	var exactBytes bool
-	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.Var(&part, "partition", partitionUsage)
 	fs.intMinVar(&depth, "depth", 0, 1, "list at most this many levels below each anchored folder, or below / (default: no limit)")
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after this many entries (0 = no limit)")
@@ -920,13 +920,13 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
-	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, part.set)
+	arch, snap, err := fs.openSnapshot(ctx, pos[0], snapshotNum, part.set)
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
 
-	partNum, err := part.resolve(sl, true)
+	partNum, err := part.resolve(snap, true)
 	if err != nil {
 		return err
 	}
@@ -943,14 +943,14 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	}()
 	count := 0
 	failed := readErrors{app: a}
-	for item, err := range sl.List(ctx, tib.ListOptions{
+	for item, err := range snap.List(ctx, tib.ListOptions{
 		Partition: partNum,
 		Patterns:  patterns,
 		Depth:     depth,
 		OnError:   failed.report,
 	}) {
 		if err != nil {
-			return describePartitionError(err, pos[0], sliceNum)
+			return describePartitionError(err, pos[0], snapshotNum)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -978,12 +978,12 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("extract", "<archive> [pattern...] -d <folder>")
 	fs.notes = patternHelp
-	var sliceNum, limit int
+	var snapshotNum, limit int
 	var part partitionFlag
 	var dest string
 	fs.StringVar(&dest, "d", "", "extract into this `folder`, creating it if needed (required)")
 	var verbose bool
-	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.Var(&part, "partition", partitionUsage)
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, existing file, skipped alternate data stream, and skipped extended attribute")
@@ -1006,13 +1006,13 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, sl, err := fs.openSlice(ctx, pos[0], sliceNum, part.set)
+	arch, snap, err := fs.openSnapshot(ctx, pos[0], snapshotNum, part.set)
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
 
-	partNum, err := part.resolve(sl, true)
+	partNum, err := part.resolve(snap, true)
 	if err != nil {
 		return err
 	}
@@ -1058,10 +1058,10 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		}
 	}
 	showCount()
-	sum, err := sl.Extract(ctx, opts)
+	sum, err := snap.Extract(ctx, opts)
 	status.stop()
 	if err != nil && sum == (tib.ExtractSummary{Subdir: sum.Subdir}) {
-		return describePartitionError(err, pos[0], sliceNum)
+		return describePartitionError(err, pos[0], snapshotNum)
 	}
 	report := func(count int, singular, plural string) {
 		if count == 0 {
@@ -1113,10 +1113,10 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <image>")
-	var sliceNum, diskNum, jobs int
+	var snapshotNum, diskNum, jobs int
 	var part partitionFlag
 	var mapOff, mapEnd, sizeFlag numFlag
-	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "rebuild only disk N from 'untib info' (.tibx only)")
 	fs.Var(&part, "partition", "rebuild only this partition: a number or drive letter (e.g. C:) from 'untib info'")
 	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
@@ -1134,8 +1134,8 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if mapOff.set != mapEnd.set {
 		return errors.New("pass both -map-offset and -map-end")
 	}
-	if mapOff.set && (sliceNum != 0 || diskNum != 0 || part.set) {
-		return errors.New("cannot combine -map-offset/-map-end with -slice, -disk, or -partition")
+	if mapOff.set && (snapshotNum != 0 || diskNum != 0 || part.set) {
+		return errors.New("cannot combine -map-offset/-map-end with -snapshot, -disk, or -partition")
 	}
 
 	status := a.startStatus()
@@ -1162,7 +1162,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			return err
 		}
 	} else {
-		arch, ds, err := fs.openDiskSlice(ctx, pos[0], sliceNum, diskNum)
+		arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)
 		if err != nil {
 			return err
 		}
@@ -1187,10 +1187,10 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 func (a *app) cmdServe(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("serve", "<archive>")
 	var listenAddr string
-	var sliceNum, diskNum int
+	var snapshotNum, diskNum int
 	var part partitionFlag
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
-	fs.intMinVar(&sliceNum, "slice", 0, 1, "slice number from 1 (default: latest)")
+	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "serve only disk N from 'untib info' (.tibx only)")
 	fs.Var(&part, "partition", "serve only this partition: a number or drive letter (e.g. C:) from 'untib info'")
 
@@ -1202,7 +1202,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		return errors.New("cannot combine -disk and -partition")
 	}
 
-	arch, ds, err := fs.openDiskSlice(ctx, pos[0], sliceNum, diskNum)
+	arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)
 	if err != nil {
 		return err
 	}

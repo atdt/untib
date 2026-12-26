@@ -223,7 +223,7 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 	} else {
 		switch len(d.disks) {
 		case 0:
-			return diskLayout{}, errors.New("slice contains no disks or partitions")
+			return diskLayout{}, errors.New("snapshot contains no disks or partitions")
 		case 1:
 			chosen = &d.disks[0]
 		default:

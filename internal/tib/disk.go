@@ -175,7 +175,7 @@ type diskSlice struct {
 	image  diskImage
 }
 
-var _ DiskSlice = (*diskSlice)(nil)
+var _ DiskSnapshot = (*diskSlice)(nil)
 
 func (s *diskSlice) Number() int { return s.number }
 

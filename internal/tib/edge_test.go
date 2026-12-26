@@ -634,7 +634,7 @@ func TestSequentialDiscoveryAndChecksumErrors(t *testing.T) {
 	}
 	arch := openArchive(t, badVol)
 	wantDiag := fmt.Sprintf("stored=%08x crc32=%08x adler32=%08x", badSum, wantCRC, wantAdler)
-	if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil || !strings.Contains(err.Error(), wantDiag) {
+	if _, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: 1}); err == nil || !strings.Contains(err.Error(), wantDiag) {
 		t.Fatalf("expected bad checksum diagnostic %q, got %v", wantDiag, err)
 	}
 }
@@ -740,7 +740,7 @@ func TestExtractSkipsExistingWithoutReadingBlobs(t *testing.T) {
 	}
 
 	arch := openArchive(t, volPath)
-	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
+	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 	if err != nil {
 		t.Fatalf("Extract should have skipped existing file before reading blob: %v", err)
 	}
@@ -980,21 +980,21 @@ func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
 		return openArchive(t, v2)
 	}
 
-	// Slice 1 is a disk image and slice 2 is file-level: only slice 1 implements DiskSlice.
+	// Slice 1 is a disk image and slice 2 is file-level: only slice 1 implements DiskSnapshot.
 	s1 := buildDiskSlice(0)
 	s2 := buildFileSlice(uint64(len(s1)))
 	arch := writeTwoSlice(s1, s2)
 
-	sl1, err := arch.OpenSlice(t.Context(), SliceOptions{Number: 1})
+	sl1, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{Number: 1})
 	if err != nil {
-		t.Fatalf("OpenSlice(1): %v", err)
+		t.Fatalf("OpenSnapshot(1): %v", err)
 	}
 	if sl1.Number() != 1 {
 		t.Fatalf("sl1.Number() = %d, want 1", sl1.Number())
 	}
-	ds1, ok := sl1.(DiskSlice)
+	ds1, ok := sl1.(DiskSnapshot)
 	if !ok {
-		t.Fatalf("slice 1 (%T) does not implement DiskSlice", sl1)
+		t.Fatalf("slice 1 (%T) does not implement DiskSnapshot", sl1)
 	}
 
 	d, err := ds1.OpenDisk(DiskOptions{})
@@ -1019,25 +1019,25 @@ func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
 		t.Fatalf("rebuilt slice 1 block 0 mismatch (err=%v)", err)
 	}
 
-	slDef, err := arch.OpenSlice(t.Context(), SliceOptions{})
+	slDef, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{})
 	if err != nil {
-		t.Fatalf("OpenSlice(0): %v", err)
+		t.Fatalf("OpenSnapshot(0): %v", err)
 	}
 	if slDef.Number() != 2 {
 		t.Fatalf("slDef.Number() = %d, want 2", slDef.Number())
 	}
-	if _, ok := slDef.(DiskSlice); ok {
-		t.Fatal("default file-level slice should not implement DiskSlice")
+	if _, ok := slDef.(DiskSnapshot); ok {
+		t.Fatal("default file-level slice should not implement DiskSnapshot")
 	}
-	sl2, err := arch.OpenSlice(t.Context(), SliceOptions{Number: 2})
+	sl2, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{Number: 2})
 	if err != nil {
-		t.Fatalf("OpenSlice(2): %v", err)
+		t.Fatalf("OpenSnapshot(2): %v", err)
 	}
 	if sl2.Number() != 2 {
 		t.Fatalf("sl2.Number() = %d, want 2", sl2.Number())
 	}
-	if _, ok := sl2.(DiskSlice); ok {
-		t.Fatal("slice 2 (file-level) should not implement DiskSlice")
+	if _, ok := sl2.(DiskSnapshot); ok {
+		t.Fatal("slice 2 (file-level) should not implement DiskSnapshot")
 	}
 	for _, err := range sl2.List(t.Context(), ListOptions{}) {
 		if err != nil {
@@ -1064,14 +1064,14 @@ func TestMixedTrailerSliceDiskCapabilities(t *testing.T) {
 	rev1 := buildFileSlice(0)
 	rev2 := buildDiskSlice(uint64(len(rev1)))
 	revArch := writeTwoSlice(rev1, rev2)
-	revDiskSl, err := revArch.OpenSlice(t.Context(), SliceOptions{})
+	revDiskSl, err := revArch.OpenSnapshot(t.Context(), SnapshotOptions{})
 	if err != nil {
-		t.Fatalf("revArch.OpenSlice(0): %v", err)
+		t.Fatalf("revArch.OpenSnapshot(0): %v", err)
 	}
 	if revDiskSl.Number() != 2 {
 		t.Fatalf("revDiskSl.Number() = %d, want 2", revDiskSl.Number())
 	}
-	revDisk, err := revDiskSl.(DiskSlice).OpenDisk(DiskOptions{})
+	revDisk, err := revDiskSl.(DiskSnapshot).OpenDisk(DiskOptions{})
 	if err != nil {
 		t.Fatalf("revDiskSl.OpenDisk: %v", err)
 	}
@@ -1269,7 +1269,7 @@ func TestWinListingSizeDriftAccepted(t *testing.T) {
 			}
 
 			dest := t.TempDir()
-			sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
+			sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 			if err != nil || sum.Extracted != 1 {
 				t.Fatalf("Extract = %+v, err = %v; want 1 extracted, nil err", sum, err)
 			}
@@ -1406,11 +1406,11 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	if len(info.Slices) != 1 || info.Slices[0].FileCount != 2 || info.Slices[0].TotalFileSize != int64(2*len(want)) {
-		t.Fatalf("Info slice = %+v, want 2 files totaling %d", info.Slices, 2*len(want))
+	if len(info.Snapshots) != 1 || info.Snapshots[0].FileCount != 2 || info.Snapshots[0].TotalFileSize != int64(2*len(want)) {
+		t.Fatalf("Info slice = %+v, want 2 files totaling %d", info.Snapshots, 2*len(want))
 	}
 
-	sl := openSlice(t, arch, SliceOptions{})
+	sl := openSlice(t, arch, SnapshotOptions{})
 	// Early stop in List succeeds cleanly.
 	var firstItem ListItem
 	for item, err := range sl.List(t.Context(), ListOptions{}) {
@@ -1529,7 +1529,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			rec[len(rec)-1] ^= 0xFF
 			return rec
 		})
-		sl := openSlice(t, arch, SliceOptions{})
+		sl := openSlice(t, arch, SnapshotOptions{})
 		for _, limit := range []int{0, 1} {
 			dest := t.TempDir()
 			sum, err := sl.Extract(context.Background(), ExtractOptions{Dest: dest, Limit: limit})
@@ -1555,7 +1555,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			return append(append(rec, payload...), 0x06)
 		})
 		var first string
-		for item, err := range openSlice(t, arch, SliceOptions{}).List(t.Context(), ListOptions{}) {
+		for item, err := range openSlice(t, arch, SnapshotOptions{}).List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("unexpected error on first entry: %v", err)
 			}

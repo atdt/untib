@@ -408,7 +408,7 @@ func scanSeqIndex(ctx context.Context, volumes []volume4468, requireSnapshots bo
 		prevCatalog = cat
 	}
 	if requireSnapshots && len(snapshots) == 0 {
-		return nil, errors.New("archive contains no complete snapshot catalog; pass -slice 1 to read the base section")
+		return nil, errors.New("archive contains no complete snapshot catalog; pass -snapshot 1 to read the base section")
 	}
 	return &seqIndex{sections: sections, snapshots: snapshots, incomplete: incomplete}, nil
 }
@@ -421,7 +421,7 @@ type sequentialSlice struct {
 	warn     WarnFunc
 }
 
-func (a *sequentialArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+func (a *sequentialArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions) (Snapshot, error) {
 	idx, err := scanSeqIndex(ctx, a.volumes, opts.Number != 1)
 	if err != nil {
 		return nil, err
@@ -488,7 +488,7 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		if i == 0 {
 			backupType = "base"
 		}
-		rep.Slices = append(rep.Slices, SliceInfo{
+		rep.Snapshots = append(rep.Snapshots, SnapshotInfo{
 			Number:        i + 1,
 			Kind:          "file-level",
 			BackupType:    backupType,
@@ -553,7 +553,7 @@ func (s *sequentialSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[
 }
 
 func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
-	idx, err := scanSeqIndex(ctx, a.volumes, opts.Slice != 1)
+	idx, err := scanSeqIndex(ctx, a.volumes, opts.Snapshot != 1)
 	if err != nil {
 		return VerifyReport{}, err
 	}
@@ -563,7 +563,7 @@ func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (Ver
 			return VerifyReport{}, err
 		}
 		defer chain.Close()
-		rep := VerifyReport{SliceNumber: 1, SliceCount: 1, HasFiles: true}
+		rep := VerifyReport{SnapshotNumber: 1, SnapshotCount: 1, HasFiles: true}
 		for e, err := range walkBaseSeqChain(chain, nil, opts.Warn) {
 			if err != nil {
 				return VerifyReport{}, err
@@ -580,17 +580,17 @@ func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (Ver
 		rep.EndVolume = chain.volumeAt(chain.offset()) + 1
 		return rep, nil
 	}
-	if opts.Slice == 0 && idx.incomplete != nil {
+	if opts.Snapshot == 0 && idx.incomplete != nil {
 		return VerifyReport{}, idx.incomplete
 	}
-	snap, err := pickSlice(idx.snapshots, opts.Slice)
+	snap, err := pickSlice(idx.snapshots, opts.Snapshot)
 	if err != nil {
 		return VerifyReport{}, err
 	}
 	rep := VerifyReport{
-		SliceNumber: opts.Slice,
-		SliceCount:  len(idx.snapshots),
-		HasFiles:    true,
+		SnapshotNumber: opts.Snapshot,
+		SnapshotCount:  len(idx.snapshots),
+		HasFiles:       true,
 	}
 	for _, e := range snap.entries {
 		if e.kind == seqKindFile {
@@ -599,7 +599,7 @@ func (a *sequentialArchive) Verify(ctx context.Context, opts VerifyOptions) (Ver
 			rep.Dirs++
 		}
 	}
-	if opts.Slice == 0 {
+	if opts.Snapshot == 0 {
 		rep.EndVolume = len(a.volumes)
 	} else {
 		rep.EndVolume = idx.sections[snap.section].endVolume + 1

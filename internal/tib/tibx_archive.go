@@ -60,7 +60,7 @@ func (a *tibxArchive) trailingDataWarning() string {
 	if st.trailingBytes <= 0 {
 		return ""
 	}
-	prefix := fmt.Sprintf("newer slices may be missing: %d bytes follow the last valid commit record", st.trailingBytes)
+	prefix := fmt.Sprintf("newer snapshots may be missing: %d bytes follow the last valid commit record", st.trailingBytes)
 	if len(st.tailVolumes) > 0 {
 		names := make([]string, len(st.tailVolumes))
 		for i, v := range st.tailVolumes {
@@ -88,7 +88,7 @@ func (a *tibxArchive) warnArchive(warn WarnFunc) {
 		warnf(warn, "%s", msg)
 	}
 	if a.store.header.InProgressSlice != 0 {
-		warnf(warn, "ignoring in-progress slice %d", a.store.header.InProgressSlice)
+		warnf(warn, "ignoring in-progress snapshot %d", a.store.header.InProgressSlice)
 	}
 }
 
@@ -98,10 +98,10 @@ func (a *tibxArchive) incompleteArchiveError() error {
 		return nil
 	}
 	if len(st.tailVolumes) > 0 {
-		return fmt.Errorf("archive has no complete slices; this looks like part of a split archive missing %s", st.nextVolumeName)
+		return fmt.Errorf("archive has no complete snapshots; this looks like part of a split archive missing %s", st.nextVolumeName)
 	}
 	if st.trailingBytes > 0 {
-		return fmt.Errorf("archive has no complete slices; a later split volume (such as %s) may be missing, or the backup was interrupted", st.nextVolumeName)
+		return fmt.Errorf("archive has no complete snapshots; a later split volume (such as %s) may be missing, or the backup was interrupted", st.nextVolumeName)
 	}
 	return nil
 }
@@ -188,7 +188,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	rep.EncryptionSkipped = skipped
 
 	for _, sl := range sls {
-		si := SliceInfo{
+		si := SnapshotInfo{
 			Number:        sl.number,
 			Kind:          sliceKind,
 			BackupType:    sl.backupType(),
@@ -215,7 +215,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 				if opts.Verbose {
 					si.XML, err = readTibxMetaXML(a.store, live, sl.id)
 					if err != nil {
-						warnf(opts.Warn, "slice %d: metadata XML could not be read: %v", sl.number, err)
+						warnf(opts.Warn, "snapshot %d: metadata XML could not be read: %v", sl.number, err)
 					}
 				}
 			case "file":
@@ -248,7 +248,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 				si.FileCount = count
 			}
 		}
-		rep.Slices = append(rep.Slices, si)
+		rep.Snapshots = append(rep.Snapshots, si)
 	}
 	return rep, nil
 }
@@ -264,7 +264,7 @@ type tibxFileSlice struct {
 
 func (s *tibxFileSlice) Number() int { return s.number }
 
-func (a *tibxArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error) {
+func (a *tibxArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -454,7 +454,7 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	selected, err := selectSlices(sls, opts.Slice)
+	selected, err := selectSlices(sls, opts.Snapshot)
 	if err != nil {
 		return VerifyReport{}, err
 	}
@@ -464,9 +464,9 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	}
 
 	rep := VerifyReport{
-		SliceNumber: opts.Slice,
-		SliceCount:  len(selected),
-		HasFiles:    a.store.scheme == "file",
+		SnapshotNumber: opts.Snapshot,
+		SnapshotCount:  len(selected),
+		HasFiles:       a.store.scheme == "file",
 	}
 	rec := newVerifyRecorder()
 

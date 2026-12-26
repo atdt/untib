@@ -173,7 +173,7 @@ func TestFATMirrorFixtures(t *testing.T) {
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
-			d, err := openDiskSlice(t, arch, SliceOptions{}).OpenDisk(DiskOptions{Partition: tc.partition})
+			d, err := openDiskSlice(t, arch, SnapshotOptions{}).OpenDisk(DiskOptions{Partition: tc.partition})
 			if err != nil {
 				t.Fatal(err)
 			}

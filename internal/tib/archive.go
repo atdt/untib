@@ -120,24 +120,24 @@ func cachePassword(fn PasswordFunc) PasswordFunc {
 	}
 }
 
-// SliceOptions controls opening one slice of an archive.
-type SliceOptions struct {
-	Number   int // 0 selects the latest slice
+// SnapshotOptions controls opening one snapshot of an archive.
+type SnapshotOptions struct {
+	Number   int // 0 selects the latest snapshot
 	Password PasswordFunc
 	Warn     WarnFunc
 }
 
-// Slice reads files from one opened slice of an archive.
+// Snapshot reads files from one opened snapshot of an archive.
 // It borrows the underlying Archive's files until Archive.Close.
-type Slice interface {
+type Snapshot interface {
 	Number() int
 	List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error]
 	Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error)
 }
 
-// DiskSlice is implemented by slices that hold a disk or partition image.
-type DiskSlice interface {
-	Slice
+// DiskSnapshot is implemented by snapshots that hold a disk or partition image.
+type DiskSnapshot interface {
+	Snapshot
 	Partitions() []DiskDescriptor
 	OpenDisk(opts DiskOptions) (*Disk, error)
 	Rebuild(ctx context.Context, opts RebuildOptions) (RebuildSummary, error)
@@ -148,7 +148,7 @@ type Archive interface {
 	Close() error
 	Info(opts InfoOptions) (*InfoReport, error)
 	Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error)
-	OpenSlice(ctx context.Context, opts SliceOptions) (Slice, error)
+	OpenSnapshot(ctx context.Context, opts SnapshotOptions) (Snapshot, error)
 }
 
 // SupportsEncryption reports whether a is a format that supports Acronis encryption.
@@ -167,10 +167,10 @@ func SupportsDiskSelection(a Archive) bool {
 	return ok
 }
 
-// IsFileSlice reports whether slice number (0 = latest) is known to be
+// IsFileSnapshot reports whether snapshot number (0 = latest) is known to be
 // file-level without decrypting or reading its contents. It does not validate
-// the slice number.
-func IsFileSlice(a Archive, number int) bool {
+// the snapshot number.
+func IsFileSnapshot(a Archive, number int) bool {
 	switch a := a.(type) {
 	case *containerArchive, *sequentialArchive:
 		return true
@@ -312,28 +312,28 @@ type RebuildSummary struct {
 
 // VerifyOptions controls archive verification.
 type VerifyOptions struct {
-	Slice    int
+	Snapshot int
 	Jobs     int // <= 1 runs sequentially
 	Password PasswordFunc
 	Warn     WarnFunc
-	Progress ProgressFunc // not called for file-level .tib slices; restarts for each .tib slice
+	Progress ProgressFunc // not called for file-level .tib snapshots; restarts for each .tib snapshot
 }
 
-// VerifyProblem describes one verification failure on a slice, file, or chunk.
+// VerifyProblem describes one verification failure on a snapshot, file, or chunk.
 type VerifyProblem struct {
-	Slices []int  // 1-based affected slice numbers, sorted, or nil if archive-wide
-	Path   string // file path, disk/partition label, or ""
-	Err    error
+	Snapshots []int  // 1-based affected snapshot numbers, sorted, or nil if archive-wide
+	Path      string // file path, disk/partition label, or ""
+	Err       error
 }
 
 func (p VerifyProblem) Error() string {
 	var parts []string
-	if len(p.Slices) > 0 {
-		label := "slice "
-		if len(p.Slices) > 1 {
-			label = "slices "
+	if len(p.Snapshots) > 0 {
+		label := "snapshot "
+		if len(p.Snapshots) > 1 {
+			label = "snapshots "
 		}
-		parts = append(parts, label+formatSliceNumbers(p.Slices))
+		parts = append(parts, label+formatSliceNumbers(p.Snapshots))
 	}
 	if p.Path != "" {
 		parts = append(parts, p.Path)
@@ -368,23 +368,23 @@ func formatSliceNumbers(nums []int) string {
 	return b.String()
 }
 
-// VerifyReport holds verification counts across verified slices.
+// VerifyReport holds verification counts across verified snapshots.
 type VerifyReport struct {
-	SliceNumber    int // 0 means whole archive
-	SliceCount     int
-	HasFiles       bool
-	Files          int
-	Dirs           int
-	Blobs          int
-	BadBlobs       int
-	Chunks         int
-	BadChunks      int
-	Maps           int
-	Blocks         int
-	EndVolume      int // non-zero for sequential archives (1..EndVolume)
-	BadFiles       int // distinct affected files (when HasFiles is true)
-	AffectedSlices []int
-	Problems       []VerifyProblem
+	SnapshotNumber    int // 0 means whole archive
+	SnapshotCount     int
+	HasFiles          bool
+	Files             int
+	Dirs              int
+	Blobs             int
+	BadBlobs          int
+	Chunks            int
+	BadChunks         int
+	Maps              int
+	Blocks            int
+	EndVolume         int // non-zero for sequential archives (1..EndVolume)
+	BadFiles          int // distinct affected files (when HasFiles is true)
+	AffectedSnapshots []int
+	Problems          []VerifyProblem
 }
 
 type verifyProblemKey struct {
@@ -430,18 +430,18 @@ func (r *verifyRecorder) addSlices(sliceNums []int, path string, err error) {
 	for _, s := range sliceNums {
 		if s > 0 {
 			r.badSlice[s] = struct{}{}
-			if !slices.Contains(p.Slices, s) {
-				p.Slices = append(p.Slices, s)
+			if !slices.Contains(p.Snapshots, s) {
+				p.Snapshots = append(p.Snapshots, s)
 			}
 		}
 	}
-	slices.Sort(p.Slices)
+	slices.Sort(p.Snapshots)
 }
 
 func (r *verifyRecorder) finish(rep VerifyReport) (VerifyReport, error) {
 	rep.Problems = r.problems
 	rep.BadFiles = len(r.badFiles)
-	rep.AffectedSlices = slices.Sorted(maps.Keys(r.badSlice))
+	rep.AffectedSnapshots = slices.Sorted(maps.Keys(r.badSlice))
 	if len(r.problems) == 0 {
 		return rep, nil
 	}
@@ -453,7 +453,7 @@ func (r *verifyRecorder) finish(rep VerifyReport) (VerifyReport, error) {
 }
 
 // InfoOptions controls archive inspection.
-// When Password is nil, encrypted slices are reported without decrypting them.
+// When Password is nil, encrypted snapshots are reported without decrypting them.
 type InfoOptions struct {
 	Verbose  bool
 	Password PasswordFunc
@@ -507,8 +507,8 @@ type MapInfo struct {
 	Detail *ChunkMap
 }
 
-// SliceInfo summarizes one slice in an InfoReport.
-type SliceInfo struct {
+// SnapshotInfo summarizes one snapshot in an InfoReport.
+type SnapshotInfo struct {
 	Number            int
 	Kind              string // "", "file-level", "disk image"
 	BackupType        string // "", "full", "base", "incremental"
@@ -551,17 +551,17 @@ type InfoReport struct {
 	Encryption        string
 	EncryptionSkipped bool
 	PasswordOnly      bool
-	Slices            []SliceInfo
-	Err               error // non-nil when the archive has no complete slices
+	Snapshots         []SnapshotInfo
+	Err               error // non-nil when the archive has no complete snapshots
 }
 
 // SkippedEncryption returns the encryption method if Info skipped decrypting at
-// least one slice or catalog.
+// least one snapshot or catalog.
 func (r *InfoReport) SkippedEncryption() string {
 	if r.EncryptionSkipped && r.Encryption != "" {
 		return r.Encryption
 	}
-	for _, s := range r.Slices {
+	for _, s := range r.Snapshots {
 		if s.EncryptionSkipped && s.Encryption != "" {
 			return s.Encryption
 		}

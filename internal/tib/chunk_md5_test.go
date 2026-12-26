@@ -35,7 +35,7 @@ func TestDetectMovedBlock(t *testing.T) {
 	if !slices.Equal(warns, []string{want}) {
 		t.Errorf("Rebuild warnings %q, want %q", warns, want)
 	}
-	sl := openDiskSlice(t, arch, SliceOptions{})
+	sl := openDiskSlice(t, arch, SnapshotOptions{})
 	disk, err := sl.OpenDisk(DiskOptions{Partition: 1})
 	if err != nil {
 		t.Fatal(err)

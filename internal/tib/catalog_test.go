@@ -77,8 +77,8 @@ func TestRealMacFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Info(no pw): %v", err)
 				}
-				if noPwInfo.Encryption != tc.method || len(noPwInfo.Slices) != 0 {
-					t.Fatalf("Info(no pw) = enc:%q slices:%d", noPwInfo.Encryption, len(noPwInfo.Slices))
+				if noPwInfo.Encryption != tc.method || len(noPwInfo.Snapshots) != 0 {
+					t.Fatalf("Info(no pw) = enc:%q slices:%d", noPwInfo.Encryption, len(noPwInfo.Snapshots))
 				}
 			}
 
@@ -102,7 +102,7 @@ func TestRealMacFixtures(t *testing.T) {
 				t.Fatalf("layout/format = (%v, %q), want (LayoutContainer, container)", info.Layout, info.Format)
 			}
 			var kinds []string
-			for _, s := range info.Slices {
+			for _, s := range info.Snapshots {
 				if s.Kind != "file-level" {
 					t.Fatalf("slice %d Kind = %q, want file-level", s.Number, s.Kind)
 				}
@@ -112,21 +112,21 @@ func TestRealMacFixtures(t *testing.T) {
 				t.Fatalf("slice backup types = %v, want %v", kinds, tc.kinds)
 			}
 			if tc.name == "disk" {
-				if len(info.Slices[0].Maps) != 0 {
-					t.Fatalf("disk info should not populate reconstructible Maps: %+v", info.Slices[0].Maps)
+				if len(info.Snapshots[0].Maps) != 0 {
+					t.Fatalf("disk info should not populate reconstructible Maps: %+v", info.Snapshots[0].Maps)
 				}
-				if len(info.Slices[0].Disks) != 2 {
-					t.Fatalf("disk info Disks = %+v, want 2 entries", info.Slices[0].Disks)
+				if len(info.Snapshots[0].Disks) != 2 {
+					t.Fatalf("disk info Disks = %+v, want 2 entries", info.Snapshots[0].Disks)
 				}
-				if info.Slices[0].Disks[0].Kind != "disk" || info.Slices[0].Disks[0].SectorSize != 512 || info.Slices[0].Disks[0].Size != 2097152*512 || info.Slices[0].Disks[0].Model != "QEMU HARDDISK" || info.Slices[0].Disks[0].Device != "disk4" {
-					t.Fatalf("unexpected disk descriptor: %+v", info.Slices[0].Disks[0])
+				if info.Snapshots[0].Disks[0].Kind != "disk" || info.Snapshots[0].Disks[0].SectorSize != 512 || info.Snapshots[0].Disks[0].Size != 2097152*512 || info.Snapshots[0].Disks[0].Model != "QEMU HARDDISK" || info.Snapshots[0].Disks[0].Device != "disk4" {
+					t.Fatalf("unexpected disk descriptor: %+v", info.Snapshots[0].Disks[0])
 				}
-				if info.Slices[0].Disks[1].Kind != "partition" || info.Slices[0].Disks[1].FirstSector != 40 || info.Slices[0].Disks[1].Size != 2097072*512 || info.Slices[0].Disks[1].Label != "Source" || info.Slices[0].Disks[1].Device != "disk4s1" {
-					t.Fatalf("unexpected partition descriptor: %+v", info.Slices[0].Disks[1])
+				if info.Snapshots[0].Disks[1].Kind != "partition" || info.Snapshots[0].Disks[1].FirstSector != 40 || info.Snapshots[0].Disks[1].Size != 2097072*512 || info.Snapshots[0].Disks[1].Label != "Source" || info.Snapshots[0].Disks[1].Device != "disk4s1" {
+					t.Fatalf("unexpected partition descriptor: %+v", info.Snapshots[0].Disks[1])
 				}
 			}
 
-			rep, err := arch.Verify(context.Background(), VerifyOptions{Slice: tc.slice, Password: pwFn})
+			rep, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: tc.slice, Password: pwFn})
 			if err != nil {
 				t.Fatalf("Verify: %v", err)
 			}
@@ -134,7 +134,7 @@ func TestRealMacFixtures(t *testing.T) {
 				t.Fatalf("unexpected verify report: %+v", rep)
 			}
 
-			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: pwFn})
+			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: pwFn})
 			listed := 0
 			for _, err := range sl.List(t.Context(), ListOptions{}) {
 				if err != nil {
@@ -217,8 +217,8 @@ func TestRealMacFixtures(t *testing.T) {
 			if tc.method != "" && info.Encryption != tc.method {
 				t.Fatalf("Encryption = %q, want %q", info.Encryption, tc.method)
 			}
-			if len(info.Slices) != tc.wantSlices {
-				t.Fatalf("len(Slices) = %d, want %d (kinds: %+v)", len(info.Slices), tc.wantSlices, info.Slices)
+			if len(info.Snapshots) != tc.wantSlices {
+				t.Fatalf("len(Slices) = %d, want %d (kinds: %+v)", len(info.Snapshots), tc.wantSlices, info.Snapshots)
 			}
 			rep, err := arch.Verify(context.Background(), VerifyOptions{Password: pwFn})
 			if err != nil {
@@ -230,7 +230,7 @@ func TestRealMacFixtures(t *testing.T) {
 
 			// Extract latest slice and confirm no errors.
 			dest := t.TempDir()
-			sum, err := openSlice(t, arch, SliceOptions{Password: pwFn}).Extract(context.Background(), ExtractOptions{Dest: dest})
+			sum, err := openSlice(t, arch, SnapshotOptions{Password: pwFn}).Extract(context.Background(), ExtractOptions{Dest: dest})
 			if err != nil {
 				t.Fatalf("Extract: %v", err)
 			}
@@ -347,15 +347,15 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Info(killed): %v", err)
 		}
-		if len(kInfo.Slices) != 1 || kInfo.Slices[0].FileCount != 20000 || kInfo.Slices[0].TotalFileSize != 20000*16 {
-			t.Fatalf("Info(killed) slices = %+v", kInfo.Slices)
+		if len(kInfo.Snapshots) != 1 || kInfo.Snapshots[0].FileCount != 20000 || kInfo.Snapshots[0].TotalFileSize != 20000*16 {
+			t.Fatalf("Info(killed) slices = %+v", kInfo.Snapshots)
 		}
 		if len(infoWarns) != 1 || !strings.Contains(infoWarns[0], "unterminated metadata session") {
 			t.Fatalf("Info(killed) warns = %v, want 1 unterminated-session warning", infoWarns)
 		}
 
 		var listWarns []string
-		kSl := openSlice(t, kArch, SliceOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }})
+		kSl := openSlice(t, kArch, SnapshotOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }})
 		kListed := 0
 		for _, err := range kSl.List(t.Context(), ListOptions{}) {
 			if err != nil {
@@ -367,7 +367,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			t.Fatalf("List(killed): count=%d warns=%v", kListed, listWarns)
 		}
 		var listSlice1Warns []string
-		kSl1 := openSlice(t, kArch, SliceOptions{Number: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }})
+		kSl1 := openSlice(t, kArch, SnapshotOptions{Number: 1, Warn: func(msg string) { listSlice1Warns = append(listSlice1Warns, msg) }})
 		for _, err := range kSl1.List(t.Context(), ListOptions{}) {
 			if err != nil {
 				t.Fatalf("List(killed, slice 1): %v", err)
@@ -395,11 +395,11 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		if _, err := kArch.Verify(context.Background(), VerifyOptions{}); !errors.Is(err, errUnterminatedSession) {
 			t.Fatalf("Verify(killed, all) = %v, want errUnterminatedSession", err)
 		}
-		kRep, err := kArch.Verify(context.Background(), VerifyOptions{Slice: 1})
+		kRep, err := kArch.Verify(context.Background(), VerifyOptions{Snapshot: 1})
 		if err != nil {
 			t.Fatalf("Verify(killed, slice 1): %v", err)
 		}
-		if kRep.SliceCount != 1 || kRep.Files != 20000 || kRep.Dirs != 103 || kRep.Chunks != 5 {
+		if kRep.SnapshotCount != 1 || kRep.Files != 20000 || kRep.Dirs != 103 || kRep.Chunks != 5 {
 			t.Fatalf("Verify(killed, slice 1) = %+v", kRep)
 		}
 		if got := len(kArch.(*containerArchive).catalog.unitIndex); got != 5 {
@@ -416,12 +416,12 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Info: %v", err)
 		}
-		if len(info.Slices) != 2 {
-			t.Fatalf("len(Slices) = %d, want 2", len(info.Slices))
+		if len(info.Snapshots) != 2 {
+			t.Fatalf("len(Slices) = %d, want 2", len(info.Snapshots))
 		}
 		wantSizes := []int64{20000 * 16, 20000 * 24}
 		wantTypes := []string{"full", "incremental"}
-		for i, s := range info.Slices {
+		for i, s := range info.Snapshots {
 			if s.BackupType != wantTypes[i] || s.FileCount != 20000 || s.DirCount != 103 || s.TotalFileSize != wantSizes[i] {
 				t.Fatalf("slice %d = (%s, files=%d, dirs=%d, bytes=%d), want (%s, 20000, 103, %d)",
 					s.Number, s.BackupType, s.FileCount, s.DirCount, s.TotalFileSize, wantTypes[i], wantSizes[i])
@@ -432,7 +432,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Verify(all): %v", err)
 		}
-		if repAll.SliceCount != 2 || repAll.Files != 40000 || repAll.Dirs != 206 || repAll.Blobs != 160600 || repAll.Chunks != 11 {
+		if repAll.SnapshotCount != 2 || repAll.Files != 40000 || repAll.Dirs != 206 || repAll.Blobs != 160600 || repAll.Chunks != 11 {
 			t.Fatalf("Verify(all) = %+v", repAll)
 		}
 		for _, tc := range []struct {
@@ -442,11 +442,11 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			{1, 5},
 			{2, 6},
 		} {
-			rep, err := arch.Verify(context.Background(), VerifyOptions{Slice: tc.slice})
+			rep, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: tc.slice})
 			if err != nil {
 				t.Fatalf("Verify(slice %d): %v", tc.slice, err)
 			}
-			if rep.SliceCount != 1 || rep.Files != 20000 || rep.Dirs != 103 || rep.Chunks != tc.wantChunks {
+			if rep.SnapshotCount != 1 || rep.Files != 20000 || rep.Dirs != 103 || rep.Chunks != tc.wantChunks {
 				t.Fatalf("Verify(slice %d) = %+v, want 1 slice, 20000 files, 103 dirs, %d chunks", tc.slice, rep, tc.wantChunks)
 			}
 		}
@@ -459,7 +459,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			{1, "", 16},
 			{2, "changed\n", 24},
 		} {
-			sl := openSlice(t, arch, SliceOptions{Number: tc.slice})
+			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice})
 			var count int
 			var sawFirst, sawLast bool
 			for item, err := range sl.List(t.Context(), ListOptions{}) {
@@ -729,14 +729,14 @@ func TestCatalogSessionReplayInvalidationsAndLimits(t *testing.T) {
 	uArch := openArchive(t, untermTib)
 	var uWarns []string
 	uInfo, err := uArch.Info(InfoOptions{Warn: func(msg string) { uWarns = append(uWarns, msg) }})
-	if err != nil || len(uInfo.Slices) != 0 || len(uWarns) != 1 {
-		t.Fatalf("Info(unterm-only) = (slices=%d, warns=%v, err=%v)", len(uInfo.Slices), uWarns, err)
+	if err != nil || len(uInfo.Snapshots) != 0 || len(uWarns) != 1 {
+		t.Fatalf("Info(unterm-only) = (slices=%d, warns=%v, err=%v)", len(uInfo.Snapshots), uWarns, err)
 	}
-	if _, err := uArch.OpenSlice(t.Context(), SliceOptions{}); !errors.Is(err, errUnterminatedSession) {
-		t.Fatalf("OpenSlice(unterm-only) err = %v, want errUnterminatedSession", err)
+	if _, err := uArch.OpenSnapshot(t.Context(), SnapshotOptions{}); !errors.Is(err, errUnterminatedSession) {
+		t.Fatalf("OpenSnapshot(unterm-only) err = %v, want errUnterminatedSession", err)
 	}
 	for _, slice := range []int{0, 1} {
-		if _, err := uArch.Verify(context.Background(), VerifyOptions{Slice: slice}); !errors.Is(err, errUnterminatedSession) {
+		if _, err := uArch.Verify(context.Background(), VerifyOptions{Snapshot: slice}); !errors.Is(err, errUnterminatedSession) {
 			t.Fatalf("Verify(unterm-only, slice %d) err = %v, want errUnterminatedSession", slice, err)
 		}
 	}
@@ -1018,7 +1018,7 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 	}
 	var namedStreams []string
 	dest := t.TempDir()
-	sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{
+	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{
 		Dest: dest,
 		OnNamedStream: func(path, name string) {
 			namedStreams = append(namedStreams, path+name)
@@ -1261,7 +1261,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 	t.Run("corrupted continuation unit index in slice verify", func(t *testing.T) {
 		p := buildArchive(t, synthSpec{fileContent: sample, multiUnit: true, corruptContIdx: true})
 		arch := openArchive(t, p)
-		if _, err := arch.Verify(context.Background(), VerifyOptions{Slice: 1}); err == nil {
+		if _, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: 1}); err == nil {
 			t.Fatal("Verify(Slice: 1) accepted corrupted continuation unit index entry")
 		}
 	})
@@ -1398,7 +1398,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		}
 		var warns []string
 		dest := t.TempDir()
-		sl := openSlice(t, arch, SliceOptions{Warn: func(msg string) { warns = append(warns, msg) }})
+		sl := openSlice(t, arch, SnapshotOptions{Warn: func(msg string) { warns = append(warns, msg) }})
 		sum, err := sl.Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil {
 			t.Fatalf("Extract should recover intact file despite corrupt xattr: %v", err)
@@ -1424,28 +1424,28 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Info(cdp1.data): %v", err)
 		}
-		if len(info.Slices) != 3 {
-			t.Fatalf("len(Slices) = %d, want 3", len(info.Slices))
+		if len(info.Snapshots) != 3 {
+			t.Fatalf("len(Slices) = %d, want 3", len(info.Snapshots))
 		}
-		if info.Slices[0].FileCount != 11 || info.Slices[1].FileCount != 10 || info.Slices[2].FileCount != 10 {
+		if info.Snapshots[0].FileCount != 11 || info.Snapshots[1].FileCount != 10 || info.Snapshots[2].FileCount != 10 {
 			t.Fatalf("unexpected slice file counts: %d, %d, %d",
-				info.Slices[0].FileCount, info.Slices[1].FileCount, info.Slices[2].FileCount)
+				info.Snapshots[0].FileCount, info.Snapshots[1].FileCount, info.Snapshots[2].FileCount)
 		}
 
 		rep, err := arch.Verify(context.Background(), VerifyOptions{})
 		if err != nil {
 			t.Fatalf("Verify(all): %v", err)
 		}
-		if rep.SliceCount != 3 || rep.Files != 31 || rep.Dirs != 22 || rep.Chunks == 0 {
+		if rep.SnapshotCount != 3 || rep.Files != 31 || rep.Dirs != 22 || rep.Chunks == 0 {
 			t.Fatalf("unexpected Verify(all) report: %+v", rep)
 		}
 		for s := 1; s <= 3; s++ {
-			srep, err := arch.Verify(context.Background(), VerifyOptions{Slice: s})
+			srep, err := arch.Verify(context.Background(), VerifyOptions{Snapshot: s})
 			if err != nil {
 				t.Fatalf("Verify(slice %d): %v", s, err)
 			}
-			if srep.SliceCount != 1 {
-				t.Fatalf("Verify(slice %d) SliceCount = %d, want 1", s, srep.SliceCount)
+			if srep.SnapshotCount != 1 {
+				t.Fatalf("Verify(slice %d) SnapshotCount = %d, want 1", s, srep.SnapshotCount)
 			}
 		}
 
@@ -1483,7 +1483,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		} {
 			dest := t.TempDir()
 			var named []string
-			sl := openSlice(t, arch, SliceOptions{Number: tc.slice})
+			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice})
 			sum, err := sl.Extract(context.Background(), ExtractOptions{
 				Dest: dest,
 				OnNamedStream: func(path, name string) {
@@ -1513,7 +1513,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		// archive handle must not depend on extracting earlier slices first.
 		freshArch := openArchive(t, cdpPath)
 		directDest := t.TempDir()
-		if _, err := openSlice(t, freshArch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: directDest}); err != nil {
+		if _, err := openSlice(t, freshArch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: directDest}); err != nil {
 			t.Fatalf("direct Extract(slice 3): %v", err)
 		}
 		if got := hashTree(t, directDest); !maps.Equal(got, slice3Want) {
@@ -1529,8 +1529,8 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Info: %v", err)
 		}
-		if len(info.Slices) != 1 || info.Slices[0].FileCount != 3 || info.Slices[0].DirCount != 1 {
-			t.Fatalf("unexpected slices: %+v", info.Slices)
+		if len(info.Snapshots) != 1 || info.Snapshots[0].FileCount != 3 || info.Snapshots[0].DirCount != 1 {
+			t.Fatalf("unexpected slices: %+v", info.Snapshots)
 		}
 		rep, err := arch.Verify(context.Background(), VerifyOptions{})
 		if err != nil {
@@ -1540,7 +1540,7 @@ func TestCatalogSecurityAndIntegrityRegressions(t *testing.T) {
 			t.Fatalf("unexpected verify report: %+v", rep)
 		}
 		dest := t.TempDir()
-		sum, err := openSlice(t, arch, SliceOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
+		sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{Dest: dest})
 		if err != nil {
 			t.Fatalf("Extract: %v", err)
 		}
@@ -1777,18 +1777,18 @@ func TestContainerOpenSlice(t *testing.T) {
 			return "tibpass", nil
 		}
 
-		sl2, err := a.OpenSlice(t.Context(), SliceOptions{Password: pwFn})
+		sl2, err := a.OpenSnapshot(t.Context(), SnapshotOptions{Password: pwFn})
 		if err != nil {
-			t.Fatalf("OpenSlice(0): %v", err)
+			t.Fatalf("OpenSnapshot(0): %v", err)
 		}
 		if sl2.Number() != 2 {
 			t.Fatalf("sl2.Number() = %d, want 2", sl2.Number())
 		}
 		if !a.metaStream.unlocked() || a.dataStream.unlocked() {
-			t.Fatalf("after OpenSlice: meta=%v data=%v, want meta=true data=false", a.metaStream.unlocked(), a.dataStream.unlocked())
+			t.Fatalf("after OpenSnapshot: meta=%v data=%v, want meta=true data=false", a.metaStream.unlocked(), a.dataStream.unlocked())
 		}
 		if prompts != 1 {
-			t.Fatalf("prompts after OpenSlice = %d, want 1", prompts)
+			t.Fatalf("prompts after OpenSnapshot = %d, want 1", prompts)
 		}
 
 		var paths2 []string
@@ -1809,12 +1809,12 @@ func TestContainerOpenSlice(t *testing.T) {
 		}
 
 		// Opening slice 1 leaves slice 2 usable and does not prompt again.
-		sl1, err := a.OpenSlice(t.Context(), SliceOptions{Number: 1, Password: pwFn})
+		sl1, err := a.OpenSnapshot(t.Context(), SnapshotOptions{Number: 1, Password: pwFn})
 		if err != nil {
-			t.Fatalf("OpenSlice(1): %v", err)
+			t.Fatalf("OpenSnapshot(1): %v", err)
 		}
 		if sl1.Number() != 1 || prompts != 1 {
-			t.Fatalf("after OpenSlice(1): number=%d prompts=%d, want 1, 1", sl1.Number(), prompts)
+			t.Fatalf("after OpenSnapshot(1): number=%d prompts=%d, want 1, 1", sl1.Number(), prompts)
 		}
 
 		dest2 := t.TempDir()
@@ -1857,7 +1857,7 @@ func TestContainerOpenSlice(t *testing.T) {
 		}
 
 		prompts := 0
-		sl, err := a.OpenSlice(t.Context(), SliceOptions{
+		sl, err := a.OpenSnapshot(t.Context(), SnapshotOptions{
 			Number: 1,
 			Password: func(string) (string, error) {
 				prompts++
@@ -1865,10 +1865,10 @@ func TestContainerOpenSlice(t *testing.T) {
 			},
 		})
 		if err != nil {
-			t.Fatalf("OpenSlice: %v", err)
+			t.Fatalf("OpenSnapshot: %v", err)
 		}
 		if prompts != 0 {
-			t.Fatalf("prompts after OpenSlice = %d, want 0", prompts)
+			t.Fatalf("prompts after OpenSnapshot = %d, want 0", prompts)
 		}
 
 		// Canceled context must fail before prompting for a password.

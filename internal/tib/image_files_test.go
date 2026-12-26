@@ -140,7 +140,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 			want := contents(t, source)
 
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
-			sl := openSlice(t, arch, SliceOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
+			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
 			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
 			wantNoZone := !tc.extent.ntfs && tc.source != exfat
 			listed := make(map[string]string)
@@ -224,7 +224,7 @@ func TestPartitionChoice(t *testing.T) {
 		{"mac-disk.tib", 1, "file-level backup"},
 		{"tibx-windows-files.tibx", 1, "file-level backup"},
 	} {
-		sl := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.file)), SliceOptions{})
+		sl := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.file)), SnapshotOptions{})
 		for _, err := range sl.List(t.Context(), ListOptions{Partition: tc.partition}) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%s: List = %v, want %q", tc.file, err, tc.want)
@@ -300,7 +300,7 @@ func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
 
 	dest := t.TempDir()
 	var failed []string
-	sum, err := openSlice(t, openArchive(t, path), SliceOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+	sum, err := openSlice(t, openArchive(t, path), SnapshotOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		failed = append(failed, p)
 	}})
 	if err != nil || !slices.Contains(failed, victim) || sum.Failed != len(failed) || sum.Extracted == 0 {
@@ -616,7 +616,7 @@ func TestCopySparse(t *testing.T) {
 
 func TestChunkCache(t *testing.T) {
 	t.Parallel()
-	ds := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib")), SliceOptions{})
+	ds := openDiskSlice(t, openArchive(t, filepath.Join(fixturesDir(t), "ntfs-partition.tib")), SnapshotOptions{})
 	open := func() *Disk {
 		d, err := ds.OpenDisk(DiskOptions{Partition: 1})
 		if err != nil {
@@ -664,7 +664,7 @@ func TestOnExtractSize(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dest := t.TempDir()
 			var total int64
-			sum, err := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.name)), SliceOptions{}).Extract(t.Context(), ExtractOptions{
+			sum, err := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.name)), SnapshotOptions{}).Extract(t.Context(), ExtractOptions{
 				Dest:      dest,
 				Partition: tc.partition,
 				OnExtract: func(_ string, size int64) { total += size },
