@@ -1,7 +1,6 @@
 package tib
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -86,7 +85,7 @@ func unwrapTibxKeySlot(slot []byte, alg uint8, password string) ([]byte, bool, e
 	if !ok || len(unpadded) != spec.keyLen {
 		return nil, false, nil
 	}
-	return bytes.Clone(unpadded), true, nil
+	return unpadded, true, nil
 }
 
 // decryptTibxPayload decrypts ct in place, overwriting it. The returned

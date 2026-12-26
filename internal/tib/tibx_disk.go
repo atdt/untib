@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -51,16 +50,20 @@ type tibxDiskItem struct {
 	parts     []tibxPartItem
 }
 
+func (st *tibxStore) readStreamRecord(sd tibxStreamDesc, sliceID uint32) ([]byte, error) {
+	sm, err := st.openStream(sd, sliceID)
+	if err != nil {
+		return nil, err
+	}
+	return sm.readAll(defaultMaxRecordSize)
+}
+
 func decodeTibxItemTags(st *tibxStore, e tibxItemEntry, sliceID uint32, kind string) (DiskDescriptor, error) {
 	s1, ok := e.stream(1)
 	if !ok {
 		return DiskDescriptor{Kind: kind}, nil
 	}
-	stream, err := st.openStream(s1, sliceID)
-	if err != nil {
-		return DiskDescriptor{}, err
-	}
-	raw, err := stream.readAll(defaultMaxRecordSize)
+	raw, err := st.readStreamRecord(s1, sliceID)
 	if err != nil {
 		return DiskDescriptor{}, err
 	}
@@ -81,31 +84,26 @@ func readTibxMetaXML(st *tibxStore, items []tibxItemEntry, sliceID uint32) (stri
 	if !ok || s0.Size == 0 {
 		return "", nil
 	}
-	sm, err := st.openStream(s0, sliceID)
-	if err != nil {
-		return "", err
-	}
-	raw, err := sm.readAll(defaultMaxRecordSize)
+	raw, err := st.readStreamRecord(s0, sliceID)
 	return string(raw), err
 }
 
 func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]tibxDiskItem, error) {
-	byDisk := make(map[int]*tibxDiskItem)
-	getDisk := func(n int) *tibxDiskItem {
-		d, ok := byDisk[n]
-		if !ok {
-			d = &tibxDiskItem{diskIndex: n}
-			byDisk[n] = d
-		}
-		return d
-	}
+	var disks []tibxDiskItem
+	byDisk := make(map[int]int)
 
 	for _, e := range items {
 		dIdx, pIdx, ok := parseTibxDiskPath(e.rawPath)
 		if !ok {
 			continue
 		}
-		d := getDisk(dIdx)
+		di, exists := byDisk[dIdx]
+		if !exists {
+			di = len(disks)
+			byDisk[dIdx] = di
+			disks = append(disks, tibxDiskItem{diskIndex: dIdx})
+		}
+		d := &disks[di]
 		if pIdx == 0 {
 			desc, err := decodeTibxItemTags(st, e, sliceID, "disk")
 			if err != nil {
@@ -127,12 +125,12 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		}
 	}
 
-	sortedPtrs := slices.SortedFunc(maps.Values(byDisk), func(a, b *tibxDiskItem) int {
+	slices.SortFunc(disks, func(a, b tibxDiskItem) int {
 		return cmp.Compare(a.diskIndex, b.diskIndex)
 	})
-	disks := make([]tibxDiskItem, len(sortedPtrs))
 	partNum := 0
-	for i, d := range sortedPtrs {
+	for i := range disks {
+		d := &disks[i]
 		slices.SortFunc(d.parts, func(a, b tibxPartItem) int {
 			return cmp.Compare(a.partIndex, b.partIndex)
 		})
@@ -143,7 +141,6 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 			d.parts[j].number = partNum
 			d.parts[j].desc.Partition = partNum
 		}
-		disks[i] = *d
 	}
 	return disks, nil
 }
@@ -169,18 +166,17 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 		return diskLayout{}, errors.New("cannot combine -disk and -partition")
 	}
 
-	// Collect all partitions across disks for -partition selection.
-	var allParts []tibxPartItem
-	for _, disk := range d.disks {
-		allParts = append(allParts, disk.parts...)
-	}
-
 	if partNum != 0 {
-		idx := slices.IndexFunc(allParts, func(p tibxPartItem) bool { return p.number == partNum })
-		if idx < 0 {
-			return diskLayout{}, fmt.Errorf("no partition %d; the archive has %d", partNum, len(allParts))
+		totalParts := 0
+		for _, disk := range d.disks {
+			totalParts += len(disk.parts)
+			for _, p := range disk.parts {
+				if p.number == partNum {
+					return d.partLayout(p, sizeOverride)
+				}
+			}
 		}
-		return d.partLayout(allParts[idx], sizeOverride)
+		return diskLayout{}, fmt.Errorf("no partition %d; the archive has %d", partNum, totalParts)
 	}
 
 	var chosen *tibxDiskItem
@@ -195,13 +191,7 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 		case 0:
 			return diskLayout{}, errors.New("slice contains no disks or partitions")
 		case 1:
-			if d.disks[0].hasDisk {
-				chosen = &d.disks[0]
-			} else if len(allParts) == 1 {
-				return d.partLayout(allParts[0], sizeOverride)
-			} else {
-				return diskLayout{}, fmt.Errorf("archive has %d partitions and no disk image; pass -partition 1..%d", len(allParts), len(allParts))
-			}
+			chosen = &d.disks[0]
 		default:
 			var b strings.Builder
 			fmt.Fprintf(&b, "archive has %d disks; pass -disk 1..%d (or -partition):\n", len(d.disks), len(d.disks))
@@ -226,6 +216,9 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 	if !chosen.hasDisk {
 		if len(chosen.parts) == 1 {
 			return d.partLayout(chosen.parts[0], sizeOverride)
+		}
+		if diskNum == 0 {
+			return diskLayout{}, fmt.Errorf("archive has %d partitions and no disk image; pass -partition 1..%d", len(chosen.parts), len(chosen.parts))
 		}
 		return diskLayout{}, fmt.Errorf("disk %d has no disk metadata; pass -partition", chosen.number)
 	}
@@ -271,18 +264,18 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 		if !ok || start > diskSize {
 			return diskLayout{}, fmt.Errorf("partition %d starts beyond disk size", p.number)
 		}
+		s0, ok := p.entry.stream(0)
+		if !ok {
+			continue
+		}
 		var partSize int64
 		if p.desc.HasSize {
 			partSize = p.desc.Size
-		} else if s0, ok := p.entry.stream(0); ok && s0.Size <= math.MaxInt64 {
+		} else if s0.Size <= math.MaxInt64 {
 			partSize = int64(s0.Size)
 		}
 		partSize = min(partSize, diskSize-start)
 		if partSize <= 0 {
-			continue
-		}
-		s0, ok := p.entry.stream(0)
-		if !ok {
 			continue
 		}
 		partStream, err := d.store.openStream(s0, d.sliceID)
@@ -322,11 +315,7 @@ func (d *tibxDiskImage) inodeBitmapReader(e tibxItemEntry) func() ([]byte, error
 		if !ok {
 			return nil, nil
 		}
-		st, err := d.store.openStream(s4, d.sliceID)
-		if err != nil {
-			return nil, err
-		}
-		return st.readAll(defaultMaxRecordSize)
+		return d.store.readStreamRecord(s4, d.sliceID)
 	}
 }
 

@@ -228,32 +228,6 @@ func unixNanoUTC(ns uint64) time.Time {
 	return time.Unix(int64(ns/1_000_000_000), int64(ns%1_000_000_000)).UTC()
 }
 
-type rawTibxUserMetaPrefix struct {
-	MtimeNs uint64
-	_       [16]byte
-	Tag     uint16
-}
-
-type tibxUserMeta struct {
-	mtimeNs uint64
-	tag     uint16
-}
-
-func parseTibxUserMeta(raw []byte) tibxUserMeta {
-	var pfx rawTibxUserMetaPrefix
-	if _, err := binary.Decode(raw, binary.BigEndian, &pfx); err != nil {
-		return tibxUserMeta{}
-	}
-	return tibxUserMeta{
-		mtimeNs: pfx.MtimeNs,
-		tag:     pfx.Tag,
-	}
-}
-
-func (m tibxUserMeta) mtime() time.Time {
-	return unixNanoUTC(m.mtimeNs)
-}
-
 func tibxItemKindName(subtype uint8) string {
 	switch subtype {
 	case tibxSubtypeDir:
@@ -277,7 +251,7 @@ type tibxFileItem struct {
 	entry      tibxItemEntry
 	components []string
 	path       string
-	meta       tibxUserMeta
+	mtime      time.Time
 	size       int64 // stream 0 size for regular files, 0 otherwise
 }
 
@@ -287,8 +261,14 @@ func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindow
 			continue
 		}
 		comps := decodeTibxPathComponents(e.rawPath)
-		meta := parseTibxUserMeta(e.userMeta)
-		if meta.tag == tibxMetaTagWindows || (len(comps) > 0 && isDrive(comps[0])) {
+		var mtime time.Time
+		if len(e.userMeta) >= 26 {
+			mtime = unixNanoUTC(binary.BigEndian.Uint64(e.userMeta[:8]))
+			if binary.BigEndian.Uint16(e.userMeta[24:26]) == tibxMetaTagWindows {
+				isWindows = true
+			}
+		}
+		if len(comps) > 0 && isDrive(comps[0]) {
 			isWindows = true
 		}
 		var size int64
@@ -301,7 +281,7 @@ func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindow
 			entry:      e,
 			components: comps,
 			path:       displayPath(comps),
-			meta:       meta,
+			mtime:      mtime,
 			size:       size,
 		})
 	}
@@ -339,11 +319,7 @@ func parseTibxXattrs(raw []byte) ([]tibxXattr, error) {
 }
 
 func readTibxXattrs(st *tibxStore, sd tibxStreamDesc, sliceID uint32) ([]tibxXattr, error) {
-	sm, err := st.openStream(sd, sliceID)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := sm.readAll(defaultMaxRecordSize)
+	raw, err := st.readStreamRecord(sd, sliceID)
 	if err != nil {
 		return nil, err
 	}

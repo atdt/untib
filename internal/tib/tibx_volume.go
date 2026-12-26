@@ -13,7 +13,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +40,6 @@ const (
 var (
 	crc32cTable     = crc32.MakeTable(crc32.Castagnoli)
 	crc64JonesTable = crc64.MakeTable(0x95ac9329ac4bc9b5)
-	reTibxSplit     = regexp.MustCompile(`^(.+)-(\d{4,})$`)
 )
 
 // tibxCRC32C computes CRC-32C over a 4096-byte page with bytes 4..7 zeroed.
@@ -138,15 +136,15 @@ type tibxHeader struct {
 }
 
 func splitTibxStem(stem string) (prefix string, idx uint32, ok bool) {
-	m := reTibxSplit.FindStringSubmatch(stem)
-	if m == nil {
+	i := strings.LastIndexByte(stem, '-')
+	if i <= 0 || len(stem)-i-1 < 4 {
 		return "", 0, false
 	}
-	n, err := strconv.ParseUint(m[2], 10, 32)
+	n, err := strconv.ParseUint(stem[i+1:], 10, 32)
 	if err != nil || n == 0 {
 		return "", 0, false
 	}
-	return m[1], uint32(n), true
+	return stem[:i], uint32(n), true
 }
 
 // Use the directory's spelling on case-insensitive filesystems.
@@ -388,10 +386,6 @@ func buildTibxRanges(table []tibxVolTableEntry, byIndex map[uint32]tibxVolFile) 
 		}
 		length := vf.size &^ (tibxPageSize - 1)
 		if i+1 < len(table) {
-			if table[i+1].StartOffset < e.StartOffset {
-				ranges.Close()
-				return nil, nil, fmt.Errorf("volume table is out of order at volume %d", e.Index)
-			}
 			span := table[i+1].StartOffset - e.StartOffset
 			if uint64(length) > span {
 				length = int64(span)
@@ -504,11 +498,6 @@ func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]t
 		var tempTable []tibxVolTableEntry
 		seenIdx := make(map[uint32]bool)
 		for i, e := range arci.VolEntries {
-			if i > 0 && e.Index == 0 && e.StartOffset == 0 {
-				if _, hasVol0 := idxMap[0]; !hasVol0 {
-					continue
-				}
-			}
 			if seenIdx[e.Index] {
 				continue
 			}

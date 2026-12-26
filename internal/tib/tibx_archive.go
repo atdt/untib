@@ -67,30 +67,6 @@ func (a *tibxArchive) warnArchive(warn WarnFunc) {
 	}
 }
 
-func (a *tibxArchive) formatLabel() string {
-	switch a.store.scheme {
-	case "disk":
-		return "tibx disk image"
-	case "file":
-		return "tibx file-level"
-	case "":
-		return "tibx"
-	default:
-		return fmt.Sprintf("tibx (%s)", a.store.scheme)
-	}
-}
-
-func (a *tibxArchive) sliceKindLabel() string {
-	switch a.store.scheme {
-	case "disk":
-		return "disk image"
-	case "file":
-		return "file-level"
-	default:
-		return a.store.scheme
-	}
-}
-
 func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	a.warnArchive(opts.Warn)
 
@@ -104,16 +80,20 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	}
 
 	var kind ArchiveKind
+	format, sliceKind := "tibx", a.store.scheme
 	switch a.store.scheme {
-	case "file":
-		kind = KindFile
 	case "disk":
-		kind = KindDisk
+		kind, format, sliceKind = KindDisk, "tibx disk image", "disk image"
+	case "file":
+		kind, format, sliceKind = KindFile, "tibx file-level", "file-level"
+	case "":
+	default:
+		format = fmt.Sprintf("tibx (%s)", a.store.scheme)
 	}
 	rep := &InfoReport{
 		Layout:     LayoutTibx,
 		Kind:       kind,
-		Format:     a.formatLabel(),
+		Format:     format,
 		Volumes:    vols,
 		Encryption: a.store.encryptionMethod(),
 	}
@@ -142,7 +122,7 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	for _, sl := range sls {
 		si := SliceInfo{
 			Number:        sl.number,
-			Kind:          a.sliceKindLabel(),
+			Kind:          sliceKind,
 			BackupType:    sl.backupType(),
 			Timestamp:     sl.timestamp(),
 			ID:            slices.Clone(sl.UUID[:]),
@@ -280,7 +260,7 @@ func (s *tibxFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[Li
 			li := ListItem{
 				Kind: tibxItemKindName(f.entry.subtype),
 				Size: f.size,
-				Time: f.meta.mtime(),
+				Time: f.mtime,
 				Path: f.path,
 			}
 			if opts.Patterns.Match(f.path) && !yield(li, nil) {
@@ -359,7 +339,7 @@ func (s *tibxFileSlice) Extract(ctx context.Context, opts ExtractOptions) (Extra
 				components: f.components,
 				path:       f.path,
 				size:       f.size,
-				mtime:      f.meta.mtime(),
+				mtime:      f.mtime,
 			}
 			switch f.entry.subtype {
 			case tibxSubtypeDir:
