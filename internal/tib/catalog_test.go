@@ -357,7 +357,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		var listWarns []string
 		kSl := openSlice(t, kArch, SnapshotOptions{Warn: func(msg string) { listWarns = append(listWarns, msg) }})
 		kListed := 0
-		for _, err := range kSl.List(t.Context(), ListOptions{}) {
+		for _, err := range kSl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatalf("List(killed): %v", err)
 			}
@@ -380,7 +380,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 		kDest := t.TempDir()
 		kSum, err := kSl.Extract(context.Background(), ExtractOptions{
 			Dest:     kDest,
-			Patterns: mustPatterns(t, "d000/f00000.txt"),
+			Patterns: mustPatterns(t, "**/d000/f00000.txt"),
 		})
 		if err != nil {
 			t.Fatalf("Extract(killed): %v", err)
@@ -462,7 +462,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice})
 			var count int
 			var sawFirst, sawLast bool
-			for item, err := range sl.List(t.Context(), ListOptions{}) {
+			for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 				if err != nil {
 					t.Fatalf("List(slice %d): %v", tc.slice, err)
 				}
@@ -481,7 +481,7 @@ func TestRealMacMultiFlushAndResumed(t *testing.T) {
 			// Extract boundary files sampled across every tenth directory
 			// (spanning every intermediate flush and grouped 0x60 data unit).
 			dest := t.TempDir()
-			for _, pat := range []string{"*0/f00000.txt", "*9/f00199.txt"} {
+			for _, pat := range []string{"**/*0/f00000.txt", "**/*9/f00199.txt"} {
 				sum, err := sl.Extract(context.Background(), ExtractOptions{
 					Dest:     dest,
 					Patterns: mustPatterns(t, pat),
@@ -1016,9 +1016,20 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 	if _, err := arch.Verify(context.Background(), VerifyOptions{}); err != nil {
 		t.Fatalf("Verify(win-container): %v", err)
 	}
+	winSl := openSlice(t, arch, SnapshotOptions{})
+	var topPaths []string
+	for item, err := range winSl.List(t.Context(), ListOptions{}) {
+		if err != nil {
+			t.Fatalf("List(win-container): %v", err)
+		}
+		topPaths = append(topPaths, item.Path)
+	}
+	if !slices.Equal(topPaths, []string{"C:"}) {
+		t.Fatalf("List(win-container) top level = %q, want [C:]", topPaths)
+	}
 	var namedStreams []string
 	dest := t.TempDir()
-	sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{
+	sum, err := winSl.Extract(context.Background(), ExtractOptions{
 		Dest: dest,
 		OnNamedStream: func(path, name string) {
 			namedStreams = append(namedStreams, path+name)
@@ -1792,7 +1803,7 @@ func TestContainerOpenSlice(t *testing.T) {
 		}
 
 		var paths2 []string
-		for item, err := range sl2.List(t.Context(), ListOptions{}) {
+		for item, err := range sl2.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatalf("sl2.List: %v", err)
 			}

@@ -2,6 +2,7 @@ package tib
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -9,19 +10,25 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Patterns selects archive paths for List and Extract. A nil Patterns selects all paths.
+const maxTopLevelHints = 8
+
+// Patterns selects archive paths for List and Extract.
+// A nil Patterns selects top-level paths in List and all paths in Extract.
 type Patterns struct {
 	list      []pattern
-	diskImage bool
+	topLevel  []string
+	topKeys   []string
 	dirErrors bool
-	scanAll   bool
 }
 
 type pattern struct {
 	raw     string
-	parts   []string
-	base    int // leading literal components if anchored, else 0
+	orig    []string // original-case non-empty components from raw
+	parts   []string // normalized components
+	tree    []string // parts with a trailing "**", for extract subtree matching
+	hasWild bool     // true if any component contains * or ?
 	matched bool
+	deepest int // longest prefix of parts (before any **) observed in the archive
 }
 
 func ParsePatterns(raw []string) (*Patterns, error) {
@@ -30,46 +37,62 @@ func ParsePatterns(raw []string) (*Patterns, error) {
 	}
 	p := &Patterns{list: make([]pattern, len(raw))}
 	for i, s := range raw {
-		parts := splitNonEmpty(normalizePath(s))
-		base := 0
-		if strings.HasPrefix(s, "/") {
-			for base < len(parts) && !strings.ContainsAny(parts[base], "*?") {
-				base++
-			}
-		} else if len(parts) == 0 {
+		if s == "" {
 			return nil, fmt.Errorf("empty pattern %q", s)
-		} else {
-			// An unanchored pattern can start at any depth.
-			parts = append([]string{"**"}, parts...)
 		}
-		if len(parts) == 0 || parts[0] == "**" {
-			p.scanAll = true
+		orig := splitNonEmpty(s)
+		parts := splitNonEmpty(normalizePath(s))
+		tree := parts
+		if len(tree) == 0 || tree[len(tree)-1] != "**" {
+			tree = append(slices.Clone(parts), "**")
 		}
-		p.list[i] = pattern{raw: s, parts: parts, base: base, matched: len(parts) == 0}
+		p.list[i] = pattern{
+			raw:     s,
+			orig:    orig,
+			parts:   parts,
+			tree:    tree,
+			hasWild: strings.ContainsAny(s, "*?"),
+			matched: len(parts) == 0,
+		}
 	}
 	return p, nil
 }
 
+// emitMissingAncestors synthesizes dir items for ancestor components of comps
+// that did not appear in *last, updating *last. It returns false if yield stops.
+func emitMissingAncestors(last *[]string, comps []string, opts ListOptions, yield func(ListItem, error) bool) bool {
+	if len(comps) == 0 {
+		return true
+	}
+	common := 0
+	for common < len(*last) && common < len(comps) && (*last)[common] == comps[common] {
+		common++
+	}
+	for k := common + 1; k < len(comps); k++ {
+		anc := displayPath(comps[:k])
+		if opts.match(anc) && !yield(ListItem{Kind: "dir", Size: -1, Path: anc}, nil) {
+			return false
+		}
+	}
+	*last = comps
+	return true
+}
+
 func (o ListOptions) match(path string) bool {
-	return o.Patterns.match(path, o.Depth)
+	return o.Patterns.matchList(path)
 }
 
-// Match records every matching pattern, even when several select the same path.
+// Match reports whether path is selected for extraction (matching a folder
+// selects everything inside it) and records every matching pattern.
 func (p *Patterns) Match(path string) bool {
-	return p.match(path, 0)
-}
-
-func (p *Patterns) match(path string, maxDepth int) bool {
 	if p == nil {
-		return maxDepth <= 0 || pathDepth(path) <= maxDepth
+		return true
 	}
 	names := splitNonEmpty(normalizePath(path))
+	p.observe(path, names)
 	found := false
-	for i, pat := range p.list {
-		if maxDepth > 0 && len(names)-pat.base > maxDepth {
-			continue
-		}
-		if matchParts(pat.parts, names, false) {
+	for i := range p.list {
+		if matchExact(p.list[i].tree, names) {
 			p.list[i].matched = true
 			found = true
 		}
@@ -77,46 +100,125 @@ func (p *Patterns) match(path string, maxDepth int) bool {
 	return found
 }
 
-// Reaches reports whether dir is selected or may contain selected paths.
-func (p *Patterns) Reaches(dir string) bool {
-	return p.reaches(dir, 0)
+// matchList reports whether path is selected for listing and records every
+// matching pattern. A nil Patterns or "/" selects top-level entries; an exact
+// pattern opens the named folder one level; a wildcard prints only what it
+// matches.
+func (p *Patterns) matchList(path string) bool {
+	if p == nil {
+		trimmed := strings.Trim(path, "/")
+		return trimmed != "" && !strings.ContainsRune(trimmed, '/')
+	}
+	names := splitNonEmpty(normalizePath(path))
+	if len(names) == 0 {
+		return false
+	}
+	p.observe(path, names)
+	found := false
+	for i := range p.list {
+		pat := &p.list[i]
+		var ok bool
+		if !pat.hasWild {
+			ok = (len(names) == len(pat.parts) || len(names) == len(pat.parts)+1) &&
+				slices.Equal(pat.parts, names[:len(pat.parts)])
+		} else {
+			ok = matchExact(pat.parts, names)
+		}
+		if ok {
+			pat.matched = true
+			found = true
+		}
+	}
+	return found
 }
 
-func (p *Patterns) reaches(dir string, maxDepth int) bool {
+func (p *Patterns) reachesExtract(dir string) bool {
 	if p == nil {
-		return maxDepth <= 0 || pathDepth(dir) < maxDepth
-	}
-	if p.scanAll && maxDepth <= 0 {
 		return true
 	}
 	names := splitNonEmpty(normalizePath(dir))
-	for _, pat := range p.list {
-		if maxDepth > 0 && len(names) >= pat.base+maxDepth {
-			continue
-		}
-		if matchParts(pat.parts, names, true) {
+	for i := range p.list {
+		if reachesPrefix(p.list[i].tree, names) {
 			return true
 		}
 	}
 	return false
 }
 
-// Matching an ancestor selects its descendants. For pruning we only need
-// a partial match up to the first ** or the end of the directory path.
-func matchParts(parts, names []string, partial bool) bool {
-	var retry, rest []string
-	for len(parts) > 0 {
-		if partial && (len(names) == 0 || parts[0] == "**") {
+// reachesList reports whether strict descendants of dir may be selected for listing.
+func (p *Patterns) reachesList(dir string) bool {
+	if p == nil {
+		return false
+	}
+	names := splitNonEmpty(normalizePath(dir))
+	for i := range p.list {
+		pat := &p.list[i]
+		if !pat.hasWild {
+			if len(names) <= len(pat.parts) && slices.Equal(pat.parts[:len(names)], names) {
+				return true
+			}
+		} else if reachesPrefix(pat.parts, names) {
 			return true
 		}
+	}
+	return false
+}
+
+// namesTop reports whether any pattern names top literally as its first component.
+func (p *Patterns) namesTop(top string) bool {
+	if p == nil {
+		return false
+	}
+	normTop := normalizePath(top)
+	for i := range p.list {
+		parts := p.list[i].parts
+		if len(parts) > 0 && !strings.ContainsAny(parts[0], "*?") && parts[0] == normTop {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Patterns) observe(path string, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	if len(p.topLevel) <= maxTopLevelHints && !slices.Contains(p.topKeys, names[0]) {
+		p.topKeys = append(p.topKeys, names[0])
+		p.topLevel = append(p.topLevel, firstComponent(path))
+	}
+	for i := range p.list {
+		pat := &p.list[i]
+		if pat.matched {
+			continue
+		}
+		j := 0
+		for j < min(len(names), len(pat.parts)-1) && pat.parts[j] != "**" && matchName(pat.parts[j], names[j]) {
+			j++
+		}
+		pat.deepest = max(pat.deepest, j)
+	}
+}
+
+func firstComponent(path string) string {
+	path = strings.TrimLeft(path, "/")
+	if i := strings.IndexByte(path, '/'); i >= 0 {
+		return path[:i]
+	}
+	return path
+}
+
+// matchExact reports whether all of parts matches all of names.
+func matchExact(parts, names []string) bool {
+	var retry, rest []string
+	for len(parts) > 0 || len(names) > 0 {
 		switch {
-		case parts[0] == "**":
+		case len(parts) > 0 && parts[0] == "**":
 			parts = parts[1:]
 			retry, rest = parts, names
-		case len(names) > 0 && matchName(parts[0], names[0]):
+		case len(parts) > 0 && len(names) > 0 && matchName(parts[0], names[0]):
 			parts, names = parts[1:], names[1:]
 		case len(rest) > 0:
-			// Let the last ** consume one more component.
 			rest = rest[1:]
 			parts, names = retry, rest
 		default:
@@ -124,6 +226,21 @@ func matchParts(parts, names []string, partial bool) bool {
 		}
 	}
 	return true
+}
+
+// reachesPrefix reports whether names can be extended by one or more components
+// to match parts.
+func reachesPrefix(parts, names []string) bool {
+	for len(parts) > 0 && len(names) > 0 {
+		if parts[0] == "**" {
+			return true
+		}
+		if !matchName(parts[0], names[0]) {
+			return false
+		}
+		parts, names = parts[1:], names[1:]
+	}
+	return len(names) == 0 && len(parts) > 0
 }
 
 func matchName(pat, name string) bool {
@@ -152,40 +269,97 @@ func matchName(pat, name string) bool {
 	return strings.TrimLeft(pat, "*") == ""
 }
 
-func (p *Patterns) Unmatched() []string {
+// Misses returns an error message with a hint for each unmatched pattern.
+func (p *Patterns) Misses() []string {
 	if p == nil {
 		return nil
 	}
-	var missing []string
-	for _, pat := range p.list {
-		if !pat.matched {
-			missing = append(missing, pat.raw)
+	var msgs []string
+	for i := range p.list {
+		if !p.list[i].matched {
+			msgs = append(msgs, p.formatMiss(&p.list[i]))
 		}
 	}
-	return missing
+	return msgs
+}
+
+func (p *Patterns) formatMiss(pat *pattern) string {
+	orig := pat.orig
+	d := pat.deepest
+
+	// Check for backslashes first when the pattern failed to match.
+	if strings.ContainsRune(pat.raw, '\\') {
+		var where string
+		if pat.parts[d] != "**" {
+			where = p.formatWhere(orig, d)
+		} else {
+			where = fmt.Sprintf(`no paths match "%s"`, pat.raw)
+		}
+		fixed := strings.Join(splitNonEmpty(strings.ReplaceAll(pat.raw, `\`, "/")), "/")
+		if fixed == "" {
+			return where + "; use / as the path separator"
+		}
+		return fmt.Sprintf(`%s; use / as the path separator, try "%s"`, where, fixed)
+	}
+
+	if pat.parts[d] == "**" {
+		tail := orig[d+1:]
+		for len(tail) > 0 && tail[0] == "**" {
+			tail = tail[1:]
+		}
+		if len(tail) == 0 {
+			return fmt.Sprintf(`no paths match "%s"`, pat.raw)
+		}
+		tailStr := strings.Join(tail, "/")
+		var where string
+		if d == 0 {
+			where = fmt.Sprintf(`no "%s" found`, tailStr)
+		} else {
+			where = fmt.Sprintf(`no "%s" under %s`, tailStr, strings.Join(orig[:d], "/"))
+		}
+		if len(tail) == 1 && !strings.ContainsAny(tail[0], "*?") {
+			prefix := strings.Join(orig[:d+1], "/")
+			return fmt.Sprintf(`%s; names must match in full, try "%s/*%s*"`, where, prefix, tail[0])
+		}
+		if d > 0 {
+			return fmt.Sprintf(`%s; to search all folders, use "**/%s"`, where, tailStr)
+		}
+		return where
+	}
+
+	where := p.formatWhere(orig, d)
+	if d == 0 {
+		if isDrive(orig[0]) {
+			return where
+		}
+		return fmt.Sprintf(`%s; to search all folders, use "**/%s"`, where, strings.Join(orig, "/"))
+	}
+	parent := strings.Join(orig[:d], "/")
+	if d == len(orig)-1 && !strings.ContainsAny(orig[d], "*?") {
+		return fmt.Sprintf(`%s; names must match in full, try "%s/*%s*"`, where, parent, orig[d])
+	}
+	return fmt.Sprintf(`%s; to search subfolders, use "%s/**/%s"`, where, parent, strings.Join(orig[d:], "/"))
+}
+
+func (p *Patterns) formatWhere(orig []string, d int) string {
+	if d == 0 {
+		if len(p.topLevel) == 0 {
+			return fmt.Sprintf(`no "%s" at the top level`, orig[0])
+		}
+		return fmt.Sprintf(`no "%s" at the top level, which has: %s`, orig[0], joinTopLevel(p.topLevel))
+	}
+	return fmt.Sprintf(`no "%s" in %s`, orig[d], strings.Join(orig[:d], "/"))
+}
+
+func joinTopLevel(names []string) string {
+	if len(names) > maxTopLevelHints {
+		return strings.Join(names[:maxTopLevelHints], ", ") + ", ..."
+	}
+	return strings.Join(names, ", ")
 }
 
 func (p *Patterns) DirErrors() bool {
 	return p != nil && p.dirErrors
-}
-
-// Hint returns a suggested correction for an unmatched pattern, or "".
-func (p *Patterns) Hint(pattern string) string {
-	fixed := strings.ReplaceAll(pattern, `\`, "/")
-	parts := splitNonEmpty(fixed)
-	if p != nil && p.diskImage && len(parts) > 0 && isDrive(parts[0]) {
-		if len(parts) == 1 {
-			return "Paths in a disk image have no drive letter."
-		}
-		return fmt.Sprintf("Paths in a disk image have no drive letter; try %q.", "/"+strings.Join(parts[1:], "/"))
-	}
-	if fixed == pattern {
-		return ""
-	}
-	if len(parts) == 0 {
-		return "Use / as the path separator."
-	}
-	return fmt.Sprintf("Use / as the path separator; try %q.", fixed)
 }
 
 func isASCII(s string) bool {
@@ -233,18 +407,4 @@ func foldRune(r rune) rune {
 
 func splitNonEmpty(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == '/' })
-}
-
-func pathDepth(s string) int {
-	n := 0
-	inPart := false
-	for i := range len(s) {
-		if s[i] == '/' {
-			inPart = false
-		} else if !inPart {
-			n++
-			inPart = true
-		}
-	}
-	return n
 }

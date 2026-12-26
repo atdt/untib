@@ -22,9 +22,10 @@ go install github.com/atdt/untib/cmd/untib@latest
 
 ```sh
 untib info backup.tibx
-untib list backup.tibx "*.jpg"
+untib list backup.tibx
+untib list backup.tibx "**/*.jpg"
 untib extract backup.tibx -d recovered
-untib extract -partition C: backup.tibx -d recovered  # multi-partition disk image
+untib extract backup.tibx C:/Users/me -d recovered
 ```
 
 ## Commands
@@ -55,46 +56,40 @@ Linux VM / WSL2) and want to browse files without writing an image file.
 ## Extract files
 
 ```sh
-untib list backup.tib
-untib list -depth 1 backup.tib              # top-level entries only
-untib list -depth 1 backup.tib /Users       # one level inside /Users
-untib list backup.tib "*.jpg"
+untib list backup.tib                        # top level (or partitions on a disk image)
+untib list backup.tib C:/Users               # that folder and its direct contents
+untib list backup.tib "C:/Users/*.txt"       # .txt files directly in C:/Users
+untib list backup.tib "**/*.jpg"             # every .jpg file
+untib list backup.tib "**"                   # everything
 untib extract backup.tib -d recovered
-untib extract backup.tib C:/Users/me/Documents -d recovered  # Windows file-level backup
-untib extract backup.tib "*taxes*" -d recovered
+untib extract backup.tib C:/Users/me/Documents -d recovered
+untib extract backup.tib "**/*taxes*" -d recovered
 ```
 
 `-d <folder>` chooses where to put the extracted files (it is required,
 and is created only when something matches).
 
-Patterns are optional and work the same way for `list` and `extract`:
+Patterns are optional and work the same way for `list` and `extract`, on
+every kind of backup:
 
-- Patterns match consecutive whole path components, ignoring case, with
-  `/` as the separator. A folder includes everything inside it, and `/`
-  means the root. Pass `-depth N` to `list` to list at most `N` levels
-  below each anchored folder (or below `/` for unanchored patterns or no
-  pattern).
-- `*` and `?` match within one name; `**` matches zero or more folders
-  (for example `"Users/me/**/*.pdf"`). Quote wildcards so the shell does
-  not expand them against local files (double quotes work in bash, zsh,
-  PowerShell, and Windows `cmd.exe`).
-- Without a leading `/`, a pattern matches starting at any depth. With a
-  leading `/`, it anchors to the path as `untib list` prints it (Linux
-  `.tibx` backups start with a device such as `sda1/`, so omit the
-  leading `/` there). On disk images, anchored patterns skip unrelated
-  folders such as `Windows/`.
+- A pattern is a path from the top, ignoring case, with `/` as the
+  separator (a leading `/` is optional). `*` and `?` match within one
+  name; only `**` crosses folders (for example `"C:/Users/me/**/*.pdf"`).
+  Quote wildcards so the shell does not expand them against local files
+  (double quotes work in bash, zsh, PowerShell, and Windows `cmd.exe`).
+- `list` with no pattern shows the top level. It opens a folder only when
+  named exactly (printing that folder and its direct contents); a wildcard
+  prints just what it matches.
+- `extract` takes everything inside any folder it matches. With no
+  pattern, it extracts everything.
 
 This works for file-level backups and for NTFS, FAT and exFAT
-partitions in disk images. Files from a disk-image partition go into a
-subfolder of the `-d` folder, named for the partition's drive letter,
-such as `C`, or `partition-N` if it has no unique drive letter. If a
-disk image has several partitions, pass `-partition N` or its drive
-letter:
-
-```sh
-untib list -partition C: backup.tib
-untib extract -partition 2 backup.tib /Users/me/Documents -d recovered
-```
+partitions in disk images. On disk images, partitions are the top-level
+folders, named for their drive letter (such as `C:`) or `partition-N` if
+a partition has no unique drive letter. `untib list` with no pattern
+prints the partitions with their size and filesystem. A partition with an
+unsupported filesystem fails if named; otherwise it is skipped with a
+warning.
 
 If part of a backup is damaged, `extract` reports the files and folders
 it cannot read, extracts the rest, and exits with status 1. It stops

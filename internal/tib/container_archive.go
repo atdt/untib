@@ -252,13 +252,13 @@ func (s *openedContainerSlice) Number() int { return s.slice.number }
 
 func (s *openedContainerSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		if err := rejectPartition(opts.Partition); err != nil {
-			yield(ListItem{}, err)
-			return
-		}
+		var last []string
 		for _, e := range s.slice.entries {
 			if err := ctx.Err(); err != nil {
 				yield(ListItem{}, err)
+				return
+			}
+			if !emitMissingAncestors(&last, e.components, opts, yield) {
 				return
 			}
 			size := int64(0)
@@ -279,9 +279,6 @@ func (s *openedContainerSlice) List(ctx context.Context, opts ListOptions) iter.
 }
 
 func (s *openedContainerSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	if err := rejectPartition(opts.Partition); err != nil {
-		return ExtractSummary{}, err
-	}
 	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}

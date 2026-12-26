@@ -312,27 +312,15 @@ func (a *tibxArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions) (S
 
 func (s *tibxFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		if err := rejectPartition(opts.Partition); err != nil {
-			yield(ListItem{}, err)
-			return
-		}
 		var last []string
 		for _, f := range s.files {
 			if err := ctx.Err(); err != nil {
 				yield(ListItem{}, err)
 				return
 			}
-			common := 0
-			for common < len(last) && common < len(f.components) && last[common] == f.components[common] {
-				common++
+			if !emitMissingAncestors(&last, f.components, opts, yield) {
+				return
 			}
-			for k := common + 1; k < len(f.components); k++ {
-				anc := displayPath(f.components[:k])
-				if opts.match(anc) && !yield(ListItem{Kind: "dir", Size: -1, Path: anc}, nil) {
-					return
-				}
-			}
-			last = f.components
 			li := ListItem{
 				Kind: tibxItemKindName(f.entry.subtype),
 				Size: f.size,
@@ -389,9 +377,6 @@ func (s *tibxFileSlice) reportSkippedFileMeta(x *extractor, f tibxFileItem) {
 }
 
 func (s *tibxFileSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	if err := rejectPartition(opts.Partition); err != nil {
-		return ExtractSummary{}, err
-	}
 	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}

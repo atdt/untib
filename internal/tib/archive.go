@@ -239,31 +239,30 @@ type MapRange struct {
 	End    int64
 }
 
-// ListItem describes one file or directory entry.
+// ListItem describes one file, directory, or partition entry.
 // Size is -1 when the format does not store a logical size.
 // Time is the zero time.Time when unavailable.
 // TimeNoZone reports that Time has no recorded time zone and stores
 // wall-clock time as if it were UTC.
+// FSType is non-empty for partition entries on disk images when known.
 type ListItem struct {
 	Kind       string
 	Size       int64
 	Time       time.Time
 	TimeNoZone bool
+	FSType     string
 	Path       string
 }
 
 // ListOptions controls file listing.
 type ListOptions struct {
-	Partition int // disk images only; 0 means the only partition
-	Patterns  *Patterns
-	Depth     int // maximum levels below each anchored literal prefix, or below / (0 = no limit)
-	OnError   ErrorFunc
+	Patterns *Patterns
+	OnError  ErrorFunc
 }
 
 // ExtractOptions controls file extraction.
 type ExtractOptions struct {
 	Dest          string
-	Partition     int // disk images only; 0 means the only partition
 	Patterns      *Patterns
 	Limit         int // 0 means no limit
 	OnExtract     func(path string, size int64)
@@ -276,7 +275,6 @@ type ExtractOptions struct {
 
 // ExtractSummary reports extraction counts.
 type ExtractSummary struct {
-	Subdir              string // subfolder inside Dest for a disk-image partition, or ""
 	Extracted           int
 	Skipped             int
 	Existing            int // skipped files that existed before the run

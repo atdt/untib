@@ -1413,7 +1413,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 	sl := openSlice(t, arch, SnapshotOptions{})
 	// Early stop in List succeeds cleanly.
 	var firstItem ListItem
-	for item, err := range sl.List(t.Context(), ListOptions{}) {
+	for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 		if err != nil {
 			t.Fatalf("List early break: %v", err)
 		}
@@ -1426,7 +1426,7 @@ func TestWinLargeStreamingListingAndBlockMap(t *testing.T) {
 
 	// Full List yields both active entries.
 	var paths []string
-	for item, err := range sl.List(t.Context(), ListOptions{}) {
+	for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 		if err != nil {
 			t.Fatalf("List: %v", err)
 		}
@@ -1555,7 +1555,7 @@ func TestWinExternalListingCorruptCRCAndEarlyStop(t *testing.T) {
 			return append(append(rec, payload...), 0x06)
 		})
 		var first string
-		for item, err := range openSlice(t, arch, SnapshotOptions{}).List(t.Context(), ListOptions{}) {
+		for item, err := range openSlice(t, arch, SnapshotOptions{}).List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatalf("unexpected error on first entry: %v", err)
 			}

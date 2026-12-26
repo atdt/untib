@@ -433,7 +433,7 @@ func TestSequentialOpenSlice(t *testing.T) {
 		}
 
 		var paths2 []string
-		for item, err := range sl2.List(t.Context(), ListOptions{}) {
+		for item, err := range sl2.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatalf("sl2.List: %v", err)
 			}
@@ -504,7 +504,7 @@ func TestSequentialOpenSlice(t *testing.T) {
 			break
 		}
 		var paths []string
-		for item, err := range sl.List(t.Context(), ListOptions{}) {
+		for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatalf("List: %v", err)
 			}

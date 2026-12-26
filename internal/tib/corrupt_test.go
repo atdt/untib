@@ -457,7 +457,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		destHealthy := t.TempDir()
 		sum, err := sl.Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
-			Patterns: mustPatterns(t, "EMPTY.TXT"),
+			Patterns: mustPatterns(t, "**/EMPTY.TXT"),
 		})
 		if err != nil {
 			t.Fatalf("Extract adjacent healthy file: %v", err)
@@ -531,7 +531,7 @@ func TestCorruptWinFileDataAndHealthyRecovery(t *testing.T) {
 		destHealthy := t.TempDir()
 		sum, err := openSlice(t, arch, SnapshotOptions{}).Extract(context.Background(), ExtractOptions{
 			Dest:     destHealthy,
-			Patterns: mustPatterns(t, "good.txt"),
+			Patterns: mustPatterns(t, "**/good.txt"),
 		})
 		if err != nil || sum.Extracted != 1 {
 			t.Fatalf("Extract healthy file: sum=%+v err=%v", sum, err)
@@ -879,7 +879,7 @@ func TestCorruptSequentialIncompleteAndPayload(t *testing.T) {
 			t.Fatalf("OpenSnapshot: number=%d warns=%v", sl.Number(), sliceWarns)
 		}
 		var paths []string
-		for item, err := range sl.List(t.Context(), ListOptions{}) {
+		for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatalf("sl.List: %v", err)
 			}

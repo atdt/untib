@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"iter"
 	"slices"
+	"strings"
 )
 
 type blockRun struct {
@@ -183,20 +184,34 @@ func (s *diskSlice) Partitions() []DiskDescriptor {
 	return s.image.partitions()
 }
 
-func (s *diskSlice) openPartition(partition int) (fs.FS, DiskDescriptor, error) {
-	desc, err := choosePartition(s.image.partitions(), partition)
-	if err != nil {
-		return nil, DiskDescriptor{}, err
+// openPartitionFor opens d's filesystem. It returns (nil, nil) when d should be
+// skipped (an unnamed unsupported filesystem, or a damaged partition when
+// onError is set), or a non-nil error when traversal must stop.
+func (s *diskSlice) openPartitionFor(ctx context.Context, d DiskDescriptor, name string, patterns *Patterns, onError ErrorFunc) (fs.FS, error) {
+	layout, err := s.image.planLayout(0, d.Partition, nil)
+	if err == nil {
+		var fsys fs.FS
+		fsys, err = openPartitionFS(layout, d, s.warn)
+		if err == nil {
+			return fsys, nil
+		}
 	}
-	layout, err := s.image.planLayout(0, desc.Partition, nil)
-	if err != nil {
-		return nil, DiskDescriptor{}, err
+	var unsup *ErrUnsupportedPartitionFS
+	if errors.As(err, &unsup) {
+		if patterns.namesTop(name) {
+			return nil, err
+		}
+		warnUnsupportedPartition(s.warn, name, unsup.FSType)
+		return nil, nil
 	}
-	fsys, err := openPartitionFS(layout, desc, s.warn)
-	if err != nil {
-		return nil, DiskDescriptor{}, err
+	if ctx.Err() == nil && onError != nil {
+		if patterns != nil {
+			patterns.dirErrors = true
+		}
+		onError(name, err)
+		return nil, nil
 	}
-	return fsys, desc, nil
+	return nil, err
 }
 
 func (s *diskSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
@@ -205,12 +220,35 @@ func (s *diskSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListIt
 			yield(ListItem{}, err)
 			return
 		}
-		fsys, _, err := s.openPartition(opts.Partition)
-		if err != nil {
-			yield(ListItem{}, err)
+		parts := s.image.partitions()
+		if len(parts) == 0 {
+			yield(ListItem{}, errors.New("the disk image lists no partitions; use untib rebuild or untib serve"))
 			return
 		}
-		listImage(ctx, fsys, opts, s.warn, yield)
+		for _, d := range parts {
+			if err := ctx.Err(); err != nil {
+				yield(ListItem{}, err)
+				return
+			}
+			name := partitionName(parts, d)
+			var fsys fs.FS
+			if opts.Patterns.reachesList(name) {
+				var err error
+				fsys, err = s.openPartitionFor(ctx, d, name, opts.Patterns, opts.OnError)
+				if err != nil {
+					yield(ListItem{}, err)
+					return
+				}
+			}
+			if opts.match(name) {
+				if !yield(partitionListItem(d, name), nil) {
+					return
+				}
+			}
+			if fsys != nil && !listImage(ctx, fsys, name, opts, s.warn, yield) {
+				return
+			}
+		}
 	}
 }
 
@@ -218,12 +256,50 @@ func (s *diskSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSu
 	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}
-	fsys, desc, err := s.openPartition(opts.Partition)
+	parts := s.image.partitions()
+	if len(parts) == 0 {
+		return ExtractSummary{}, errors.New("the disk image lists no partitions; use untib rebuild or untib serve")
+	}
+	x, err := newExtractor(opts, false, s.warn)
 	if err != nil {
 		return ExtractSummary{}, err
 	}
-	subdir := partitionSubdir(s.image.partitions(), desc)
-	return extractImage(ctx, fsys, subdir, opts, s.warn)
+	defer x.close()
+	x.keepGoing = true
+
+	var onOpenErr ErrorFunc
+	if opts.OnError != nil {
+		onOpenErr = x.fail
+	}
+	var openErr error
+	sum, err := x.extractEntries(ctx, func(yield func(extractEntry) bool) {
+		for _, d := range parts {
+			if ctx.Err() != nil {
+				return
+			}
+			name := partitionName(parts, d)
+			x.patterns.Match(name)
+			if !x.patterns.reachesExtract(name) {
+				continue
+			}
+			fsys, err := s.openPartitionFor(ctx, d, name, x.patterns, onOpenErr)
+			if err != nil {
+				openErr = err
+				return
+			}
+			if fsys == nil {
+				continue
+			}
+			subdir := strings.TrimSuffix(name, ":")
+			if !yieldImageEntries(ctx, fsys, name, subdir, x, yield) {
+				return
+			}
+		}
+	})
+	if openErr != nil {
+		return sum, openErr
+	}
+	return sum, err
 }
 
 func (s *diskSlice) OpenDisk(opts DiskOptions) (*Disk, error) {

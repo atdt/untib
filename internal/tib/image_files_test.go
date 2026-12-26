@@ -21,12 +21,25 @@ import (
 	"github.com/atdt/untib/internal/ntfs"
 )
 
+// extractImage is a test helper that runs yieldImageEntries against a single fs.FS.
+func extractImage(ctx context.Context, fsys fs.FS, prefix, subdir string, opts ExtractOptions, warn WarnFunc) (ExtractSummary, error) {
+	x, err := newExtractor(opts, false, warn)
+	if err != nil {
+		return ExtractSummary{}, err
+	}
+	defer x.close()
+	x.keepGoing = true
+	return x.extractEntries(ctx, func(yield func(extractEntry) bool) {
+		yieldImageEntries(ctx, fsys, prefix, subdir, x, yield)
+	})
+}
+
 // contents returns the contents of the files in fsys, and "dir" for folders.
 func contents(t *testing.T, fsys fs.FS) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
 	fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
-	walkImage(t.Context(), fsys, ".", nil, 0, fail, func(p string, d fs.DirEntry) bool {
+	walkImage(t.Context(), fsys, "", ".", nil, func(string) bool { return true }, fail, func(p, _ string, d fs.DirEntry) bool {
 		if d.IsDir() {
 			out[p] = "dir"
 			return true
@@ -141,23 +154,42 @@ func TestImageFilesMatchSource(t *testing.T) {
 
 			arch := openArchive(t, filepath.Join(fixturesDir(t), tc.file))
 			sl := openSlice(t, arch, SnapshotOptions{Number: tc.slice, Password: StaticPassword("tibpass")})
+			ds := sl.(DiskSnapshot)
+			parts := ds.Partitions()
+			partIdx := 0
+			if tc.partition > 0 {
+				partIdx = slices.IndexFunc(parts, func(d DiskDescriptor) bool { return d.Partition == tc.partition })
+			}
+			partName := partitionName(parts, parts[partIdx])
+			subdir := strings.TrimSuffix(partName, ":")
+
 			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
 			wantNoZone := !tc.extent.ntfs && tc.source != exfat
 			listed := make(map[string]string)
 			for item, err := range sl.List(t.Context(), ListOptions{
-				Partition: tc.partition, OnError: fail,
+				Patterns: mustPatterns(t, partName+"/**"), OnError: fail,
 			}) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if item.Path == partName {
+					if item.Kind != "part" {
+						t.Errorf("%s: Kind = %q, want part", item.Path, item.Kind)
+					}
+					continue
+				}
+				rel, ok := strings.CutPrefix(item.Path, partName+"/")
+				if !ok {
+					t.Fatalf("listed path %q missing prefix %q", item.Path, partName+"/")
+				}
 				if !item.Time.IsZero() && item.TimeNoZone != wantNoZone {
 					t.Errorf("%s: TimeNoZone = %v, want %v", item.Path, item.TimeNoZone, wantNoZone)
 				}
-				listed[item.Path] = "dir"
+				listed[rel] = "dir"
 				if item.Kind == "file" {
-					listed[item.Path] = want[item.Path]
-					if item.Size != int64(len(want[item.Path])) {
-						t.Errorf("%s is listed with size %d, want %d", item.Path, item.Size, len(want[item.Path]))
+					listed[rel] = want[rel]
+					if item.Size != int64(len(want[rel])) {
+						t.Errorf("%s is listed with size %d, want %d", item.Path, item.Size, len(want[rel]))
 					}
 				}
 			}
@@ -165,7 +197,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 
 			dest := t.TempDir()
 			sum, err := sl.Extract(t.Context(), ExtractOptions{
-				Dest: dest, Partition: tc.partition, OnError: fail,
+				Dest: dest, Patterns: mustPatterns(t, partName), OnError: fail,
 			})
 			if err != nil || sum.Failed != 0 || sum.Skipped != 0 {
 				t.Fatalf("Extract = %+v, %v", sum, err)
@@ -173,14 +205,11 @@ func TestImageFilesMatchSource(t *testing.T) {
 			if tc.source == gpt && sum.SkippedNamedStreams != 2 {
 				t.Errorf("%d alternate streams reported, want 2", sum.SkippedNamedStreams)
 			}
-			if sum.Subdir == "" {
-				t.Fatalf("Extract returned empty Subdir")
-			}
 			ents, err := os.ReadDir(dest)
-			if err != nil || len(ents) != 1 || ents[0].Name() != sum.Subdir {
-				t.Fatalf("dest entries = %v (err=%v), want single folder %q", ents, err, sum.Subdir)
+			if err != nil || len(ents) != 1 || ents[0].Name() != subdir {
+				t.Fatalf("dest entries = %v (err=%v), want single folder %q", ents, err, subdir)
 			}
-			subDest := filepath.Join(dest, sum.Subdir)
+			subDest := filepath.Join(dest, subdir)
 			diffContents(t, contents(t, os.DirFS(subDest)), want)
 			checkTimes(t, source, subDest)
 		})
@@ -189,7 +218,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 
 func checkTimes(t *testing.T, source fs.FS, dest string) {
 	t.Helper()
-	walkImage(t.Context(), source, ".", nil, 0, nil, func(p string, d fs.DirEntry) bool {
+	walkImage(t.Context(), source, "", ".", nil, func(string) bool { return true }, nil, func(p, _ string, d fs.DirEntry) bool {
 		want, err := d.Info()
 		if err != nil {
 			t.Fatal(err)
@@ -206,44 +235,36 @@ func checkTimes(t *testing.T, source fs.FS, dest string) {
 	})
 }
 
-func TestPartitionChoice(t *testing.T) {
+func TestUnsupportedPartitionHandling(t *testing.T) {
 	t.Parallel()
+	// Naming an unsupported partition fails in both List and Extract without creating dest.
 	for _, tc := range []struct {
-		file      string
-		partition int
-		want      string // part of the error
+		file    string
+		pattern string
+		want    string
 	}{
-		{"whole-disk.tib", 0, "2 partitions; pass -partition"},
-		{"whole-disk.tib", 3, "no partition 3"},
-		{"tibx-two-disks.tibx", 0, "4 partitions; pass -partition"},
-		{"tibx-two-disks.tibx", 5, "no partition 5"},
-		{"tibx-two-disks.tibx", 4, "partition 4 (ext4) is not NTFS, FAT or exFAT"},
-		{"windows-gpt-disk.tib", 2, "partition 2 (ext4) is not NTFS, FAT or exFAT"},
-		{"files.tib", 1, "file-level backup"},
-		{"files-4468.tib", 1, "file-level backup"},
-		{"mac-disk.tib", 1, "file-level backup"},
-		{"tibx-windows-files.tibx", 1, "file-level backup"},
+		{"tibx-two-disks.tibx", "partition-4", "partition 4 (ext4) is not NTFS, FAT or exFAT"},
+		{"tibx-two-disks.tibx", "partition-4/etc", "partition 4 (ext4) is not NTFS, FAT or exFAT"},
+		{"tibx-two-disks.tibx", "partition-4/**", "partition 4 (ext4) is not NTFS, FAT or exFAT"},
+		{"windows-gpt-disk.tib", "partition-2", "partition 2 (ext4) is not NTFS, FAT or exFAT"},
 	} {
 		sl := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.file)), SnapshotOptions{})
-		for _, err := range sl.List(t.Context(), ListOptions{Partition: tc.partition}) {
+		for _, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, tc.pattern)}) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("%s: List = %v, want %q", tc.file, err, tc.want)
+				t.Errorf("%s (%s): List = %v, want %q", tc.file, tc.pattern, err, tc.want)
 			}
 			break
 		}
 		dest := filepath.Join(t.TempDir(), "out")
-		_, err := sl.Extract(t.Context(), ExtractOptions{Dest: dest, Partition: tc.partition})
+		_, err := sl.Extract(t.Context(), ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: Extract = %v, want %q", tc.file, err, tc.want)
+			t.Errorf("%s (%s): Extract = %v, want %q", tc.file, tc.pattern, err, tc.want)
 		}
 		assertNotExist(t, dest)
 	}
-	if _, err := choosePartition([]DiskDescriptor{{Kind: "disk"}}, 0); err == nil {
-		t.Error("choosePartition found one in a disk without partitions")
-	}
 }
 
-func TestPartitionSubdir(t *testing.T) {
+func TestPartitionName(t *testing.T) {
 	t.Parallel()
 	descs := []DiskDescriptor{
 		{Kind: "disk", Disk: 1},
@@ -251,13 +272,13 @@ func TestPartitionSubdir(t *testing.T) {
 		{Kind: "partition", Partition: 2, Drive: "d:"},
 		{Kind: "partition", Partition: 3},
 	}
-	if got := partitionSubdir(descs, descs[1]); got != "C" {
-		t.Errorf("unique drive C: = %q, want C", got)
+	if got := partitionName(descs, descs[1]); got != "C:" {
+		t.Errorf("unique drive C: = %q, want C:", got)
 	}
-	if got := partitionSubdir(descs, descs[2]); got != "D" {
-		t.Errorf("unique drive d: = %q, want D", got)
+	if got := partitionName(descs, descs[2]); got != "D:" {
+		t.Errorf("unique drive d: = %q, want D:", got)
 	}
-	if got := partitionSubdir(descs, descs[3]); got != "partition-3" {
+	if got := partitionName(descs, descs[3]); got != "partition-3" {
 		t.Errorf("no drive = %q, want partition-3", got)
 	}
 
@@ -265,10 +286,10 @@ func TestPartitionSubdir(t *testing.T) {
 		{Kind: "partition", Partition: 1, Drive: "C:"},
 		{Kind: "partition", Partition: 2, Drive: "c:"},
 	}
-	if got := partitionSubdir(dup, dup[0]); got != "partition-1" {
+	if got := partitionName(dup, dup[0]); got != "partition-1" {
 		t.Errorf("duplicate drive 1 = %q, want partition-1", got)
 	}
-	if got := partitionSubdir(dup, dup[1]); got != "partition-2" {
+	if got := partitionName(dup, dup[1]); got != "partition-2" {
 		t.Errorf("duplicate drive 2 = %q, want partition-2", got)
 	}
 }
@@ -303,19 +324,20 @@ func TestDamagedChunkLosesOnlyItsFiles(t *testing.T) {
 	sum, err := openSlice(t, openArchive(t, path), SnapshotOptions{}).Extract(t.Context(), ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		failed = append(failed, p)
 	}})
-	if err != nil || !slices.Contains(failed, victim) || sum.Failed != len(failed) || sum.Extracted == 0 {
+	if err != nil || !slices.Contains(failed, "E:/"+victim) || sum.Failed != len(failed) || sum.Extracted == 0 {
 		t.Fatalf("Extract = %+v, %v; failed %q", sum, err, failed)
 	}
 	// The chunk also holds the listings of some folders, which are created empty.
 	for _, p := range failed {
-		if want[p] == "dir" {
-			maps.DeleteFunc(want, func(q, _ string) bool { return strings.HasPrefix(q, p+"/") })
+		rel := strings.TrimPrefix(p, "E:/")
+		if want[rel] == "dir" {
+			maps.DeleteFunc(want, func(q, _ string) bool { return strings.HasPrefix(q, rel+"/") })
 		} else {
-			delete(want, p)
+			delete(want, rel)
 		}
 	}
-	diffContents(t, contents(t, os.DirFS(filepath.Join(dest, sum.Subdir))), want)
-	assertNoTempFiles(t, filepath.Join(dest, sum.Subdir))
+	diffContents(t, contents(t, os.DirFS(filepath.Join(dest, "E"))), want)
+	assertNoTempFiles(t, filepath.Join(dest, "E"))
 }
 
 // oddFS is a filesystem with faults.
@@ -384,7 +406,7 @@ func TestExtractImageFaults(t *testing.T) {
 	}
 	failed, skipped := make(map[string]error), make(map[string]string)
 	patterns := mustPatterns(t, "**", "a/opening", "b/cloud", "b/link")
-	sum, err := extractImage(t.Context(), fsys, "", ExtractOptions{
+	sum, err := extractImage(t.Context(), fsys, "", "", ExtractOptions{
 		Dest:     dest,
 		Patterns: patterns,
 		OnError:  func(p string, err error) { failed[p] = err },
@@ -393,7 +415,7 @@ func TestExtractImageFaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if missing := patterns.Unmatched(); len(missing) != 0 {
+	if missing := patterns.Misses(); len(missing) != 0 {
 		t.Errorf("failed or skipped paths reported as missing: %q", missing)
 	}
 	wantFailed := []string{"a", "a/opening", "a/reading", "b/" + long, "c", "c/inside"}
@@ -426,7 +448,7 @@ func TestExtractImageStopsWhenItCannotWrite(t *testing.T) {
 	}
 	defer os.Chmod(dest, 0o700)
 	fsys := fstest.MapFS{"a": {}, "b": {}}
-	sum, err := extractImage(t.Context(), fsys, "", ExtractOptions{Dest: dest, OnError: func(p string, err error) {
+	sum, err := extractImage(t.Context(), fsys, "", "", ExtractOptions{Dest: dest, OnError: func(p string, err error) {
 		t.Errorf("continued after %s: %v", p, err)
 	}}, nil)
 	if !errors.Is(err, os.ErrPermission) {
@@ -444,20 +466,19 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}, dirErrs: map[string]error{"other": errors.New("damaged")}}
 
 	dest := t.TempDir()
-	if _, err := extractImage(t.Context(), fsys, "", ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}, nil); err != nil {
+	if _, err := extractImage(t.Context(), fsys, "", "", ExtractOptions{Dest: dest, Patterns: mustPatterns(t, "*TAX*")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	diffContents(t, contents(t, os.DirFS(dest)), map[string]string{
 		"Tax": "dir", "Tax/2020": "x", "Tax/2021": "x", "empty tax": "dir",
 	})
 
-	// Depth 1 without patterns, with "/", or with "/*" lists top-level entries without reading subfolders.
-	for _, pat := range []*Patterns{nil, mustPatterns(t, "/"), mustPatterns(t, "/*")} {
+	// No pattern, "/", or "*" lists top-level entries without reading subfolders.
+	for _, pat := range []*Patterns{nil, mustPatterns(t, "/"), mustPatterns(t, "*")} {
 		var got []string
 		var errs int
-		listImage(t.Context(), fsys, ListOptions{
+		listImage(t.Context(), fsys, "", ListOptions{
 			Patterns: pat,
-			Depth:    1,
 			OnError:  func(string, error) { errs++ },
 		}, nil, func(item ListItem, err error) bool {
 			if err != nil {
@@ -467,30 +488,29 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 			return true
 		})
 		want := []string{"Tax", "empty tax", "other"}
-		if !slices.Equal(got, want) || errs != 0 || pat.DirErrors() || len(pat.Unmatched()) != 0 {
-			t.Errorf("depth 1 (%v): got=%q errs=%d dirErrors=%v unmatched=%q", pat, got, errs, pat.DirErrors(), pat.Unmatched())
+		if !slices.Equal(got, want) || errs != 0 || pat.DirErrors() || len(pat.Misses()) != 0 {
+			t.Errorf("top-level (%v): got=%q errs=%d dirErrors=%v unmatched=%q", pat, got, errs, pat.DirErrors(), pat.Misses())
 		}
 	}
-	// Depth 1 with an unanchored wildcard also skips reading subfolders.
-	var unanchGot []string
-	var unanchErrs int
-	unanchPat := mustPatterns(t, "*TAX*")
-	listImage(t.Context(), fsys, ListOptions{
-		Patterns: unanchPat,
-		Depth:    1,
-		OnError:  func(string, error) { unanchErrs++ },
+	// A top-level wildcard skips reading subfolders.
+	var topWildGot []string
+	var topWildErrs int
+	topWildPat := mustPatterns(t, "*TAX*")
+	listImage(t.Context(), fsys, "", ListOptions{
+		Patterns: topWildPat,
+		OnError:  func(string, error) { topWildErrs++ },
 	}, nil, func(item ListItem, err error) bool {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		unanchGot = append(unanchGot, item.Path)
+		topWildGot = append(topWildGot, item.Path)
 		return true
 	})
-	if want := []string{"Tax", "empty tax"}; !slices.Equal(unanchGot, want) || unanchErrs != 0 || unanchPat.DirErrors() {
-		t.Errorf("depth 1 *TAX*: got=%q errs=%d dirErrors=%v", unanchGot, unanchErrs, unanchPat.DirErrors())
+	if want := []string{"Tax", "empty tax"}; !slices.Equal(topWildGot, want) || topWildErrs != 0 || topWildPat.DirErrors() {
+		t.Errorf("top-level *TAX*: got=%q errs=%d dirErrors=%v", topWildGot, topWildErrs, topWildPat.DirErrors())
 	}
 
-	// Depth 1 on an anchored subfolder reads only that folder and skips deeper/sibling folders.
+	// Exact folder reads only that folder and skips deeper/sibling folders.
 	deepFS := oddFS{MapFS: fstest.MapFS{
 		"Tax/2020/q1": {Data: []byte("x")},
 		"Tax/2021":    {Data: []byte("x")},
@@ -498,10 +518,9 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	}, dirErrs: map[string]error{"Tax/2020": errors.New("damaged"), "other": errors.New("damaged")}}
 	var taxGot []string
 	var taxErrs int
-	taxPat := mustPatterns(t, "/Tax")
-	listImage(t.Context(), deepFS, ListOptions{
+	taxPat := mustPatterns(t, "Tax")
+	listImage(t.Context(), deepFS, "", ListOptions{
 		Patterns: taxPat,
-		Depth:    1,
 		OnError:  func(string, error) { taxErrs++ },
 	}, nil, func(item ListItem, err error) bool {
 		if err != nil {
@@ -511,30 +530,30 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 		return true
 	})
 	if want := []string{"Tax", "Tax/2020", "Tax/2021"}; !slices.Equal(taxGot, want) || taxErrs != 0 || taxPat.DirErrors() {
-		t.Errorf("depth 1 /Tax: got=%q errs=%d dirErrors=%v", taxGot, taxErrs, taxPat.DirErrors())
+		t.Errorf("exact Tax: got=%q errs=%d dirErrors=%v", taxGot, taxErrs, taxPat.DirErrors())
 	}
 
 	// "/" matches an empty filesystem (root exists even with no entries).
 	emptyFS := fstest.MapFS{}
 	rootList := mustPatterns(t, "/")
 	var emptyItems int
-	listImage(t.Context(), emptyFS, ListOptions{Patterns: rootList, Depth: 1}, nil, func(ListItem, error) bool {
+	listImage(t.Context(), emptyFS, "", ListOptions{Patterns: rootList}, nil, func(ListItem, error) bool {
 		emptyItems++
 		return true
 	})
-	if emptyItems != 0 || len(rootList.Unmatched()) != 0 {
-		t.Errorf("empty list /: items=%d unmatched=%q", emptyItems, rootList.Unmatched())
+	if emptyItems != 0 || len(rootList.Misses()) != 0 {
+		t.Errorf("empty list /: items=%d unmatched=%q", emptyItems, rootList.Misses())
 	}
 	rootExtract := mustPatterns(t, "/")
-	if sum, err := extractImage(t.Context(), emptyFS, "", ExtractOptions{Dest: t.TempDir(), Patterns: rootExtract}, nil); err != nil || sum.Extracted != 0 || len(rootExtract.Unmatched()) != 0 {
-		t.Errorf("empty extract /: sum=%+v err=%v unmatched=%q", sum, err, rootExtract.Unmatched())
+	if sum, err := extractImage(t.Context(), emptyFS, "", "", ExtractOptions{Dest: t.TempDir(), Patterns: rootExtract}, nil); err != nil || sum.Extracted != 0 || len(rootExtract.Misses()) != 0 {
+		t.Errorf("empty extract /: sum=%+v err=%v unmatched=%q", sum, err, rootExtract.Misses())
 	}
 
-	// Anchored pattern skips unrelated folders (never calls ReadDir on "other").
+	// Named folder skips unrelated folders (never calls ReadDir on "other").
 	var prunedErrs int
 	anchored := mustPatterns(t, "/Tax")
 	dest = t.TempDir()
-	if _, err := extractImage(t.Context(), fsys, "", ExtractOptions{
+	if _, err := extractImage(t.Context(), fsys, "", "", ExtractOptions{
 		Dest:     dest,
 		Patterns: anchored,
 		OnError:  func(string, error) { prunedErrs++ },
@@ -545,17 +564,17 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 		t.Errorf("anchored /Tax read unrelated folder: errs=%d dirErrors=%v", prunedErrs, anchored.DirErrors())
 	}
 
-	// Unanchored unmatched pattern hits the damaged folder and records DirErrors.
-	unmatched := mustPatterns(t, "nosuch")
-	listImage(t.Context(), fsys, ListOptions{Patterns: unmatched, OnError: func(string, error) {}}, nil, func(ListItem, error) bool {
+	// Recursive unmatched pattern hits the damaged folder and records DirErrors.
+	unmatched := mustPatterns(t, "**/nosuch")
+	listImage(t.Context(), fsys, "", ListOptions{Patterns: unmatched, OnError: func(string, error) {}}, nil, func(ListItem, error) bool {
 		return true
 	})
-	if !unmatched.DirErrors() || len(unmatched.Unmatched()) != 1 {
-		t.Errorf("damaged list: dirErrors=%v unmatched=%q", unmatched.DirErrors(), unmatched.Unmatched())
+	if !unmatched.DirErrors() || len(unmatched.Misses()) != 1 {
+		t.Errorf("damaged list: dirErrors=%v unmatched=%q", unmatched.DirErrors(), unmatched.Misses())
 	}
 
 	dest = t.TempDir()
-	sum, err := extractImage(t.Context(), fsys, "", ExtractOptions{Dest: dest, Limit: 1}, nil)
+	sum, err := extractImage(t.Context(), fsys, "", "", ExtractOptions{Dest: dest, Limit: 1}, nil)
 	if err != nil || sum.Extracted != 1 || sum.Failed != 0 {
 		t.Errorf("with a limit, Extract = %+v, %v", sum, err)
 	}
@@ -563,7 +582,7 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var paths []string
 	var last error
-	listImage(ctx, fsys, ListOptions{}, nil, func(item ListItem, err error) bool {
+	listImage(ctx, fsys, "", ListOptions{Patterns: mustPatterns(t, "**")}, nil, func(item ListItem, err error) bool {
 		if err != nil {
 			last = err
 			return true
@@ -575,13 +594,13 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	if len(paths) != 1 || !errors.Is(last, context.Canceled) {
 		t.Errorf("a cancelled listing gave %q, %v", paths, last)
 	}
-	if _, err := extractImage(ctx, fsys, "", ExtractOptions{Dest: t.TempDir()}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := extractImage(ctx, fsys, "", "", ExtractOptions{Dest: t.TempDir()}, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled extraction gave %v", err)
 	}
 
 	// Stopping early must not yield again.
 	calls := 0
-	listImage(t.Context(), fsys, ListOptions{}, nil, func(ListItem, error) bool {
+	listImage(t.Context(), fsys, "", ListOptions{Patterns: mustPatterns(t, "**")}, nil, func(ListItem, error) bool {
 		calls++
 		return false
 	})
@@ -652,21 +671,17 @@ func TestChunkCache(t *testing.T) {
 }
 
 func TestOnExtractSize(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		partition int
-	}{
-		{"files.tib", 0},
-		{"files-4468.tib", 0},
-		{"mac-files-incremental.tib", 0},
-		{"tibx-mbr-disk-incremental.tibx", 1},
+	for _, name := range []string{
+		"files.tib",
+		"files-4468.tib",
+		"mac-files-incremental.tib",
+		"tibx-mbr-disk-incremental.tibx",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			dest := t.TempDir()
 			var total int64
-			sum, err := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.name)), SnapshotOptions{}).Extract(t.Context(), ExtractOptions{
+			sum, err := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), name)), SnapshotOptions{}).Extract(t.Context(), ExtractOptions{
 				Dest:      dest,
-				Partition: tc.partition,
 				OnExtract: func(_ string, size int64) { total += size },
 			})
 			if err != nil {
@@ -690,6 +705,97 @@ func TestOnExtractSize(t *testing.T) {
 				t.Errorf("extracted %d files, reported %d bytes, want %d", sum.Extracted, total, want)
 			}
 		})
+	}
+}
+
+type countingFS struct {
+	fstest.MapFS
+	reads map[string]int
+}
+
+func (f *countingFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	f.reads[name]++
+	return f.MapFS.ReadDir(name)
+}
+
+func TestHintNoSecondSearch(t *testing.T) {
+	t.Parallel()
+	fsys := &countingFS{
+		MapFS: fstest.MapFS{
+			"BIG/LINES.TXT": {Data: []byte("a")},
+			"DEEP/A/B.TXT":  {Data: []byte("b")},
+		},
+		reads: make(map[string]int),
+	}
+	p := mustPatterns(t, "C:/BIG/LINES")
+	p.matchList("C:")
+	p.matchList("D:")
+	listImage(t.Context(), fsys, "C:", ListOptions{Patterns: p}, nil, func(ListItem, error) bool {
+		return true
+	})
+	misses := p.Misses()
+	want := []string{`no "LINES" in C:/BIG; names must match in full, try "C:/BIG/*LINES*"`}
+	if !slices.Equal(misses, want) {
+		t.Fatalf("Misses() = %q, want %q", misses, want)
+	}
+	if fsys.reads["."] != 1 || fsys.reads["BIG"] != 1 || fsys.reads["DEEP"] != 0 {
+		t.Errorf("ReadDir counts = %v, want .=1 BIG=1 DEEP=0", fsys.reads)
+	}
+}
+
+func TestDamagedPartitionContinuesToHealthyPartition(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join(fixturesDir(t), "whole-disk.tib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt partition 1's first compressed chunk (after the 32-byte header).
+	clear(raw[32+500 : 32+600])
+	path := filepath.Join(t.TempDir(), "damaged.tib")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sl := openSlice(t, openArchive(t, path), SnapshotOptions{})
+
+	var listErrs []string
+	var sawE bool
+	for item, err := range sl.List(t.Context(), ListOptions{
+		Patterns: mustPatterns(t, "**/HELLO.TXT"),
+		OnError:  func(p string, _ error) { listErrs = append(listErrs, p) },
+	}) {
+		if err != nil {
+			t.Fatalf("List stopped on damaged partition: %v", err)
+		}
+		if item.Path == "E:/HELLO.TXT" {
+			sawE = true
+		}
+	}
+	if !sawE || !slices.Contains(listErrs, "C:") {
+		t.Errorf("List: sawE=%v errs=%q", sawE, listErrs)
+	}
+
+	dest := t.TempDir()
+	var extErrs []string
+	sum, err := sl.Extract(t.Context(), ExtractOptions{
+		Dest:    dest,
+		OnError: func(p string, _ error) { extErrs = append(extErrs, p) },
+	})
+	if err != nil || sum.Extracted == 0 || !slices.Contains(extErrs, "C:") {
+		t.Fatalf("Extract = (%+v, %v), errs=%q", sum, err, extErrs)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "E", "HELLO.TXT")); err != nil {
+		t.Errorf("healthy partition E:/HELLO.TXT not extracted: %v", err)
+	}
+
+	// Extracting the damaged partition by name reports the read error without a contradictory miss.
+	cPat := mustPatterns(t, "C:")
+	var cErrs []string
+	if _, err := sl.Extract(t.Context(), ExtractOptions{
+		Dest:     t.TempDir(),
+		Patterns: cPat,
+		OnError:  func(p string, _ error) { cErrs = append(cErrs, p) },
+	}); err != nil || !slices.Contains(cErrs, "C:") || len(cPat.Misses()) != 0 {
+		t.Errorf("Extract damaged C:: err=%v errs=%q misses=%q", err, cErrs, cPat.Misses())
 	}
 }
 

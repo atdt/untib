@@ -638,10 +638,6 @@ func (a *trailerArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions)
 
 func (s *trailerFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		if err := rejectPartition(opts.Partition); err != nil {
-			yield(ListItem{}, err)
-			return
-		}
 		stopped := false
 		err := s.file.forEachEntry(ctx, func(e winEntry) error {
 			isDir := e.flags&listingDirectoryFlag != 0
@@ -668,9 +664,6 @@ func (s *trailerFileSlice) List(ctx context.Context, opts ListOptions) iter.Seq2
 }
 
 func (s *trailerFileSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	if err := rejectPartition(opts.Partition); err != nil {
-		return ExtractSummary{}, err
-	}
 	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"iter"
 	"os"
 	"strings"
 	"time"
@@ -17,18 +16,8 @@ import (
 
 const chunkCacheBytes = 16 << 20
 
-// ErrNoPartitionChosen is returned by List and Extract for a disk image with
-// several partitions when the options name none of them.
-type ErrNoPartitionChosen struct {
-	Partitions []DiskDescriptor
-}
-
-func (e *ErrNoPartitionChosen) Error() string {
-	return fmt.Sprintf("the disk image has %d partitions; pass -partition", len(e.Partitions))
-}
-
-// ErrUnsupportedPartitionFS is returned by List and Extract when a partition's
-// filesystem is not NTFS, FAT, or exFAT.
+// ErrUnsupportedPartitionFS is returned by List and Extract when a named
+// partition's filesystem is not NTFS, FAT, or exFAT.
 type ErrUnsupportedPartitionFS struct {
 	Partition int
 	FSType    string
@@ -42,64 +31,42 @@ func (e *ErrUnsupportedPartitionFS) Error() string {
 	return fmt.Sprintf("partition %d%s is not NTFS, FAT or exFAT; use untib rebuild or untib serve", e.Partition, label)
 }
 
-// SupportsFileAccess reports whether d's recorded filesystem type can be read
-// by List and Extract. Unknown or empty types return true because List and
-// Extract check the boot sector directly.
-func (d DiskDescriptor) SupportsFileAccess() bool {
-	switch d.FSType {
-	case "", "unrecognized", "NTFS", "FAT12/16", "FAT32", "exFAT":
-		return true
-	default:
-		return false
+func warnUnsupportedPartition(warn WarnFunc, name, fsType string) {
+	label := ""
+	if fsType != "" {
+		label = " (" + fsType + ")"
 	}
+	warnf(warn, "skipping %s%s: not NTFS, FAT or exFAT; use untib rebuild or untib serve", name, label)
 }
 
-func rejectPartition(number int) error {
-	if number != 0 {
-		return errors.New("-partition applies only to disk images, and this is a file-level backup")
-	}
-	return nil
-}
-
-// choosePartition returns the partition with the given number, or the only one
-// if number is 0. descs can also describe whole disks.
-func choosePartition(descs []DiskDescriptor, number int) (DiskDescriptor, error) {
-	var parts []DiskDescriptor
-	for _, d := range descs {
-		if d.Kind != "partition" {
-			continue
-		}
-		if number != 0 && d.Partition == number {
-			return d, nil
-		}
-		parts = append(parts, d)
-	}
-	switch {
-	case len(parts) == 0:
-		return DiskDescriptor{}, errors.New("the disk image lists no partitions; use untib rebuild or untib serve")
-	case number != 0:
-		return DiskDescriptor{}, fmt.Errorf("no partition %d; the archive has %d", number, len(parts))
-	case len(parts) > 1:
-		return DiskDescriptor{}, &ErrNoPartitionChosen{Partitions: parts}
-	}
-	return parts[0], nil
-}
-
-// partitionSubdir names the folder under Dest for a partition's files: its
-// drive letter (such as "C") if unique in the slice, or "partition-N".
-func partitionSubdir(descs []DiskDescriptor, chosen DiskDescriptor) string {
+// partitionName returns the top-level folder name for a partition: its drive
+// letter (such as "C:") if unique in the slice, or "partition-N".
+func partitionName(descs []DiskDescriptor, chosen DiskDescriptor) string {
 	if isDrive(chosen.Drive) {
 		count := 0
 		for _, d := range descs {
-			if d.Kind == "partition" && strings.EqualFold(d.Drive, chosen.Drive) {
+			if d.Kind == "partition" && isDrive(d.Drive) && strings.EqualFold(d.Drive[:1], chosen.Drive[:1]) {
 				count++
 			}
 		}
 		if count == 1 {
-			return strings.ToUpper(chosen.Drive[:1])
+			return strings.ToUpper(chosen.Drive[:1]) + ":"
 		}
 	}
 	return fmt.Sprintf("partition-%d", chosen.Partition)
+}
+
+func partitionListItem(d DiskDescriptor, name string) ListItem {
+	size := int64(-1)
+	if d.HasSize {
+		size = d.Size
+	}
+	return ListItem{
+		Kind:   "part",
+		Size:   size,
+		FSType: d.FSType,
+		Path:   name,
+	}
 }
 
 // openPartitionFS opens the filesystem of the partition that layout covers.
@@ -127,15 +94,22 @@ func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.
 	return nil, &ErrUnsupportedPartitionFS{Partition: desc.Partition, FSType: desc.FSType}
 }
 
+func joinPrefix(prefix, p string) string {
+	if prefix == "" {
+		return p
+	}
+	if p == "." {
+		return prefix
+	}
+	return prefix + "/" + p
+}
+
 // walkImage calls visit for everything below dir, folders before their
 // contents, until visit returns false or ctx is done. It reads only folders that
-// patterns reaches. It passes the errors of folders to fail and continues with the
-// entries that could be read. Starting with the root's entries, unlike
+// reaches returns true for. It passes the errors of folders to fail and continues
+// with the entries that could be read. Starting with the root's entries, unlike
 // fs.WalkDir, avoids needing the root's own metadata.
-func walkImage(ctx context.Context, fsys fs.FS, dir string, patterns *Patterns, maxDepth int, fail func(string, error), visit func(string, fs.DirEntry) bool) bool {
-	if dir == "." && patterns != nil {
-		patterns.diskImage = true
-	}
+func walkImage(ctx context.Context, fsys fs.FS, prefix, dir string, patterns *Patterns, reaches func(string) bool, fail func(string, error), visit func(fsPath, fullPath string, d fs.DirEntry) bool) bool {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		if patterns != nil {
@@ -145,17 +119,18 @@ func walkImage(ctx context.Context, fsys fs.FS, dir string, patterns *Patterns, 
 		if len(entries) > 0 {
 			err = fmt.Errorf("%w; files may be missing from this folder or belong to another", err)
 		}
-		fail(dir, err)
+		fail(joinPrefix(prefix, dir), err)
 	}
 	for _, d := range entries {
-		p := d.Name()
+		fsPath := d.Name()
 		if dir != "." {
-			p = dir + "/" + p
+			fsPath = dir + "/" + fsPath
 		}
-		if ctx.Err() != nil || !visit(p, d) {
+		fullPath := joinPrefix(prefix, fsPath)
+		if ctx.Err() != nil || !visit(fsPath, fullPath, d) {
 			return false
 		}
-		if d.IsDir() && patterns.reaches(p, maxDepth) && !walkImage(ctx, fsys, p, patterns, maxDepth, fail, visit) {
+		if d.IsDir() && reaches(fullPath) && !walkImage(ctx, fsys, prefix, fsPath, patterns, reaches, fail, visit) {
 			return false
 		}
 	}
@@ -199,15 +174,16 @@ func extractModTimeIn(info fs.FileInfo, loc *time.Location) time.Time {
 	return time.Date(y, mo, d, h, mi, s, t.Nanosecond(), loc)
 }
 
-func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc, yield func(ListItem, error) bool) {
+func listImage(ctx context.Context, fsys fs.FS, prefix string, opts ListOptions, warn WarnFunc, yield func(ListItem, error) bool) bool {
 	fail := func(p string, err error) { reportError(opts.OnError, warn, p, err) }
-	finished := walkImage(ctx, fsys, ".", opts.Patterns, opts.Depth, fail, func(p string, d fs.DirEntry) bool {
-		if !opts.match(p) {
+	stopped := false
+	finished := walkImage(ctx, fsys, prefix, ".", opts.Patterns, opts.Patterns.reachesList, fail, func(_, fullPath string, d fs.DirEntry) bool {
+		if !opts.match(fullPath) {
 			return true
 		}
-		item := ListItem{Kind: imageKind(d), Size: -1, Path: p}
+		item := ListItem{Kind: imageKind(d), Size: -1, Path: fullPath}
 		if info, err := d.Info(); err != nil {
-			fail(p, trimPathError(err))
+			fail(fullPath, trimPathError(err))
 		} else {
 			item.Time = info.ModTime()
 			item.TimeNoZone = modTimeNoZone(info)
@@ -215,73 +191,63 @@ func listImage(ctx context.Context, fsys fs.FS, opts ListOptions, warn WarnFunc,
 				item.Size = info.Size()
 			}
 		}
-		return yield(item, nil)
+		if !yield(item, nil) {
+			stopped = true
+			return false
+		}
+		return true
 	})
-	if !finished && ctx.Err() != nil {
+	if !finished && !stopped && ctx.Err() != nil {
 		yield(ListItem{}, ctx.Err())
 	}
+	return finished
 }
 
-func extractImage(ctx context.Context, fsys fs.FS, subdir string, opts ExtractOptions, warn WarnFunc) (ExtractSummary, error) {
-	// Names have no drive letter, and can contain backslashes.
-	x, err := newExtractor(opts, false, warn)
-	if err != nil {
-		return ExtractSummary{}, err
-	}
-	defer x.close()
-	x.keepGoing = true
-	sum, err := x.extractEntries(ctx, imageEntries(ctx, fsys, subdir, x))
-	sum.Subdir = subdir
-	return sum, err
-}
-
-func imageEntries(ctx context.Context, fsys fs.FS, subdir string, x *extractor) iter.Seq[extractEntry] {
-	return func(yield func(extractEntry) bool) {
-		walkImage(ctx, fsys, ".", x.patterns, 0, x.fail, func(p string, d fs.DirEntry) bool {
-			if !x.patterns.Match(p) {
-				return true
-			}
-			parts := strings.Split(p, "/")
-			if subdir != "" {
-				parts = append([]string{subdir}, parts...)
-			}
-			e := extractEntry{components: parts, path: p, kind: imageKind(d)}
-			if e.kind == "symlink" {
-				e.skipReason = "symbolic link"
-				return yield(e)
-			}
-			f, err := fsys.Open(p)
-			if err != nil {
-				switch {
-				case e.kind == "dir":
-					// walkImage reports the error when it reads the folder.
-					return yield(e)
-				case errors.Is(err, errors.ErrUnsupported):
-					x.skip(p, trimPathError(err).Error())
-				default:
-					x.fail(p, trimPathError(err))
-				}
-				return true
-			}
-			defer f.Close()
-			info, err := f.Stat()
-			if err != nil {
-				x.fail(p, trimPathError(err))
-				return true
-			}
-			e.size = info.Size()
-			e.mtime = extractModTimeIn(info, time.Local)
-			e.write = func(dst *os.File) error { return copySparse(ctx, dst, f, info.Size()) }
-			if s, ok := f.(interface{ NamedStreams() []string }); ok {
-				e.afterMeta = func() {
-					for _, name := range s.NamedStreams() {
-						x.skipNamedStream(p, name)
-					}
-				}
-			}
+func yieldImageEntries(ctx context.Context, fsys fs.FS, prefix, subdir string, x *extractor, yield func(extractEntry) bool) bool {
+	return walkImage(ctx, fsys, prefix, ".", x.patterns, x.patterns.reachesExtract, x.fail, func(fsPath, fullPath string, d fs.DirEntry) bool {
+		if !x.patterns.Match(fullPath) {
+			return true
+		}
+		parts := strings.Split(fsPath, "/")
+		if subdir != "" {
+			parts = append([]string{subdir}, parts...)
+		}
+		e := extractEntry{components: parts, path: fullPath, kind: imageKind(d)}
+		if e.kind == "symlink" {
+			e.skipReason = "symbolic link"
 			return yield(e)
-		})
-	}
+		}
+		f, err := fsys.Open(fsPath)
+		if err != nil {
+			switch {
+			case e.kind == "dir":
+				// walkImage reports the error when it reads the folder.
+				return yield(e)
+			case errors.Is(err, errors.ErrUnsupported):
+				x.skip(fullPath, trimPathError(err).Error())
+			default:
+				x.fail(fullPath, trimPathError(err))
+			}
+			return true
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			x.fail(fullPath, trimPathError(err))
+			return true
+		}
+		e.size = info.Size()
+		e.mtime = extractModTimeIn(info, time.Local)
+		e.write = func(dst *os.File) error { return copySparse(ctx, dst, f, info.Size()) }
+		if s, ok := f.(interface{ NamedStreams() []string }); ok {
+			e.afterMeta = func() {
+				for _, name := range s.NamedStreams() {
+					x.skipNamedStream(fullPath, name)
+				}
+			}
+		}
+		return yield(e)
+	})
 }
 
 // sourceError marks an error from reading the archive rather than writing the

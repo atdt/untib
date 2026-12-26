@@ -134,30 +134,18 @@ func (p *partitionFlag) Set(s string) error {
 	return nil
 }
 
-func formatPartitionLines(parts []tib.DiskDescriptor, markUnsupported bool) string {
+func formatVolumeLines(descs []tib.DiskDescriptor) string {
 	var b strings.Builder
-	for _, d := range parts {
-		suffix := ""
-		if markUnsupported && !d.SupportsFileAccess() {
-			suffix = "[use rebuild or serve]"
-		}
-		b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, suffix)))
+	for _, d := range descs {
+		b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
 	}
 	return b.String()
 }
 
-func (p partitionFlag) resolve(snap tib.Snapshot, markUnsupported bool) (int, error) {
+func (p partitionFlag) resolveFrom(parts []tib.DiskDescriptor) (int, error) {
 	if !p.set {
 		return 0, nil
 	}
-	ds, ok := snap.(tib.DiskSnapshot)
-	if !ok {
-		return 0, errors.New("-partition applies only to disk images, and this is a file-level backup")
-	}
-	return p.resolveFrom(ds.Partitions(), markUnsupported)
-}
-
-func (p partitionFlag) resolveFrom(parts []tib.DiskDescriptor, markUnsupported bool) (int, error) {
 	if len(parts) == 0 {
 		return 0, errors.New("the disk image lists no partitions; use untib rebuild or untib serve")
 	}
@@ -165,7 +153,7 @@ func (p partitionFlag) resolveFrom(parts []tib.DiskDescriptor, markUnsupported b
 		if slices.ContainsFunc(parts, func(d tib.DiskDescriptor) bool { return d.Partition == p.num }) {
 			return p.num, nil
 		}
-		return 0, fmt.Errorf("no partition %d; available partitions:%s", p.num, formatPartitionLines(parts, markUnsupported))
+		return 0, fmt.Errorf("no partition %d; available partitions:%s", p.num, formatVolumeLines(parts))
 	}
 	var matches []tib.DiskDescriptor
 	for _, d := range parts {
@@ -177,9 +165,9 @@ func (p partitionFlag) resolveFrom(parts []tib.DiskDescriptor, markUnsupported b
 	case 1:
 		return matches[0].Partition, nil
 	case 0:
-		return 0, fmt.Errorf("no partition %s; available partitions:%s", p.drive, formatPartitionLines(parts, markUnsupported))
+		return 0, fmt.Errorf("no partition %s; available partitions:%s", p.drive, formatVolumeLines(parts))
 	default:
-		return 0, fmt.Errorf("multiple partitions have drive letter %s; pass -partition with a number:%s", p.drive, formatPartitionLines(matches, markUnsupported))
+		return 0, fmt.Errorf("multiple partitions have drive letter %s; pass -partition with a number:%s", p.drive, formatVolumeLines(matches))
 	}
 }
 
@@ -538,9 +526,11 @@ func (f *commandFlags) openSnapshotWith(ctx context.Context, path string, snapsh
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := preCheck(arch); err != nil {
-		arch.Close()
-		return nil, nil, err
+	if preCheck != nil {
+		if err := preCheck(arch); err != nil {
+			arch.Close()
+			return nil, nil, err
+		}
 	}
 	pw, err := f.resolvePassword(ctx)
 	if err != nil {
@@ -568,13 +558,8 @@ func (f *commandFlags) openSnapshotWith(ctx context.Context, path string, snapsh
 	return arch, snap, nil
 }
 
-func (f *commandFlags) openSnapshot(ctx context.Context, path string, snapshotNum int, hasPart bool) (tib.Archive, tib.Snapshot, error) {
-	return f.openSnapshotWith(ctx, path, snapshotNum, false, func(arch tib.Archive) error {
-		if hasPart && tib.IsFileSnapshot(arch, snapshotNum) {
-			return errors.New("-partition applies only to disk images, and this is a file-level backup")
-		}
-		return nil
-	})
+func (f *commandFlags) openSnapshot(ctx context.Context, path string, snapshotNum int) (tib.Archive, tib.Snapshot, error) {
+	return f.openSnapshotWith(ctx, path, snapshotNum, false, nil)
 }
 
 func (f *commandFlags) openDiskSnapshot(ctx context.Context, path string, snapshotNum, diskNum int) (tib.Archive, tib.DiskSnapshot, error) {
@@ -647,19 +632,16 @@ var errPartialRebuild = errors.New("the image is incomplete")
 var errReported = errors.New("")
 
 func (a *app) finishMatched(patterns *tib.Patterns, failed *readErrors) error {
-	unmatched := patterns.Unmatched()
-	if len(unmatched) == 0 {
+	misses := patterns.Misses()
+	if len(misses) == 0 {
 		return failed.err()
 	}
 	suffix := ""
 	if patterns.DirErrors() {
 		suffix = " (some folders could not be read)"
 	}
-	for _, pat := range unmatched {
-		fmt.Fprintf(a.stderr, "untib: no paths match \"%s\"%s\n", printable(pat), suffix)
-		if hint := patterns.Hint(pat); hint != "" {
-			fmt.Fprintf(a.stderr, "  %s\n", printable(hint))
-		}
+	for _, msg := range misses {
+		fmt.Fprintf(a.stderr, "untib: %s%s\n", printable(msg), suffix)
 	}
 	if err := failed.err(); err != nil {
 		return err
@@ -675,28 +657,19 @@ func quoteArg(s string) string {
 	return s
 }
 
-// describeChoices adds the disks or partitions to an error that asks for one.
+// describeChoices adds the disks to an error that asks for one.
 func describeChoices(err error) error {
-	var choosePart *tib.ErrNoPartitionChosen
 	var chooseDisk *tib.ErrNoDiskChosen
-	switch {
-	case errors.As(err, &choosePart):
-		return fmt.Errorf("%w:%s", err, formatPartitionLines(choosePart.Partitions, true))
-	case errors.As(err, &chooseDisk):
-		var b strings.Builder
-		for _, d := range chooseDisk.Disks {
-			b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
-		}
-		return fmt.Errorf("%w:%s", err, b.String())
-	default:
-		return err
+	if errors.As(err, &chooseDisk) {
+		return fmt.Errorf("%w:%s", err, formatVolumeLines(chooseDisk.Disks))
 	}
+	return err
 }
 
 func describePartitionError(err error, archive string, snapshotNum int) error {
 	var unsup *tib.ErrUnsupportedPartitionFS
 	if !errors.As(err, &unsup) {
-		return describeChoices(err)
+		return err
 	}
 	label := ""
 	if unsup.FSType != "" {
@@ -713,15 +686,15 @@ func describePartitionError(err error, archive string, snapshotNum int) error {
 		unsup.Partition, label, flagStr, archArg, unsup.Partition, flagStr, archArg)
 }
 
-const partitionUsage = "partition number from 1 or drive letter (e.g. C:), for a disk image (default: the only one)"
-
 const patternHelp = `
-Patterns match whole path components, ignoring case, with / as the separator.
-* and ? match within one name; ** matches zero or more folders. Quote wildcards
-so the shell does not expand them. A folder matches everything inside it, and /
-means the root. A leading / anchors to the path as 'untib list' prints it (Linux
-.tibx backups start with a device such as sda1/ and Windows file-level backups
-with a drive letter such as C:/; omit the leading / to match at any depth).
+Patterns are paths from the top, ignoring case, with / as the separator
+(a leading / is optional). * and ? match within one name; ** matches zero or
+more folders. Quote wildcards so the shell does not expand them.
+
+On disk images, partitions are the top-level folders (such as C: or
+partition-4). 'list' with no pattern shows the top level, opens a folder only
+when named exactly, and prints just what a wildcard matches. 'extract' takes
+everything inside any folder it matches, or everything with no pattern.
 `
 
 type boolFlag interface {
@@ -902,12 +875,9 @@ func (a *app) cmdVerify(ctx context.Context, args []string) error {
 func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	fs := a.newFlagSet("list", "<archive> [pattern...]")
 	fs.notes = patternHelp
-	var snapshotNum, depth, limit int
-	var part partitionFlag
+	var snapshotNum, limit int
 	var exactBytes bool
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
-	fs.Var(&part, "partition", partitionUsage)
-	fs.intMinVar(&depth, "depth", 0, 1, "list at most this many levels below each anchored folder, or below / (default: no limit)")
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after this many entries (0 = no limit)")
 	fs.BoolVar(&exactBytes, "bytes", false, "show exact file sizes in bytes")
 
@@ -920,16 +890,11 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
-	arch, snap, err := fs.openSnapshot(ctx, pos[0], snapshotNum, part.set)
+	arch, snap, err := fs.openSnapshot(ctx, pos[0], snapshotNum)
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
-
-	partNum, err := part.resolve(snap, true)
-	if err != nil {
-		return err
-	}
 
 	width := 10
 	if exactBytes {
@@ -944,10 +909,8 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 	count := 0
 	failed := readErrors{app: a}
 	for item, err := range snap.List(ctx, tib.ListOptions{
-		Partition: partNum,
-		Patterns:  patterns,
-		Depth:     depth,
-		OnError:   failed.report,
+		Patterns: patterns,
+		OnError:  failed.report,
 	}) {
 		if err != nil {
 			return describePartitionError(err, pos[0], snapshotNum)
@@ -963,7 +926,11 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 				sizeStr = formatSize(item.Size)
 			}
 		}
-		fmt.Fprintf(out, "%-4s %*s %s %s\n", item.Kind, width, sizeStr, formatListTimestamp(item.Time, item.TimeNoZone), printable(item.Path))
+		col3 := formatListTimestamp(item.Time, item.TimeNoZone)
+		if item.FSType != "" {
+			col3 = fmt.Sprintf("%-20s", printable(item.FSType))
+		}
+		fmt.Fprintf(out, "%-4s %*s %s %s\n", item.Kind, width, sizeStr, col3, printable(item.Path))
 		count++
 		if limit > 0 && count >= limit {
 			return failed.err()
@@ -979,12 +946,10 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("extract", "<archive> [pattern...] -d <folder>")
 	fs.notes = patternHelp
 	var snapshotNum, limit int
-	var part partitionFlag
 	var dest string
 	fs.StringVar(&dest, "d", "", "extract into this `folder`, creating it if needed (required)")
 	var verbose bool
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
-	fs.Var(&part, "partition", partitionUsage)
 	fs.intMinVar(&limit, "limit", 0, 0, "stop after extracting this many files (0 = no limit)")
 	fs.BoolVar(&verbose, "v", false, "print each extracted path, existing file, skipped alternate data stream, and skipped extended attribute")
 
@@ -1006,24 +971,18 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		return err
 	}
 
-	arch, snap, err := fs.openSnapshot(ctx, pos[0], snapshotNum, part.set)
+	arch, snap, err := fs.openSnapshot(ctx, pos[0], snapshotNum)
 	if err != nil {
 		return err
 	}
 	defer arch.Close()
 
-	partNum, err := part.resolve(snap, true)
-	if err != nil {
-		return err
-	}
-
 	failed := readErrors{app: a}
 	opts := tib.ExtractOptions{
-		Dest:      dest,
-		Partition: partNum,
-		Patterns:  patterns,
-		Limit:     limit,
-		OnError:   failed.report,
+		Dest:     dest,
+		Patterns: patterns,
+		Limit:    limit,
+		OnError:  failed.report,
 		OnSkip: func(path, reason string) {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
 		},
@@ -1060,7 +1019,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	showCount()
 	sum, err := snap.Extract(ctx, opts)
 	status.stop()
-	if err != nil && sum == (tib.ExtractSummary{Subdir: sum.Subdir}) {
+	if err != nil && sum == (tib.ExtractSummary{}) {
 		return describePartitionError(err, pos[0], snapshotNum)
 	}
 	if sum.Existing > 0 {
@@ -1085,12 +1044,9 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if sum.Failed > 0 {
 		fmt.Fprintf(a.stdout, ", failed: %d", sum.Failed)
 	}
-	if sum.Subdir != "" && (sum.Extracted > 0 || sum.Existing > 0) {
-		fmt.Fprintf(a.stdout, " (in %s)", printable(filepath.Join(dest, sum.Subdir)))
-	}
 	fmt.Fprintln(a.stdout)
 	if err != nil {
-		return err
+		return describePartitionError(err, pos[0], snapshotNum)
 	}
 	if limit > 0 && sum.Extracted >= limit {
 		if err := failed.err(); err != nil {
@@ -1161,7 +1117,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 			return err
 		}
 		defer arch.Close()
-		partNum, err := part.resolve(ds, false)
+		partNum, err := part.resolveFrom(ds.Partitions())
 		if err != nil {
 			return err
 		}
@@ -1202,7 +1158,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	}
 	defer arch.Close()
 
-	partNum, err := part.resolve(ds, false)
+	partNum, err := part.resolveFrom(ds.Partitions())
 	if err != nil {
 		return err
 	}

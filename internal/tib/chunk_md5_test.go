@@ -42,7 +42,7 @@ func TestDetectMovedBlock(t *testing.T) {
 	}
 	_, err = disk.ReadAt(make([]byte, 512), 0)
 	wantMismatch("ReadAt", err)
-	_, err = sl.Extract(t.Context(), ExtractOptions{Partition: 1, Dest: t.TempDir()})
+	_, err = sl.Extract(t.Context(), ExtractOptions{Dest: t.TempDir(), Patterns: mustPatterns(t, "C:")})
 	wantMismatch("Extract", err)
 }
 

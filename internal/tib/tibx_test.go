@@ -729,7 +729,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		var xattrs []string
 		sum, err := sl.Extract(t.Context(), ExtractOptions{
 			Dest:     dest,
-			Patterns: mustPatterns(t, `back\slash.txt`),
+			Patterns: mustPatterns(t, `**/back\slash.txt`),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, path+":"+name)
 			},
@@ -755,7 +755,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		// Extract xattr-small.txt and verify skipped xattr reporting + resume skip.
 		sum2, err := sl.Extract(t.Context(), ExtractOptions{
 			Dest:     dest,
-			Patterns: mustPatterns(t, "xattr-small.txt"),
+			Patterns: mustPatterns(t, "**/xattr-small.txt"),
 			OnXattr: func(path, name string) {
 				xattrs = append(xattrs, path+":"+name)
 			},
@@ -769,7 +769,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		// Re-extracting skips existing file.
 		sum3, err := sl.Extract(t.Context(), ExtractOptions{
 			Dest:     dest,
-			Patterns: mustPatterns(t, "xattr-small.txt"),
+			Patterns: mustPatterns(t, "**/xattr-small.txt"),
 		})
 		if err != nil || sum3.Extracted != 0 || sum3.Skipped != 1 {
 			t.Fatalf("resume extract: sum=%+v err=%v", sum3, err)
@@ -819,7 +819,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		files, _ := resolveTibxFileItems(macItems)
 		sl := &tibxFileSlice{files: files}
 		var all []ListItem
-		for item, err := range sl.List(t.Context(), ListOptions{}) {
+		for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**")}) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -872,7 +872,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 		var streams []string
 		sum, err := openSlice(t, arch, SnapshotOptions{Number: 1}).Extract(t.Context(), ExtractOptions{
 			Dest:     t.TempDir(),
-			Patterns: mustPatterns(t, "ads/"),
+			Patterns: mustPatterns(t, "**/ads/"),
 			OnNamedStream: func(path, name string) {
 				streams = append(streams, path+"|"+name)
 			},
@@ -1133,15 +1133,21 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 			t.Fatalf("expected no disk 3 error, got: %v", err)
 		}
 
-		// List and Extract need a choice of partition.
-		var choose *ErrNoPartitionChosen
-		for _, err := range sl.List(t.Context(), ListOptions{}) {
-			if !errors.As(err, &choose) || len(choose.Partitions) != 4 {
-				t.Fatalf("List = %v, want ErrNoPartitionChosen", err)
+		// List with no pattern returns top-level partitions; Extract extracts all supported partitions and warns on unsupported ones.
+		var partPaths []string
+		for item, err := range sl.List(t.Context(), ListOptions{}) {
+			if err != nil {
+				t.Fatalf("List: %v", err)
 			}
+			partPaths = append(partPaths, item.Path)
 		}
-		if _, err := sl.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); !errors.As(err, &choose) {
-			t.Fatalf("Extract = %v, want ErrNoPartitionChosen", err)
+		if !slices.Equal(partPaths, []string{"C:", "D:", "E:", "partition-4"}) {
+			t.Fatalf("List top-level partitions = %q", partPaths)
+		}
+		var extWarns []string
+		slWarn := openSlice(t, arch, SnapshotOptions{Warn: func(msg string) { extWarns = append(extWarns, msg) }})
+		if sum, err := slWarn.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); err != nil || sum.Extracted == 0 || len(extWarns) != 1 || !strings.Contains(extWarns[0], "partition-4") {
+			t.Fatalf("Extract two-disks = (%+v, %v), warns=%q", sum, err, extWarns)
 		}
 
 		// -map-offset/-map-end rejected cleanly on .tibx.
@@ -1186,7 +1192,7 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 			dest := t.TempDir()
 			sum, err := sl.Extract(t.Context(), ExtractOptions{
 				Dest:     dest,
-				Patterns: mustPatterns(t, "evolving.txt"),
+				Patterns: mustPatterns(t, "**/evolving.txt"),
 			})
 			if err != nil || sum.Extracted != 1 {
 				t.Fatalf("slice %d Extract(evolving.txt) = (%+v, %v)", sl.Number(), sum, err)

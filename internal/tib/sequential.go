@@ -508,10 +508,6 @@ func (a *sequentialArchive) Info(opts InfoOptions) (*InfoReport, error) {
 
 func (s *sequentialSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListItem, error] {
 	return func(yield func(ListItem, error) bool) {
-		if err := rejectPartition(opts.Partition); err != nil {
-			yield(ListItem{}, err)
-			return
-		}
 		if err := ctx.Err(); err != nil {
 			yield(ListItem{}, err)
 			return
@@ -751,9 +747,6 @@ func extractSeqSnapshot(ctx context.Context, volumes []volume4468, sections []se
 }
 
 func (s *sequentialSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSummary, error) {
-	if err := rejectPartition(opts.Partition); err != nil {
-		return ExtractSummary{}, err
-	}
 	if err := ctx.Err(); err != nil {
 		return ExtractSummary{}, err
 	}
