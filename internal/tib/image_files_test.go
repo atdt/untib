@@ -510,7 +510,9 @@ func TestChunkCache(t *testing.T) {
 		// Entries of a map can share a stored chunk.
 		for _, m := range []*ChunkMap{layer.m, plain.layout.layers[i].src.(*chunkMapLayer).m} {
 			for j := 1; j < len(m.Chunks); j += 2 {
-				m.Chunks[j].Offset, m.Chunks[j].Size = m.Chunks[j-1].Offset, m.Chunks[j-1].Size
+				block := m.Chunks[j].Block
+				m.Chunks[j] = m.Chunks[j-1]
+				m.Chunks[j].Block = block
 			}
 		}
 	}

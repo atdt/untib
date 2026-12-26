@@ -131,17 +131,17 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 				t.Fatalf("Verify err = %v, want substring %q", err, tc.wantInErr)
 			}
 
-			// Rebuild must fail and leave neither output nor partial file behind.
-			outImg := filepath.Join(t.TempDir(), "rebuilt.img")
-			_, err = openDiskSlice(t, arch, SliceOptions{}).Rebuild(context.Background(), RebuildOptions{
-				Output: outImg,
-				Jobs:   2,
-			})
-			if err == nil || !strings.Contains(err.Error(), tc.wantInErr) {
-				t.Fatalf("Rebuild err = %v, want substring %q", err, tc.wantInErr)
+			want, got, warns := rebuildDamaged(t, tc.fixture, vol, RebuildOptions{Jobs: 2})
+			if !strings.Contains(warns[0], tc.wantInErr) {
+				t.Errorf("Rebuild warnings %q, want the first to contain %q", warns, tc.wantInErr)
 			}
-			assertNotExist(t, outImg)
-			assertNoTempFiles(t, filepath.Dir(outImg))
+			// Only the checksum is damaged, but a second warning means that a
+			// repair was skipped.
+			for i := range want {
+				if got[i] != want[i] && (got[i] != 0 || len(warns) == 1) {
+					t.Fatalf("byte %d differs", i)
+				}
+			}
 		})
 	}
 }

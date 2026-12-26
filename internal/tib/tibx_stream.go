@@ -349,7 +349,7 @@ func writeZeroRange(w io.WriterAt, outOffset, start, end int64) error {
 	return nil
 }
 
-func (s *tibxStream) writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress) error {
+func (s *tibxStream) writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress, damaged damageFunc) error {
 	if !dst.skipZero {
 		// Base disk layer wrote into this partition's area: explicitly zero any
 		// gaps (holes or tail beyond s.size) not covered by s.runs.
@@ -378,19 +378,22 @@ func (s *tibxStream) writeTo(ctx context.Context, dst layerWriteTarget, jobs int
 	}
 	return parallelDo(ctx, len(work), jobs, func(i int) error {
 		w := work[i]
-		seg, err := s.store.readSegment(w.segID)
-		if err != nil {
-			return err
-		}
+		seg, segErr := s.store.readSegment(w.segID)
 		for _, r := range w.runs {
 			if r.start >= dst.size {
 				continue
 			}
-			data, err := r.sliceFrom(seg)
-			if err != nil {
-				return err
-			}
 			n := min(r.length, dst.size-r.start)
+			data, err := r.sliceFrom(seg)
+			if err := cmp.Or(segErr, err); err != nil {
+				damaged(r.start, r.start+n, err)
+				if !dst.skipZero {
+					if err := writeZeroRange(dst.w, dst.outOffset, r.start, r.start+n); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if err := writeSparse(dst, r.start, data[:n], tibxPageSize); err != nil {
 				return err
 			}

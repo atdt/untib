@@ -22,7 +22,7 @@ func (m memLayer) readInto(dst []byte, off int64) error {
 
 func (m memLayer) rebuildStats() (int, int64) { return 1, int64(len(m)) }
 
-func (m memLayer) writeTo(_ context.Context, dst layerWriteTarget, _ int, _ *rebuildProgress) error {
+func (m memLayer) writeTo(_ context.Context, dst layerWriteTarget, _ int, _ *rebuildProgress, _ damageFunc) error {
 	_, err := dst.w.WriteAt(m, dst.outOffset)
 	return err
 }

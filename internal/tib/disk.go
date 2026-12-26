@@ -21,8 +21,10 @@ type diskLayerSource interface {
 	readInto(dst []byte, layOff int64) error
 	// rebuildStats returns the unit count and stored byte count for progress.
 	rebuildStats() (units int, storedBytes int64)
-	// writeTo writes the layer's data to dst using up to jobs workers.
-	writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress) error
+	// writeTo writes the layer's data to dst using up to jobs workers. It
+	// reports damaged data to damaged, which it can call concurrently, and
+	// continues.
+	writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress, damaged damageFunc) error
 }
 
 type chunkMapLayer struct {
@@ -158,8 +160,8 @@ func (l *chunkMapLayer) rebuildStats() (int, int64) {
 	return len(l.m.Chunks), totalBytes
 }
 
-func (l *chunkMapLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress) error {
-	return writeChunks(ctx, l.r, l.m, dst, jobs, progress)
+func (l *chunkMapLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs int, progress *rebuildProgress, damaged damageFunc) error {
+	return writeChunks(ctx, l.r, l.m, dst, jobs, progress, damaged)
 }
 
 type diskImage interface {

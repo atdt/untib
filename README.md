@@ -69,6 +69,13 @@ List and extract files from the image with `7z`, or mount it with
 7z x -orecovered data.img
 ```
 
+If part of the backup is damaged, `rebuild` recovers what it can. It
+warns about each range of bytes that can be missing or wrong, counted
+from the start of the partition or disk named in the warning. It also
+warns if it can't restore filesystem or partition structures elsewhere in
+the image. After any of these warnings, it exits with status 3. Use
+`untib verify` to check a backup without rebuilding it.
+
 Mount rebuilt ext2, ext3 and ext4 images read-only. They can have zeroed
 block bitmaps, so writing to one can overwrite existing files. If you
 need to write to it, make a copy of the partition image and run

@@ -255,6 +255,9 @@ func (a *app) run(ctx context.Context, args []string) int {
 			return 1
 		}
 		fmt.Fprintf(a.stderr, "untib: %s\n", printableLines(err.Error()))
+		if errors.Is(err, errPartialRebuild) {
+			return 3
+		}
 		return 1
 	}
 	return 0
@@ -543,6 +546,8 @@ func (r *readErrors) err() error {
 	}
 	return fmt.Errorf("%d files or folders could not be processed completely", r.count)
 }
+
+var errPartialRebuild = errors.New("the image is incomplete")
 
 // errReported indicates the command already printed its error lines to stderr.
 var errReported = errors.New("")
@@ -1035,6 +1040,9 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		}
 	}
 	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))
+	if sum.Problems > 0 {
+		return fmt.Errorf("%w; see the warnings above (problems: %d)", errPartialRebuild, sum.Problems)
+	}
 	return nil
 }
 

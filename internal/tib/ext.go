@@ -41,7 +41,9 @@ func findExtInodeBitmaps(r io.ReaderAt, layers []diskLayer, warn WarnFunc) []ext
 		}
 		found, err := volumeInodeBitmaps(r, l)
 		if err != nil {
-			warnf(warn, "cannot restore inode bitmaps of volume at offset %d: %v", l.offset, err)
+			if l.mayBe("ext") {
+				warnf(warn, "cannot restore inode bitmaps of %s: %v", l.name(), err)
+			}
 			continue
 		}
 		out = append(out, found...)

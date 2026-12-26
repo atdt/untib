@@ -44,6 +44,29 @@ func runCLI(stdin string, env map[string]string, args ...string) (int, string, s
 	return code, out.String(), errBuf.String()
 }
 
+func TestRebuildDamagedStatus(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "fixtures", "windows-gpt-disk.tib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Partition 1's first chunk, after the 32-byte volume header.
+	clear(data[32+1000 : 32+1100])
+	dir := t.TempDir()
+	vol, img := filepath.Join(dir, "damaged.tib"), filepath.Join(dir, "out.img")
+	if err := os.WriteFile(vol, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI("", nil, "rebuild", vol, img)
+	if code != 3 || !strings.Contains(out, "wrote ") ||
+		!strings.Contains(errOut, "warning: partition 1, bytes 0-262143: ") ||
+		!strings.Contains(errOut, "untib: the image is incomplete; see the warnings above (problems: 1)") {
+		t.Errorf("rebuild = %d, %q, %q", code, out, errOut)
+	}
+	if code, _, _ := runCLI("", nil, "verify", vol); code != 1 {
+		t.Errorf("verify = %d, want 1", code)
+	}
+}
+
 func TestVersionAndUsage(t *testing.T) {
 	code, out, _ := runCLI("", nil, "--version")
 	if code != 0 || !strings.HasPrefix(out, "untib ") {

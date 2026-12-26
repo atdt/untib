@@ -288,9 +288,10 @@ type RebuildOptions struct {
 
 // RebuildSummary reports the rebuilt image's logical size and non-zero bytes written.
 type RebuildSummary struct {
-	Output  string
-	Size    int64
-	Written int64
+	Output   string
+	Size     int64
+	Written  int64
+	Problems int // warnings about missing or wrong data
 }
 
 // VerifyOptions controls archive verification.

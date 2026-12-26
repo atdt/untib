@@ -57,7 +57,9 @@ func findFATMirrors(r io.ReaderAt, layers []diskLayer, warn WarnFunc) []fatMirro
 	for _, l := range layers {
 		found, err := volumeFATMirrors(r, l)
 		if err != nil {
-			warnf(warn, "cannot check FAT copies of volume at offset %d: %v", l.offset, err)
+			if l.mayBe("FAT") {
+				warnf(warn, "cannot check FAT copies of %s: %v", l.name(), err)
+			}
 			continue
 		}
 		out = append(out, found...)
@@ -114,19 +116,21 @@ func readsAsZeros(r io.ReaderAt, off, size int64) (bool, error) {
 	return true, nil
 }
 
-// restoreFATMirrors copies the first FAT over each omitted copy.
-func restoreFATMirrors(rw readWriterAt, layers []diskLayer, warn WarnFunc) error {
-	for _, m := range findFATMirrors(rw, layers, warn) {
+// copyFATMirrors copies the first FAT over each omitted copy. It warns if it
+// cannot read the first FAT.
+func copyFATMirrors(r io.ReaderAt, w io.WriterAt, mirrors []fatMirror, warn WarnFunc) error {
+	for _, m := range mirrors {
 		buf := make([]byte, min(m.size, fatCopyBytes))
 		for pos := int64(0); pos < m.size; pos += int64(len(buf)) {
 			b := buf[:min(int64(len(buf)), m.size-pos)]
-			if err := readFullAt(rw, b, m.src+pos); err != nil {
-				return err
+			if err := readFullAt(r, b, m.src+pos); err != nil {
+				warnf(warn, "cannot restore FAT copy at offset %d: %v", m.dst, err)
+				break
 			}
 			if isAllZero(b) {
 				continue
 			}
-			if _, err := rw.WriteAt(b, m.dst+pos); err != nil {
+			if _, err := w.WriteAt(b, m.dst+pos); err != nil {
 				return err
 			}
 		}

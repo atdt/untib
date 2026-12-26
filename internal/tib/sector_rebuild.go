@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -312,6 +313,9 @@ type layerWriteTarget struct {
 	skipZero  bool
 }
 
+// damageFunc receives the bytes of a layer that damage can affect.
+type damageFunc func(start, end int64, err error)
+
 type rebuildProgress struct {
 	fn         ProgressFunc
 	total      int
@@ -408,7 +412,8 @@ func writeBlockRun(dst layerWriteTarget, m *ChunkMap, startBlock uint64, runData
 	return writeSparse(dst, pos, data, m.BlockSize)
 }
 
-func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst layerWriteTarget, jobs int, progress *rebuildProgress) error {
+// writeChunks writes what it can decode of a damaged chunk.
+func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst layerWriteTarget, jobs int, progress *rebuildProgress, damaged damageFunc) error {
 	if len(m.Chunks) == 0 {
 		return nil
 	}
@@ -423,7 +428,23 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst layerWrite
 		c := m.Chunks[i]
 		bufs := decodeBufPool.Get().(*decodeBuffers)
 		defer decodeBufPool.Put(bufs)
-		_, err := decodeChunk(r, c, m, bufs, func(absBlock uint64, data []byte) error {
+		bitmap, data, damage := unpackChunk(r, c, m, bufs)
+		bs := int64(m.BlockSize)
+		next := c.Block + uint64(m.PerChunk)
+		if m.Indexed && i+1 < len(m.Chunks) {
+			next = m.Chunks[i+1].Block
+		} else if m.Indexed {
+			next = uint64((dst.size+m.ByteOffset)/bs) + 1
+		}
+		if damage != nil {
+			start, end := max(int64(c.Block)*bs-m.ByteOffset, 0), min(int64(next)*bs-m.ByteOffset, dst.size)
+			damaged(start, end, fmt.Errorf("chunk at 0x%x: %w", c.Offset, damage))
+		}
+		err := emitBlocks(c, m, bitmap, data, func(absBlock uint64, data []byte) error {
+			// A damaged index can point anywhere in the image.
+			if damage != nil && (absBlock < c.Block || absBlock >= next) {
+				return nil
+			}
 			return writeBlockRun(dst, m, absBlock, data)
 		})
 		if err != nil {
@@ -436,12 +457,26 @@ func writeChunks(ctx context.Context, r io.ReaderAt, m *ChunkMap, dst layerWrite
 
 // diskLayer is one data layer placed at a byte offset in the virtual disk.
 type diskLayer struct {
+	desc   DiskDescriptor
 	offset int64
 	size   int64
 	src    diskLayerSource
 	// inodeBitmap reads the ext inode bitmaps stored apart from src. It can
 	// be nil or return no data.
 	inodeBitmap func() ([]byte, error)
+}
+
+func (l diskLayer) name() string {
+	if l.desc.Partition > 0 {
+		return fmt.Sprintf("partition %d", l.desc.Partition)
+	}
+	return l.desc.Kind
+}
+
+// mayBe reports whether the recorded filesystem type allows a type that starts
+// with prefix.
+func (l diskLayer) mayBe(prefix string) bool {
+	return l.desc.FSType == "" || l.desc.FSType == "unrecognized" || strings.HasPrefix(l.desc.FSType, prefix)
 }
 
 // diskLayout holds the resolved image geometry and layers in rebuild order
@@ -475,6 +510,7 @@ func resolveImageSize(recorded int64, hasRecorded bool, override *int64) (int64,
 type sectorDiskImage struct {
 	reader io.ReaderAt
 	maps   []SliceMap
+	warn   WarnFunc
 }
 
 func (d *sectorDiskImage) partitions() []DiskDescriptor {
@@ -496,26 +532,41 @@ func (d *sectorDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) 
 	if err != nil {
 		return diskLayout{}, err
 	}
-	return planSectorLayout(d.reader, base, parts, partNum, sizeOverride)
+	return planSectorLayout(d.reader, base, parts, sizeOverride, d.warn)
 }
 
 func planSectorLayout(
 	r io.ReaderAt,
 	base SliceMap,
 	parts []SliceMap,
-	partition int,
 	sizeOverride *int64,
+	warn WarnFunc,
 ) (diskLayout, error) {
 	size, err := resolveImageSize(base.Size, base.HasSize, sizeOverride)
 	if err != nil {
 		return diskLayout{}, err
 	}
 
-	m, err := loadChunkMap(r, base.MapOffset, base.MapEnd)
-	if err != nil {
-		return diskLayout{}, err
+	var layers []diskLayer
+	addLayer := func(sm SliceMap, offset, size int64) (*ChunkMap, error) {
+		m, err := loadChunkMap(r, sm.MapOffset, sm.MapEnd)
+		if err != nil {
+			return nil, err
+		}
+		if err := sm.setChunkMD5s(r, m, warn); err != nil {
+			warnf(warn, "not checking chunk MD5s: %v", err)
+		}
+		layers = append(layers, diskLayer{
+			desc:        sm.DiskDescriptor,
+			offset:      offset,
+			size:        size,
+			src:         newChunkMapLayer(r, m, size),
+			inodeBitmap: sm.inodeBitmapReader(r),
+		})
+		return m, checkChunks(m, size, sm.Partition)
 	}
-	if err := checkChunks(m, size, partition); err != nil {
+	m, err := addLayer(base, 0, size)
+	if err != nil {
 		return diskLayout{}, err
 	}
 	var sectorSize int64
@@ -530,22 +581,10 @@ func planSectorLayout(
 		return diskLayout{}, err
 	}
 
-	layers := make([]diskLayer, 0, 1+len(placed))
-	layers = append(layers, diskLayer{offset: 0, size: size, src: newChunkMapLayer(r, m, size), inodeBitmap: base.inodeBitmapReader(r)})
 	for _, item := range placed {
-		pm, err := loadChunkMap(r, item.part.MapOffset, item.part.MapEnd)
-		if err != nil {
+		if _, err := addLayer(item.part, item.offset, item.part.Size); err != nil {
 			return diskLayout{}, err
 		}
-		if err := checkChunks(pm, item.part.Size, item.part.Partition); err != nil {
-			return diskLayout{}, err
-		}
-		layers = append(layers, diskLayer{
-			offset:      item.offset,
-			size:        item.part.Size,
-			src:         newChunkMapLayer(r, pm, item.part.Size),
-			inodeBitmap: item.part.inodeBitmapReader(r),
-		})
 	}
 	return diskLayout{
 		size:       size,
@@ -564,6 +603,21 @@ func (c *countingReadWriterAt) WriteAt(p []byte, off int64) (int, error) {
 	n, err := c.readWriterAt.WriteAt(p, off)
 	c.written.Add(int64(n))
 	return n, err
+}
+
+// intactReader fails reads that include damaged bytes.
+type intactReader struct {
+	io.ReaderAt
+	damaged []MapRange
+}
+
+func (r intactReader) ReadAt(p []byte, off int64) (int, error) {
+	for _, d := range r.damaged {
+		if off < d.End && off+int64(len(p)) > d.Offset {
+			return 0, errors.New("the data needed for this is damaged")
+		}
+	}
+	return r.ReaderAt.ReadAt(p, off)
 }
 
 type overlapTracker struct {
@@ -616,6 +670,14 @@ func rebuildDiskLayout(
 	}
 	cw := &countingReadWriterAt{readWriterAt: f}
 	prog := newRebuildProgress(opts.Progress, totalUnits, totalBytes)
+	var damageMu sync.Mutex
+	damagedRanges := make([][]MapRange, len(layout.layers))
+	damagedHead := false // the partition table or primary GPT header
+	problems := 0
+	problem := func(msg string) {
+		problems++
+		warnf(warn, "%s", msg)
+	}
 	partDirty := make([]atomic.Bool, max(0, len(layout.layers)-1))
 	for i, l := range layout.layers {
 		if err := ctx.Err(); err != nil {
@@ -628,29 +690,57 @@ func rebuildDiskLayout(
 		} else if i > 0 && partDirty[i-1].Load() {
 			skipZero = false
 		}
+		damaged := func(start, end int64, err error) {
+			if start >= end {
+				return
+			}
+			damageMu.Lock()
+			defer damageMu.Unlock()
+			damagedRanges[i] = append(damagedRanges[i], MapRange{l.offset + start, l.offset + end})
+			damagedHead = damagedHead || l.desc.Kind == "disk" && start < 2*layout.sectorSize
+			problem(fmt.Sprintf("%s, bytes %d-%d: data can be missing or wrong: %v", l.name(), start, end-1, err))
+		}
 		dst := layerWriteTarget{w: w, outOffset: l.offset, size: l.size, skipZero: skipZero}
-		if err := l.src.writeTo(ctx, dst, opts.Jobs, prog); err != nil {
+		if err := l.src.writeTo(ctx, dst, opts.Jobs, prog, damaged); err != nil {
 			return RebuildSummary{}, err
 		}
 	}
-	if err := restoreFATMirrors(cw, layout.layers, warn); err != nil {
-		return RebuildSummary{}, err
-	}
-	for _, b := range findExtInodeBitmaps(cw, layout.layers, warn) {
-		if _, err := cw.WriteAt(b.block(), b.offset); err != nil {
+	for i, l := range layout.layers {
+		if len(damagedRanges[i]) > 0 && l.desc.Kind == "disk" && len(layout.layers) > 1 {
+			continue
+		}
+		// Damaged metadata could give wrong destinations.
+		r := intactReader{cw, damagedRanges[i]}
+		if err := copyFATMirrors(r, cw, findFATMirrors(r, []diskLayer{l}, problem), problem); err != nil {
 			return RebuildSummary{}, err
+		}
+		for _, b := range findExtInodeBitmaps(r, []diskLayer{l}, problem) {
+			if _, err := cw.WriteAt(b.block(), b.offset); err != nil {
+				return RebuildSummary{}, err
+			}
 		}
 	}
 	if layout.wantGPT {
-		warnMissingPartitionTable(cw, layout, warn)
-		if err := restoreBackupGPT(cw, layout.sectorSize, layout.size, warn); err != nil {
+		if !damagedHead {
+			warnMissingPartitionTable(cw, layout, warn)
+		}
+		before := problems
+		// The CRCs in the primary GPT detect damage.
+		if err := restoreBackupGPT(cw, layout.sectorSize, layout.size, problem); err != nil {
 			return RebuildSummary{}, err
+		}
+		if damagedHead && problems == before {
+			if missing, err := readsAsZeros(cw, layout.size-layout.sectorSize, layout.sectorSize); err != nil {
+				return RebuildSummary{}, err
+			} else if missing {
+				problem("disk: the secondary GPT at the end of the disk can be missing")
+			}
 		}
 	}
 	if err := af.commit(); err != nil {
 		return RebuildSummary{}, err
 	}
-	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load()}, nil
+	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load(), Problems: problems}, nil
 }
 
 type diskSource struct {
@@ -708,8 +798,8 @@ func RebuildRawDisk(ctx context.Context, path string, mr MapRange, pw PasswordFu
 		return RebuildSummary{}, err
 	}
 	defer src.Close()
-	base := SliceMap{DiskDescriptor: DiskDescriptor{Kind: "raw"}, MapOffset: mr.Offset, MapEnd: mr.End}
-	layout, err := planSectorLayout(src.reader, base, nil, 0, opts.Size)
+	base := SliceMap{DiskDescriptor: DiskDescriptor{Kind: "image"}, MapOffset: mr.Offset, MapEnd: mr.End}
+	layout, err := planSectorLayout(src.reader, base, nil, opts.Size, warn)
 	if err != nil {
 		return RebuildSummary{}, err
 	}

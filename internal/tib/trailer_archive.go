@@ -575,7 +575,7 @@ func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, visibleNum int, o
 	return &diskSlice{
 		number: number,
 		warn:   opts.Warn,
-		image:  &sectorDiskImage{reader: loaded.reader, maps: sl.maps},
+		image:  &sectorDiskImage{reader: loaded.reader, maps: sl.maps, warn: opts.Warn},
 	}, nil
 }
 

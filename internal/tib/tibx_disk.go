@@ -255,6 +255,7 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 			return diskLayout{}, fmt.Errorf("%s: %w", chosen.entry.rawPath, err)
 		}
 		layers = append(layers, diskLayer{
+			desc:   chosen.desc,
 			offset: 0,
 			size:   diskSize,
 			src:    baseStream,
@@ -289,6 +290,7 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 			return diskLayout{}, fmt.Errorf("%s: %w", p.entry.rawPath, err)
 		}
 		layers = append(layers, diskLayer{
+			desc:        p.desc,
 			offset:      start,
 			size:        partSize,
 			src:         partStream,
@@ -349,6 +351,7 @@ func (d *tibxDiskImage) partLayout(part tibxPartItem, sizeOverride *int64) (disk
 		size:       size,
 		sectorSize: part.desc.SectorSize,
 		layers: []diskLayer{{
+			desc:        part.desc,
 			offset:      0,
 			size:        size,
 			src:         stream,

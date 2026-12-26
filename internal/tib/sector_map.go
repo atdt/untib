@@ -2,6 +2,7 @@ package tib
 
 import (
 	"bytes"
+	"cmp"
 	"compress/zlib"
 	"crypto/md5"
 	"encoding/binary"
@@ -205,6 +206,7 @@ func parseSliceDirectory(data []byte) ([]sectorSlice, error) {
 
 var errAdler32Mismatch = errors.New("Adler-32 mismatch")
 
+// checkAdler32 returns the data before the checksum even if they do not match.
 func checkAdler32(stored []byte) ([]byte, error) {
 	if len(stored) < 4 {
 		return nil, errAdler32Mismatch
@@ -212,7 +214,7 @@ func checkAdler32(stored []byte) ([]byte, error) {
 	data := stored[:len(stored)-4]
 	want := binary.LittleEndian.Uint32(stored[len(stored)-4:])
 	if adler32.Checksum(data) != want {
-		return nil, errAdler32Mismatch
+		return data, errAdler32Mismatch
 	}
 	return data, nil
 }
@@ -240,6 +242,7 @@ type zlibDecoder struct {
 
 var zlibDecoderPool = sync.Pool{New: func() any { return new(zlibDecoder) }}
 
+// inflateZlib returns the data it could decode along with any error.
 func inflateZlib(raw []byte, maxBytes int64, bufs *decodeBuffers) ([]byte, error) {
 	d := zlibDecoderPool.Get().(*zlibDecoder)
 	defer zlibDecoderPool.Put(d)
@@ -262,16 +265,10 @@ func (d *zlibDecoder) inflate(raw []byte, maxBytes int64, bufs *decodeBuffers) (
 	_, readErr := out.ReadFrom(io.LimitReader(d.zr, maxBytes+1))
 	bufs.out = out.Bytes()
 	closeErr := d.zr.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
 	if int64(len(bufs.out)) > maxBytes {
-		return nil, fmt.Errorf("%w (%d bytes)", errDecompressedLimit, maxBytes)
+		return bufs.out[:maxBytes], fmt.Errorf("%w (%d bytes)", errDecompressedLimit, maxBytes)
 	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	return bufs.out, nil
+	return bufs.out, cmp.Or(readErr, closeErr)
 }
 
 // loadChunkMap reads and decodes a chunk map spanning stream offsets [start, end) in r.
@@ -475,22 +472,16 @@ func decodeEntries(table []byte, n, width, perChunk int, indexed bool) ([]Chunk,
 	return chunks, nil
 }
 
-func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxBytes int64, bufs *decodeBuffers) ([]byte, error) {
-	if uncompressed {
-		data, err := checkAdler32(payload)
-		if err != nil {
-			return nil, fmt.Errorf("chunk at 0x%x: %w", offset, err)
-		}
-		if int64(len(data)) > maxBytes {
-			return nil, fmt.Errorf("chunk at 0x%x: %w (%d bytes)", offset, errDecompressedLimit, maxBytes)
-		}
-		return data, nil
+// decodeChunkPayload returns the data it could decode along with any error.
+func decodeChunkPayload(payload []byte, uncompressed bool, maxBytes int64, bufs *decodeBuffers) ([]byte, error) {
+	if !uncompressed {
+		return inflateZlib(payload, maxBytes, bufs)
 	}
-	data, err := inflateZlib(payload, maxBytes, bufs)
-	if err != nil {
-		return nil, fmt.Errorf("chunk at 0x%x: %w", offset, err)
+	data, err := checkAdler32(payload)
+	if int64(len(data)) > maxBytes {
+		return data[:maxBytes], fmt.Errorf("%w (%d bytes)", errDecompressedLimit, maxBytes)
 	}
-	return data, nil
+	return data, err
 }
 
 // decodeChunk reads and decodes one stored chunk, calling emit for each
@@ -498,80 +489,97 @@ func decodeChunkPayload(payload []byte, offset int64, uncompressed bool, maxByte
 // bytes. It returns the number of blocks in the chunk. The bytes passed to emit
 // may share memory with bufs.
 func decodeChunk(r io.ReaderAt, c Chunk, m *ChunkMap, bufs *decodeBuffers, emit func(absBlock uint64, data []byte) error) (int, error) {
+	bitmap, data, err := unpackChunk(r, c, m, bufs)
+	if err != nil {
+		return 0, fmt.Errorf("chunk at 0x%x: %w", c.Offset, err)
+	}
+	if emit != nil {
+		err = emitBlocks(c, m, bitmap, data, emit)
+	}
+	stride := m.BlockSize
+	if m.Indexed {
+		stride += 4
+	}
+	return len(data) / stride, err
+}
+
+// unpackChunk returns a chunk's presence bitmap (nil in an indexed map) and
+// uncompressed data. If the chunk is damaged, it returns an error with
+// whatever it could decode.
+func unpackChunk(r io.ReaderAt, c Chunk, m *ChunkMap, bufs *decodeBuffers) (bitmap, data []byte, err error) {
 	if c.Size < 0 || int64(c.Size) > defaultMaxRecordSize {
-		return 0, fmt.Errorf("chunk at 0x%x has invalid stored size %d", c.Offset, c.Size)
+		return nil, nil, fmt.Errorf("invalid stored size %d", c.Size)
 	}
 	raw := slices.Grow(bufs.stored[:0], c.Size)[:c.Size]
 	bufs.stored = raw
 	if err := readFullAt(r, raw, c.Offset); err != nil {
-		return 0, fmt.Errorf("chunk at 0x%x: %w", c.Offset, err)
+		return nil, nil, err
 	}
-	bs := m.BlockSize
 	if m.Indexed {
-		stride := 4 + bs
-		maxBytes := int64(m.PerChunk) * int64(stride)
-		data, err := decodeChunkPayload(raw, c.Offset, m.Uncompressed, maxBytes, bufs)
-		if err != nil {
-			return 0, err
+		stride := 4 + m.BlockSize
+		data, err := decodeChunkPayload(raw, m.Uncompressed, int64(m.PerChunk)*int64(stride), bufs)
+		if err == nil && len(data)%stride != 0 {
+			err = fmt.Errorf("%d bytes of %d-byte indexed blocks", len(data), stride)
 		}
-		if len(data)%stride != 0 {
-			return 0, fmt.Errorf("chunk at 0x%x holds %d bytes for %d-byte indexed blocks", c.Offset, len(data), stride)
-		}
-		high := c.Block &^ 0xFFFFFFFF
-		count := len(data) / stride
-		if emit != nil {
-			for off := 0; off < len(data); off += stride {
-				absBlock := high | uint64(binary.LittleEndian.Uint32(data[off:]))
-				if err := emit(absBlock, data[off+4:off+stride]); err != nil {
-					return 0, err
-				}
-			}
-		}
-		return count, nil
+		return nil, data, err
 	}
 
 	nb := (m.PerChunk + 7) / 8
 	if len(raw) < nb {
-		return 0, fmt.Errorf("chunk at 0x%x is smaller than its %d-byte bitmap", c.Offset, nb)
+		return nil, nil, fmt.Errorf("smaller than its %d-byte bitmap", nb)
 	}
-	bitmap := raw[:nb]
+	bitmap = raw[:nb]
 	present := 0
 	for b := range m.PerChunk {
 		if bitmap[b/8]&(1<<uint(b%8)) != 0 {
 			present++
 		}
 	}
-	data, err := decodeChunkPayload(raw[nb:], c.Offset, m.Uncompressed, int64(present)*int64(bs), bufs)
+	data, err = decodeChunkPayload(raw[nb:], m.Uncompressed, int64(present)*int64(m.BlockSize), bufs)
 	if err != nil {
-		return 0, err
+		return bitmap, data, err
 	}
-	if len(data) != present*bs {
-		return 0, fmt.Errorf("chunk at 0x%x holds %d bytes for %d blocks", c.Offset, len(data), present)
+	if len(data) != present*m.BlockSize {
+		return bitmap, data, fmt.Errorf("%d bytes for %d blocks", len(data), present)
 	}
 	if c.md5 != nil {
 		h := md5.New()
 		h.Write(bitmap)
 		h.Write(data)
 		if !bytes.Equal(h.Sum(nil), c.md5) {
-			return 0, fmt.Errorf("chunk at 0x%x: MD5 mismatch", c.Offset)
+			return bitmap, data, errors.New("MD5 mismatch")
 		}
 	}
-	if emit != nil {
-		k := 0
-		for b := 0; b < m.PerChunk; {
-			if bitmap[b/8]&(1<<uint(b%8)) == 0 {
-				b++
-				continue
-			}
-			startB, startK := b, k
-			for b < m.PerChunk && bitmap[b/8]&(1<<uint(b%8)) != 0 {
-				b++
-				k++
-			}
-			if err := emit(c.Block+uint64(startB), data[startK*bs:k*bs]); err != nil {
-				return 0, err
+	return bitmap, data, nil
+}
+
+// emitBlocks calls emit for each run of present blocks that data holds in full.
+func emitBlocks(c Chunk, m *ChunkMap, bitmap, data []byte, emit func(absBlock uint64, data []byte) error) error {
+	bs := m.BlockSize
+	if m.Indexed {
+		high := c.Block &^ 0xFFFFFFFF
+		for stride := 4 + bs; len(data) >= stride; data = data[stride:] {
+			if err := emit(high|uint64(binary.LittleEndian.Uint32(data)), data[4:stride]); err != nil {
+				return err
 			}
 		}
+		return nil
 	}
-	return present, nil
+	have := len(data) / bs
+	k := 0
+	for b := 0; b < 8*len(bitmap) && b < m.PerChunk && k < have; {
+		if bitmap[b/8]&(1<<uint(b%8)) == 0 {
+			b++
+			continue
+		}
+		startB, startK := b, k
+		for b < m.PerChunk && k < have && bitmap[b/8]&(1<<uint(b%8)) != 0 {
+			b++
+			k++
+		}
+		if err := emit(c.Block+uint64(startB), data[startK*bs:k*bs]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
