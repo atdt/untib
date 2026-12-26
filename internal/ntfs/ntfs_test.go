@@ -242,6 +242,10 @@ func TestUnsupportedContents(t *testing.T) {
 	if _, err := v.Open("link/wof"); err == nil {
 		t.Error("Open(link/wof), which has no compressed stream, succeeded")
 	}
+	wimPoint := []byte{0x17, 0, 0, 0x80, 16, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}
+	if _, err := v.openWOF(record{}, wimPoint, 1); !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "WIMBoot") {
+		t.Errorf("openWOF(WIMBoot) = %v, want WIMBoot ErrUnsupported", err)
+	}
 	for name, field := range map[string]int{"provider": 12, "method": 20} {
 		point := []byte{0x17, 0, 0, 0x80, 16, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}
 		point[field] = 9

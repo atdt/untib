@@ -27,8 +27,15 @@ type wofFile struct {
 func (v *FS) openWOF(rec record, point []byte, size int64) (*wofFile, error) {
 	const (
 		version      = 1
-		providerFile = 2
+		providerWIM  = 1 // WOF_PROVIDER_WIM
+		providerFile = 2 // WOF_PROVIDER_FILE
 	)
+	if len(point) < 16 {
+		return nil, errors.New("reparse point is truncated")
+	}
+	if le.Uint32(point[8:]) == version && le.Uint32(point[12:]) == providerWIM {
+		return nil, fmt.Errorf("WIMBoot file: %w", errors.ErrUnsupported)
+	}
 	if len(point) < 24 {
 		return nil, errors.New("reparse point is truncated")
 	}
