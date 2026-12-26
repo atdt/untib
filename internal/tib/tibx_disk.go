@@ -135,6 +135,7 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 			return cmp.Compare(a.partIndex, b.partIndex)
 		})
 		d.number = i + 1
+		d.desc.Kind = "disk"
 		d.desc.Disk = i + 1
 		for j := range d.parts {
 			partNum++
@@ -143,6 +144,16 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		}
 	}
 	return disks, nil
+}
+
+// ErrNoDiskChosen is returned by Rebuild and OpenDisk for a disk image with
+// several disks when the options name neither a disk nor a partition.
+type ErrNoDiskChosen struct {
+	Disks []DiskDescriptor
+}
+
+func (e *ErrNoDiskChosen) Error() string {
+	return fmt.Sprintf("archive has %d disks; pass -disk 1..%d (or -partition)", len(e.Disks), len(e.Disks))
 }
 
 type tibxDiskImage struct {
@@ -193,23 +204,11 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 		case 1:
 			chosen = &d.disks[0]
 		default:
-			var b strings.Builder
-			fmt.Fprintf(&b, "archive has %d disks; pass -disk 1..%d (or -partition):\n", len(d.disks), len(d.disks))
-			for _, disk := range d.disks {
-				fmt.Fprintf(&b, "  disk %d", disk.number)
-				var details []string
-				if disk.desc.HasSize {
-					details = append(details, fmt.Sprintf("%d bytes", disk.desc.Size))
-				}
-				if lbl := disk.desc.DisplayLabel(); lbl != "" {
-					details = append(details, lbl)
-				}
-				if len(details) > 0 {
-					fmt.Fprintf(&b, ": %s", strings.Join(details, ", "))
-				}
-				b.WriteByte('\n')
+			descs := make([]DiskDescriptor, len(d.disks))
+			for i, disk := range d.disks {
+				descs[i] = disk.desc
 			}
-			return diskLayout{}, errors.New(strings.TrimSuffix(b.String(), "\n"))
+			return diskLayout{}, &ErrNoDiskChosen{Disks: descs}
 		}
 	}
 

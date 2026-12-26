@@ -169,6 +169,9 @@ func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 	if suffix != "" {
 		parts = append(parts, suffix)
 	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("  %s\n", head)
+	}
 	return fmt.Sprintf("  %s: %s\n", head, strings.Join(parts, " "))
 }
 

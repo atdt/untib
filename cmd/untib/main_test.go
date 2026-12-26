@@ -430,9 +430,9 @@ func TestNumFlagParsing(t *testing.T) {
 func TestCLIServe(t *testing.T) {
 	fix := fixturesDir(t)
 
-	// File-level archive is rejected.
+	// File-level archive is rejected with a hint.
 	code, _, errOut := runCLI("", nil, "serve", filepath.Join(fix, "files.tib"))
-	if code != 1 || !strings.Contains(errOut, "not a disk image") {
+	if code != 1 || !strings.Contains(errOut, "not a disk image; use untib list or untib extract") {
 		t.Fatalf("serve on file-level archive: code=%d err=%q", code, errOut)
 	}
 
@@ -525,12 +525,22 @@ func TestCLIRebuildErrors(t *testing.T) {
 	fix := fixturesDir(t)
 	dir := t.TempDir()
 
+	// Missing parent directory must fail without creating it.
+	missingDir := filepath.Join(dir, "missing", "sub")
+	code, out, errOut := runCLI("", nil, "rebuild", filepath.Join(fix, "whole-disk.tib"), filepath.Join(missingDir, "out.img"))
+	if code != 1 || out != "" || errOut == "" {
+		t.Fatalf("missing parent dir: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing parent directory was created, err=%v", err)
+	}
+
 	// Existing output file must fail with non-zero exit and leave file untouched.
 	existing := filepath.Join(dir, "existing.img")
 	if err := os.WriteFile(existing, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runCLI("", nil, "rebuild", filepath.Join(fix, "whole-disk.tib"), existing)
+	code, out, errOut = runCLI("", nil, "rebuild", filepath.Join(fix, "whole-disk.tib"), existing)
 	if code != 1 || out != "" || !strings.Contains(errOut, "refusing to overwrite") {
 		t.Fatalf("existing output: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -873,8 +883,12 @@ func TestCLITibxCommands(t *testing.T) {
 	// Multi-disk rebuild requires -disk or -partition, rejects combining both, succeeds with -disk 2.
 	twoDisks := filepath.Join(fix, "tibx-two-disks.tibx")
 	code, _, errOut = runCLI("", nil, "rebuild", twoDisks, filepath.Join(t.TempDir(), "a.img"))
-	if code == 0 || !strings.Contains(errOut, "-disk") {
-		t.Fatalf("expected multi-disk error, got code=%d err=%q", code, errOut)
+	if code == 0 || !strings.Contains(errOut, "pass -disk 1..2 (or -partition):\n  disk 1: 16.0 MiB") || strings.Contains(errOut, " bytes") {
+		t.Fatalf("expected formatted multi-disk error, got code=%d err=%q", code, errOut)
+	}
+	code, _, errOut = runCLI("", nil, "serve", twoDisks)
+	if code == 0 || !strings.Contains(errOut, "pass -disk 1..2 (or -partition):\n  disk 1: 16.0 MiB") {
+		t.Fatalf("expected formatted multi-disk serve error, got code=%d err=%q", code, errOut)
 	}
 	code, _, errOut = runCLI("", nil, "rebuild", "-disk", "1", "-partition", "1", twoDisks, filepath.Join(t.TempDir(), "b.img"))
 	if code == 0 || !strings.Contains(errOut, "cannot combine") {
@@ -1204,9 +1218,9 @@ func TestCLIIncompatibleOpsRejectBeforePassword(t *testing.T) {
 	}{
 		{"list-partition-on-enc-files", []string{"list", "-partition", "1", filepath.Join(fix, "files-aes256-password-tibpass.tib")}, "file-level backup"},
 		{"extract-partition-on-enc-mac", []string{"extract", "-d", t.TempDir(), "-partition", "1", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib")}, "file-level backup"},
-		{"rebuild-on-enc-files", []string{"rebuild", filepath.Join(fix, "files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image"},
-		{"rebuild-on-enc-mac", []string{"rebuild", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image"},
-		{"serve-on-enc-tibx-files", []string{"serve", filepath.Join(fix, "tibx-windows-files-aes256-password-tibpass.tibx")}, "not a disk image"},
+		{"rebuild-on-enc-files", []string{"rebuild", filepath.Join(fix, "files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image; use untib list or untib extract"},
+		{"rebuild-on-enc-mac", []string{"rebuild", filepath.Join(fix, "mac-files-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, "not a disk image; use untib list or untib extract"},
+		{"serve-on-enc-tibx-files", []string{"serve", filepath.Join(fix, "tibx-windows-files-aes256-password-tibpass.tibx")}, "not a disk image; use untib list or untib extract"},
 		{"rebuild-disk-on-enc-tib", []string{"rebuild", "-disk", "1", filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib"), filepath.Join(t.TempDir(), "out.img")}, ".tibx"},
 		{"serve-disk-on-enc-tib", []string{"serve", "-disk", "1", filepath.Join(fix, "whole-disk-aes256-password-tibpass.tib")}, ".tibx"},
 	} {

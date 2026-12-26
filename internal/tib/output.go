@@ -209,14 +209,10 @@ func createAtomicFileIn(root *os.Root, rel string) (*atomicFile, error) {
 	}, nil
 }
 
+// createAtomicFile creates a temporary file in target's directory, which must
+// already exist.
 func createAtomicFile(target string) (*atomicFile, error) {
-	dir := filepath.Dir(target)
-	if dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
-	}
-	root, err := os.OpenRoot(dir)
+	root, err := os.OpenRoot(filepath.Dir(target))
 	if err != nil {
 		return nil, err
 	}

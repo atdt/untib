@@ -19,7 +19,19 @@ import (
 
 func TestAtomicFileAndExtractor(t *testing.T) {
 	dir := t.TempDir()
-	outPath := filepath.Join(dir, "sub", "out.img")
+	subDir := filepath.Join(dir, "sub")
+	outPath := filepath.Join(subDir, "out.img")
+
+	// Missing parent directory is refused without creating it.
+	if _, err := createAtomicFile(outPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("createAtomicFile with missing parent = %v, want ErrNotExist", err)
+	}
+	if _, err := os.Stat(subDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing parent directory was created: %v", err)
+	}
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	// Abort cleans up the temporary file.
 	af, err := createAtomicFile(outPath)

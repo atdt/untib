@@ -1049,10 +1049,11 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 		}
 		ds := sl.(DiskSlice)
 
-		// Without -disk or -partition, error lists disks and suggests -disk.
+		// Without -disk or -partition, OpenDisk returns ErrNoDiskChosen.
 		_, err = ds.OpenDisk(DiskOptions{})
-		if err == nil || !strings.Contains(err.Error(), "-disk") || !strings.Contains(err.Error(), "disk 1") || !strings.Contains(err.Error(), "disk 2") {
-			t.Fatalf("expected multi-disk error listing disks, got: %v", err)
+		var chooseDisk *ErrNoDiskChosen
+		if !errors.As(err, &chooseDisk) || len(chooseDisk.Disks) != 2 || chooseDisk.Disks[0].Disk != 1 || chooseDisk.Disks[1].Disk != 2 {
+			t.Fatalf("OpenDisk = %v, want ErrNoDiskChosen with 2 disks", err)
 		}
 		if _, err := ds.OpenDisk(DiskOptions{Disk: 1, Partition: 1}); err == nil || !strings.Contains(err.Error(), "cannot combine") {
 			t.Fatalf("expected combine error, got: %v", err)

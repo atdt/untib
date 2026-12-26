@@ -476,7 +476,7 @@ func (f *commandFlags) openSliceWith(ctx context.Context, path string, sliceNum 
 	if wantDisk {
 		if _, ok := sl.(tib.DiskSlice); !ok {
 			arch.Close()
-			return nil, nil, errors.New("not a disk image")
+			return nil, nil, errors.New("not a disk image; use untib list or untib extract")
 		}
 	}
 	if sliceNum == 0 && sl.Number() > 1 {
@@ -497,7 +497,7 @@ func (f *commandFlags) openSlice(ctx context.Context, path string, sliceNum, par
 func (f *commandFlags) openDiskSlice(ctx context.Context, path string, sliceNum, diskNum int) (tib.Archive, tib.DiskSlice, error) {
 	arch, sl, err := f.openSliceWith(ctx, path, sliceNum, true, func(arch tib.Archive) error {
 		if tib.IsFileSlice(arch, sliceNum) {
-			return errors.New("not a disk image")
+			return errors.New("not a disk image; use untib list or untib extract")
 		}
 		if diskNum != 0 && !tib.SupportsDiskSelection(arch) {
 			return errors.New("-disk is only supported for .tibx archives")
@@ -584,14 +584,21 @@ func (a *app) finishMatched(patterns *tib.Patterns, failed *readErrors) error {
 	return errReported
 }
 
-// describePartitions adds the partitions to an error that asks for one.
-func describePartitions(err error) error {
-	var choose *tib.ErrNoPartitionChosen
-	if !errors.As(err, &choose) {
+// describeChoices adds the disks or partitions to an error that asks for one.
+func describeChoices(err error) error {
+	var descs []tib.DiskDescriptor
+	var choosePart *tib.ErrNoPartitionChosen
+	var chooseDisk *tib.ErrNoDiskChosen
+	switch {
+	case errors.As(err, &choosePart):
+		descs = choosePart.Partitions
+	case errors.As(err, &chooseDisk):
+		descs = chooseDisk.Disks
+	default:
 		return err
 	}
 	var b strings.Builder
-	for _, d := range choose.Partitions {
+	for _, d := range descs {
 		b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
 	}
 	return fmt.Errorf("%w:%s", err, b.String())
@@ -812,7 +819,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		OnError:   failed.report,
 	}) {
 		if err != nil {
-			return describePartitions(err)
+			return describeChoices(err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -921,7 +928,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	sum, err := sl.Extract(ctx, opts)
 	status.stop()
 	if err != nil && sum == (tib.ExtractSummary{}) {
-		return describePartitions(err)
+		return describeChoices(err)
 	}
 	report := func(count int, singular, plural string) {
 		if count == 0 {
@@ -1019,7 +1026,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		defer arch.Close()
 		sum, err = ds.Rebuild(ctx, opts)
 		if err != nil {
-			return err
+			return describeChoices(err)
 		}
 	}
 	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))
@@ -1057,7 +1064,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 		Partition: partNum,
 	})
 	if err != nil {
-		return err
+		return describeChoices(err)
 	}
 
 	ln, err := net.Listen("tcp", listenAddr)
