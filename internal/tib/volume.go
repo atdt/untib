@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -411,14 +410,17 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 	return groupSlices(items), nil
 }
 
-var reNumberedTib = regexp.MustCompile(`(?i)^(.*?)([0-9]+)\.tib$`)
-
 func numberedPrefix(path string) (string, bool) {
-	m := reNumberedTib.FindStringSubmatch(filepath.Base(path))
-	if m == nil {
+	base := filepath.Base(path)
+	if len(base) < 5 || !strings.EqualFold(base[len(base)-4:], ".tib") {
 		return "", false
 	}
-	return m[1], true
+	stem := base[:len(base)-4]
+	trimmed := strings.TrimRight(stem, "0123456789")
+	if len(trimmed) == len(stem) {
+		return "", false
+	}
+	return trimmed, true
 }
 
 func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, error) {

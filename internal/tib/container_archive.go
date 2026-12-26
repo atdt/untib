@@ -105,20 +105,6 @@ func (a *containerArchive) Close() error {
 	return errors.Join(errs...)
 }
 
-func (a *containerArchive) encryptionMethod() string {
-	if a.metaStream.encrypted {
-		return a.metaStream.method
-	}
-	if a.dataStream.encrypted {
-		return a.dataStream.method
-	}
-	return ""
-}
-
-func (a *containerArchive) isPasswordOnly() bool {
-	return a.metaStream.passwordOnly || a.dataStream.passwordOnly
-}
-
 // unlockStream unlocks us if it is encrypted and still locked. Caller must hold a.mu.
 func (a *containerArchive) unlockStream(us *unitStream, pwFn PasswordFunc, optional bool) (bool, error) {
 	if !us.encrypted || us.unlocked() {
@@ -175,6 +161,12 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 			Size:     v.size,
 		}
 	}
+	var encMethod string
+	if a.metaStream.encrypted {
+		encMethod = a.metaStream.method
+	} else if a.dataStream.encrypted {
+		encMethod = a.dataStream.method
+	}
 	rep := &InfoReport{
 		Layout:           LayoutContainer,
 		Kind:             KindFile,
@@ -184,8 +176,8 @@ func (a *containerArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		HasHeaderCheck:   true,
 		HeaderChecksumOK: headerOK,
 		Volumes:          vols,
-		Encryption:       a.encryptionMethod(),
-		PasswordOnly:     a.isPasswordOnly(),
+		Encryption:       encMethod,
+		PasswordOnly:     a.metaStream.passwordOnly || a.dataStream.passwordOnly,
 	}
 
 	cat, skipped, err := a.loadCatalog(opts.Password, true)
@@ -315,7 +307,18 @@ func (s *openedContainerSlice) Extract(ctx context.Context, opts ExtractOptions)
 				continue
 			}
 			ee := extractEntry{
-				afterMeta:  func() { reportSkippedXattrs(cr, x, e) },
+				afterMeta: func() {
+					names, err := cr.xattrNames(e.node)
+					if err != nil {
+						if !errors.Is(err, cr.ctx.Err()) {
+							warnf(x.warn, "%s: cannot read extended attributes: %v", e.path, err)
+						}
+						return
+					}
+					for _, name := range names {
+						x.skipXattr(e.path, name)
+					}
+				},
 				components: e.components,
 				path:       e.path,
 				size:       int64(e.info.size),
@@ -344,20 +347,6 @@ func (s *openedContainerSlice) Extract(ctx context.Context, opts ExtractOptions)
 			}
 		}
 	})
-}
-
-func reportSkippedXattrs(cr *contentReader, x *extractor, e resolvedEntry) {
-	names, err := cr.xattrNames(e.node)
-	if err != nil {
-		if cr.ctx.Err() != nil && errors.Is(err, cr.ctx.Err()) {
-			return
-		}
-		warnf(x.warn, "%s: cannot read extended attributes: %v", e.path, err)
-		return
-	}
-	for _, name := range names {
-		x.skipXattr(e.path, name)
-	}
 }
 
 func (a *containerArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {

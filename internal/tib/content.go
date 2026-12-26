@@ -106,24 +106,6 @@ func (fc resolvedFileContent) hasAny() bool {
 	return fc.dataAttr != nil || fc.winAttr != nil || fc.nonstopData != nil || fc.nonstopIndex != nil
 }
 
-func (fc resolvedFileContent) consumes(attr *nonresAttr) bool {
-	if attr == nil {
-		return false
-	}
-	switch attr.id {
-	case nonresAttrFileData:
-		return fc.dataAttr != nil
-	case nonresAttrWinData:
-		return fc.dataAttr == nil && fc.winAttr != nil
-	case nonresAttrNonstopData:
-		return fc.nonstopData != nil
-	case nonresAttrNonstopIndex:
-		return fc.nonstopIndex != nil
-	default:
-		return false
-	}
-}
-
 func resolveFileContent(sl *containerSlice, e resolvedEntry) resolvedFileContent {
 	fc := lookupFileContentAttrs(e.node)
 	if !fc.hasAny() && e.hasHardID {
@@ -294,13 +276,8 @@ func (r *contentReader) xattrNames(node *itemNode) ([]string, error) {
 		return nil, nil
 	}
 	var dec xattrDecoder
-	for _, p := range xattrAttr.parts {
-		if err := r.ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := r.us.copyDataPart(&dec, int64(p.unitOffset), p.inUnitOffset, p.length); err != nil {
-			return nil, err
-		}
+	if _, err := streamAndVerifyAttr(r.ctx, r.us, node.id, xattrAttr, nil, &dec, nil); err != nil {
+		return nil, err
 	}
 	if err := dec.finalize(); err != nil {
 		return nil, err
@@ -361,7 +338,10 @@ func (r *contentReader) verifyRemainingAttrs(node *itemNode, hashes map[uint32][
 	for i := range node.nonresAttrs {
 		attr := &node.nonresAttrs[i]
 		partsVerified += len(attr.parts)
-		if consumed.consumes(attr) {
+		if attr.id == nonresAttrFileData && consumed.dataAttr != nil ||
+			attr.id == nonresAttrWinData && consumed.dataAttr == nil && consumed.winAttr != nil ||
+			attr.id == nonresAttrNonstopData && consumed.nonstopData != nil ||
+			attr.id == nonresAttrNonstopIndex && consumed.nonstopIndex != nil {
 			continue
 		}
 		if attr.id == nonresAttrNonstopData {
@@ -382,22 +362,6 @@ func (r *contentReader) verifyRemainingAttrs(node *itemNode, hashes map[uint32][
 			if err := dec.finalize(); err != nil {
 				return partsVerified, fmt.Errorf("item %d Windows stream attr: %w", node.id, err)
 			}
-		case nonresAttrTimes:
-			raw, err := readAndVerifyAttrBytes(r.ctx, r.us, node.id, attr, partHashes, r.unitSeen)
-			if err != nil {
-				return partsVerified, fmt.Errorf("item %d times attr: %w", node.id, err)
-			}
-			if len(raw) != 16 {
-				return partsVerified, fmt.Errorf("item %d times attr is %d bytes, want 16", node.id, len(raw))
-			}
-		case nonresAttrPOSIX:
-			raw, err := readAndVerifyAttrBytes(r.ctx, r.us, node.id, attr, partHashes, r.unitSeen)
-			if err != nil {
-				return partsVerified, fmt.Errorf("item %d POSIX attr: %w", node.id, err)
-			}
-			if _, err := decodePOSIXAttr(raw); err != nil {
-				return partsVerified, fmt.Errorf("item %d: %w", node.id, err)
-			}
 		case nonresAttrXattr:
 			var dec xattrDecoder
 			if _, err := streamAndVerifyAttr(r.ctx, r.us, node.id, attr, partHashes, &dec, r.unitSeen); err != nil {
@@ -406,21 +370,28 @@ func (r *contentReader) verifyRemainingAttrs(node *itemNode, hashes map[uint32][
 			if err := dec.finalize(); err != nil {
 				return partsVerified, fmt.Errorf("item %d: %w", node.id, err)
 			}
-		case nonresAttrFlags:
+		case nonresAttrTimes, nonresAttrPOSIX, nonresAttrFlags, nonresAttrACL:
 			raw, err := readAndVerifyAttrBytes(r.ctx, r.us, node.id, attr, partHashes, r.unitSeen)
 			if err != nil {
-				return partsVerified, fmt.Errorf("item %d flags attr: %w", node.id, err)
+				return partsVerified, fmt.Errorf("item %d attr 0x%x: %w", node.id, attr.id, err)
 			}
-			if len(raw) != 4 {
-				return partsVerified, fmt.Errorf("item %d flags attr is %d bytes, want 4", node.id, len(raw))
-			}
-		case nonresAttrACL:
-			raw, err := readAndVerifyAttrBytes(r.ctx, r.us, node.id, attr, partHashes, r.unitSeen)
-			if err != nil {
-				return partsVerified, fmt.Errorf("item %d ACL attr: %w", node.id, err)
-			}
-			if len(raw) < 8 || uint64(8)+uint64(binary.LittleEndian.Uint32(raw[4:8])) != uint64(len(raw)) {
-				return partsVerified, fmt.Errorf("item %d malformed text ACL attr (%d bytes)", node.id, len(raw))
+			switch attr.id {
+			case nonresAttrTimes:
+				if len(raw) != 16 {
+					return partsVerified, fmt.Errorf("item %d times attr is %d bytes, want 16", node.id, len(raw))
+				}
+			case nonresAttrPOSIX:
+				if _, err := decodePOSIXAttr(raw); err != nil {
+					return partsVerified, fmt.Errorf("item %d: %w", node.id, err)
+				}
+			case nonresAttrFlags:
+				if len(raw) != 4 {
+					return partsVerified, fmt.Errorf("item %d flags attr is %d bytes, want 4", node.id, len(raw))
+				}
+			case nonresAttrACL:
+				if len(raw) < 8 || uint64(8)+uint64(binary.LittleEndian.Uint32(raw[4:8])) != uint64(len(raw)) {
+					return partsVerified, fmt.Errorf("item %d malformed text ACL attr (%d bytes)", node.id, len(raw))
+				}
 			}
 		default:
 			if _, err := streamAndVerifyAttr(r.ctx, r.us, node.id, attr, partHashes, io.Discard, r.unitSeen); err != nil {

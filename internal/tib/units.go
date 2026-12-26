@@ -9,7 +9,6 @@ import (
 	"hash/crc32"
 	"io"
 	"slices"
-	"sort"
 	"sync"
 )
 
@@ -259,14 +258,13 @@ func (u *unitStream) decodeUnitHeaderRaw(off int64, checkType func(unitType byte
 			return unitHdrIOErr, unitHeader{}, fmt.Errorf("extended unit header at 0x%x: %w", off, err)
 		}
 		wantCRC := binary.LittleEndian.Uint32(extBuf[4:8])
-		checkBuf := bytes.Clone(extBuf)
-		clear(checkBuf[4:8])
-		if crc32.ChecksumIEEE(checkBuf) != wantCRC {
+		shortOff := (extLen &^ 3) - 4
+		shortWord = binary.LittleEndian.Uint32(extBuf[shortOff : shortOff+4])
+		clear(extBuf[4:8])
+		if crc32.ChecksumIEEE(extBuf) != wantCRC {
 			return unitHdrDamaged, unitHeader{}, fmt.Errorf("extended unit header CRC-32 mismatch at 0x%x", off)
 		}
-		shortOff := (extLen &^ 3) - 4
 		q = off + shortOff
-		shortWord = binary.LittleEndian.Uint32(extBuf[shortOff : shortOff+4])
 		extended = true
 	} else {
 		q = off
@@ -373,9 +371,6 @@ func (u *unitStream) readUnitBody(hdr unitHeader) (*decodedUnit, error) {
 }
 
 func (u *unitStream) readUnit(off int64) (*decodedUnit, error) {
-	if u.r == nil {
-		return nil, errStreamLocked
-	}
 	if cached, ok := u.cache.get(off); ok {
 		return cached, nil
 	}
@@ -507,9 +502,6 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 	if length == 0 {
 		return nil
 	}
-	if unitOff < u.firstUnitOffset {
-		return fmt.Errorf("unit offset 0x%x precedes stream start 0x%x", unitOff, u.firstUnitOffset)
-	}
 
 	remaining := int(length)
 	curOff := unitOff
@@ -543,9 +535,13 @@ func (u *unitStream) copyDataPartTracked(w io.Writer, unitOff int64, inUnitOff, 
 		var subIdx, target int
 		if first {
 			target = int(inUnitOff)
-			subIdx = sort.Search(len(subs), func(i int) bool {
-				return subs[i].start > inUnitOff
-			}) - 1
+			idx, ok := slices.BinarySearchFunc(subs, inUnitOff, func(s unitSubstream, t uint32) int {
+				return cmp.Compare(s.start, t)
+			})
+			if !ok {
+				idx--
+			}
+			subIdx = idx
 			if subIdx < 0 || inUnitOff >= subs[subIdx].end {
 				return fmt.Errorf("unit at 0x%x: offset %d does not fall inside any substream of %d-byte unit", curOff, inUnitOff, len(unit.payload))
 			}
@@ -592,16 +588,8 @@ func isZeroRange(r io.ReaderAt, start, end int64) (bool, error) {
 	return isAllZero(buf), nil
 }
 
-type metadataHeaderKind uint8
-
-const (
-	metaHeaderValid     metadataHeaderKind = iota
-	metaHeaderTruncated                    // valid/recognizable header whose extent overruns EOF
-	metaHeaderDamaged                      // non-zero corrupt header without a known extent
-)
-
-func (u *unitStream) probeMetadataHeaderAt(off int64, sawExtended bool) (metadataHeaderKind, unitHeader, error) {
-	status, hdr, err := u.decodeUnitHeaderRaw(off, func(unitType byte, extended bool) error {
+func (u *unitStream) probeMetadataHeaderAt(off int64, sawExtended bool) (unitHeaderStatus, unitHeader, error) {
+	return u.decodeUnitHeaderRaw(off, func(unitType byte, extended bool) error {
 		// Empty 0x40 alignment-padding units use short headers even in streams
 		// whose 0x10/0x80 metadata units use 0x77 extended headers.
 		if sawExtended && !extended && unitType != unitTypeAux40 {
@@ -612,16 +600,6 @@ func (u *unitStream) probeMetadataHeaderAt(off int64, sawExtended bool) (metadat
 		}
 		return nil
 	})
-	switch status {
-	case unitHdrIOErr:
-		return metaHeaderDamaged, unitHeader{}, err
-	case unitHdrTruncated:
-		return metaHeaderTruncated, unitHeader{}, nil
-	case unitHdrDamaged:
-		return metaHeaderDamaged, unitHeader{}, nil
-	default:
-		return metaHeaderValid, hdr, nil
-	}
 }
 
 // isInterveningIV reports whether [pos, pos+align) is a one-block CBC IV
@@ -630,11 +608,11 @@ func (u *unitStream) isInterveningIV(pos, align int64, sawExtended bool) (bool, 
 	if !u.encrypted || pos+align+4 > u.r.Size() {
 		return false, nil
 	}
-	nextKind, nextHdr, err := u.probeMetadataHeaderAt(pos+align, sawExtended)
+	nextStatus, nextHdr, err := u.probeMetadataHeaderAt(pos+align, sawExtended)
 	if isStreamIOError(err) {
 		return false, err
 	}
-	if nextKind != metaHeaderValid {
+	if nextStatus != unitHdrValid {
 		return false, nil
 	}
 	if nextHdr.extended {
@@ -675,15 +653,15 @@ func (u *unitStream) scanMetadataStream() (metadataScan, error) {
 			break
 		}
 
-		kind, hdr, err := u.probeMetadataHeaderAt(pos, sawExtended)
+		status, hdr, err := u.probeMetadataHeaderAt(pos, sawExtended)
 		if isStreamIOError(err) {
 			return metadataScan{}, err
 		}
-		if kind == metaHeaderTruncated {
+		if status == unitHdrTruncated {
 			needRevert = true
 			break
 		}
-		if kind == metaHeaderDamaged {
+		if status != unitHdrValid {
 			gapEnd := min(nextAligned(pos, align), size)
 			zero, zerr := isZeroRange(u.r, pos, gapEnd)
 			if isStreamIOError(zerr) {

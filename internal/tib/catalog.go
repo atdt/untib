@@ -268,14 +268,13 @@ func (b *catalogBuilder) resolveChildren(nodeID uint64) ([]uint64, error) {
 	}
 
 	// Fast path: no prior link, or prior version is already memoized.
-	if priorID, hasPrior := b.priorLink[nodeID]; !hasPrior {
-		kids, err := b.applyChildDelta(nodeID, nil)
-		if err != nil {
-			return nil, err
-		}
-		b.resolvedKids[nodeID] = kids
-		return kids, nil
-	} else if base, cached := b.resolvedKids[priorID]; cached {
+	priorID, hasPrior := b.priorLink[nodeID]
+	var base []uint64
+	fast := !hasPrior
+	if hasPrior {
+		base, fast = b.resolvedKids[priorID]
+	}
+	if fast {
 		kids, err := b.applyChildDelta(nodeID, base)
 		if err != nil {
 			return nil, err
@@ -480,7 +479,8 @@ func (b *catalogBuilder) buildSlice(number int, sNode *buildNode) (*containerSli
 
 		// Source root items define the root of a backed-up volume or path;
 		// descend into their children without emitting the source container itself.
-		if info.itemType == itemTypeSourceRoot || hasSourceAttr(eff) {
+		_, isSource := eff.resAttrs[resAttrSource]
+		if info.itemType == itemTypeSourceRoot || isSource {
 			childPrefix := prefix
 			childWin := isWindows
 			if raSrc, ok := b.resolveAttr(eff, resAttrSource); ok {

@@ -45,12 +45,6 @@ func (v *blockMD5Verifier) Write(p []byte) (int, error) {
 	origLen := len(p)
 	for len(p) > 0 && v.blockIdx < len(v.sizes) {
 		need := v.sizes[v.blockIdx] - v.blockDone
-		if need == 0 {
-			if err := v.finishBlock(); err != nil {
-				return 0, err
-			}
-			continue
-		}
 		take := int(min(uint64(len(p)), uint64(need)))
 		_, _ = v.h.Write(p[:take])
 		p = p[take:]

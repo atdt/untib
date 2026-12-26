@@ -88,11 +88,6 @@ func itemBackupState(n *buildNode) (byte, bool) {
 	return ra.value[0], true
 }
 
-func hasSourceAttr(n *buildNode) bool {
-	_, ok := n.resAttrs[resAttrSource]
-	return ok
-}
-
 func findNonresAttr(n *itemNode, id uint32) *nonresAttr {
 	for i := range n.nonresAttrs {
 		if n.nonresAttrs[i].id == id {

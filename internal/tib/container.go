@@ -1,7 +1,6 @@
 package tib
 
 import (
-	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -133,24 +132,13 @@ func openContainer(path string) (*container, error) {
 		return nil, err
 	}
 
-	found := make([]candidate, 0, len(bySeq))
-	for _, cand := range bySeq {
-		found = append(found, cand)
-	}
-	slices.SortFunc(found, func(a, b candidate) int {
-		return cmp.Compare(a.sequence, b.sequence)
-	})
-	if len(found) == 0 || found[0].sequence != 1 {
-		return nil, fmt.Errorf("%s: container volume 1 is missing", path)
-	}
-	for i, cand := range found {
-		wantSeq := uint32(i + 1)
-		if cand.sequence != wantSeq {
-			return nil, fmt.Errorf("%s: container volume %d is missing", path, wantSeq)
+	for seq := uint32(1); seq <= uint32(max(len(bySeq), 1)); seq++ {
+		if _, ok := bySeq[seq]; !ok {
+			return nil, fmt.Errorf("%s: container volume %d is missing", path, seq)
 		}
 	}
 
-	vols := make([]containerVolume, 0, len(found))
+	vols := make([]containerVolume, 0, len(bySeq))
 	closeAll := func() {
 		for _, v := range vols {
 			if v.closer != nil {
@@ -158,7 +146,8 @@ func openContainer(path string) (*container, error) {
 			}
 		}
 	}
-	for _, cand := range found {
+	for seq := uint32(1); seq <= uint32(len(bySeq)); seq++ {
+		cand := bySeq[seq]
 		vf, err := os.Open(cand.path)
 		if err != nil {
 			closeAll()
@@ -243,7 +232,7 @@ func (c *container) readPhysicalBlock(phys uint64, dst []byte) error {
 
 func (c *container) selectRoot() (containerRoot, error) {
 	blk := make([]byte, c.blockSize)
-	var roots []containerRoot
+	var best containerRoot
 	var errs []error
 	for _, slot := range []int{1, 2} {
 		if err := c.readPhysicalBlock(uint64(slot), blk); err != nil {
@@ -255,16 +244,12 @@ func (c *container) selectRoot() (containerRoot, error) {
 			errs = append(errs, fmt.Errorf("root slot %d: %w", slot, err))
 			continue
 		}
-		roots = append(roots, r)
-	}
-	if len(roots) == 0 {
-		return containerRoot{}, fmt.Errorf("no valid container root: %w", errors.Join(errs...))
-	}
-	best := roots[0]
-	for _, r := range roots[1:] {
 		if r.sequence > best.sequence {
 			best = r
 		}
+	}
+	if best.sequence == 0 {
+		return containerRoot{}, fmt.Errorf("no valid container root: %w", errors.Join(errs...))
 	}
 	return best, nil
 }
@@ -320,19 +305,11 @@ type bitReader struct {
 	total  int
 }
 
-func newBitReader(data []byte) bitReader {
-	return bitReader{data: data, total: len(data) * 8}
-}
-
-func (b *bitReader) remaining() int {
-	return b.total - b.bitPos
-}
-
 func (b *bitReader) read(width int) (uint64, bool) {
 	if width == 0 {
 		return 0, true
 	}
-	if width < 0 || width > 64 || width > b.total-b.bitPos {
+	if width > b.total-b.bitPos {
 		return 0, false
 	}
 	var out uint64
@@ -353,7 +330,7 @@ func (b *bitReader) read(width int) (uint64, bool) {
 }
 
 func decodeAllocNode(data []byte) ([]allocExtent, error) {
-	br := newBitReader(data)
+	br := bitReader{data: data, total: len(data) * 8}
 	a64, ok := br.read(6)
 	if !ok {
 		return nil, errors.New("allocation node truncated at width a")
@@ -395,7 +372,7 @@ func decodeAllocNode(data []byte) ([]allocExtent, error) {
 	signBit := uint64(1) << uint(d-1)
 	modulus := uint64(1) << uint(d)
 
-	for br.remaining() >= entryBits {
+	for br.total-br.bitPos >= entryBits {
 		gap, ok1 := br.read(g)
 		delta, ok2 := br.read(d)
 		if !ok1 || !ok2 {
