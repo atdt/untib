@@ -9,3 +9,6 @@ require (
 )
 
 require golang.org/x/sys v0.51.0 // indirect
+
+// Deleted tag; superseded by v0.1.0-rc.2.
+retract v0.1.0-rc.1

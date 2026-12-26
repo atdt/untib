@@ -271,3 +271,29 @@ func TestPublishByRename(t *testing.T) {
 	}
 	assertNotExist(t, filepath.Join(dir, "new"))
 }
+
+func TestCheckDestinationAncestors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(file, "sub"),
+		filepath.Join(file, "a", "b"),
+	} {
+		if _, err := CheckDestination(p); err == nil {
+			t.Errorf("CheckDestination(%q) succeeded, want error", p)
+		}
+	}
+	exists, err := CheckDestination(filepath.Join(dir, "new", "nested"))
+	if err != nil || exists {
+		t.Errorf("CheckDestination(new/nested) = (%v, %v), want (false, nil)", exists, err)
+	}
+	broken := filepath.Join(dir, "broken")
+	if err := os.Symlink(filepath.Join(dir, "missing"), broken); err == nil {
+		if _, err := CheckDestination(filepath.Join(broken, "sub")); err == nil {
+			t.Errorf("CheckDestination(broken/sub) succeeded, want error")
+		}
+	}
+}

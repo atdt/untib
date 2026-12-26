@@ -306,6 +306,29 @@ func CheckDestination(dest string) (bool, error) {
 		if _, err := os.Lstat(dest); err == nil {
 			return false, fmt.Errorf("destination is a broken symbolic link: %s", dest)
 		}
+		// Walk up to the nearest existing ancestor; on Windows, os.Stat below a
+		// regular file returns ERROR_PATH_NOT_FOUND (os.ErrNotExist), not ENOTDIR.
+		for prev := filepath.Clean(dest); ; {
+			cur := filepath.Dir(prev)
+			if cur == prev {
+				break
+			}
+			pinfo, perr := os.Stat(cur)
+			if errors.Is(perr, os.ErrNotExist) {
+				if _, lerr := os.Lstat(cur); lerr == nil {
+					return false, fmt.Errorf("destination is a broken symbolic link: %s", cur)
+				}
+				prev = cur
+				continue
+			}
+			if perr != nil {
+				return false, perr
+			}
+			if !pinfo.IsDir() {
+				return false, fmt.Errorf("destination is not a directory: %s", cur)
+			}
+			break
+		}
 		return false, nil
 	}
 	if err != nil {
