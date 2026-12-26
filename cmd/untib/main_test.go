@@ -302,7 +302,7 @@ func TestCLIInfoListExtractVerifyRebuild(t *testing.T) {
 	}
 	partDest := t.TempDir()
 	code, out, errOut = runCLI("", nil, "extract", "-partition", "1", "-d", partDest, diskVol)
-	if code != 0 || !strings.Contains(out, "skipped: 0 (in ") || !strings.Contains(errOut, "2 alternate data streams") {
+	if code != 0 || !strings.Contains(out, "skipped: 0 (in ") || strings.Contains(errOut, "alternate data stream") {
 		t.Fatalf("extract -partition 1: code=%d out=%s err=%s", code, out, errOut)
 	}
 
@@ -681,33 +681,27 @@ func TestCLIInfoSectorBySector(t *testing.T) {
 	}
 }
 
-func TestCLIExtractNamedStreamsSummary(t *testing.T) {
+func TestCLIExtractNamedStreams(t *testing.T) {
 	vol := filepath.Join(fixturesDir(t), "files-v5-aes256-password-tibpass.tib")
 
-	// Default mode summarizes skipped alternate data streams without per-stream warnings.
+	// Default mode is silent about unrestored alternate data streams.
 	dest1 := filepath.Join(t.TempDir(), "out1")
 	code, _, errOut := runCLI("", nil, "extract", "-password", "tibpass", "-d", dest1, vol)
 	if code != 0 {
 		t.Fatalf("extract: code=%d err=%s", code, errOut)
 	}
-	if !strings.Contains(errOut, "2 alternate data streams not extracted (pass -v to list)") {
-		t.Fatalf("expected ADS summary, got stderr:\n%s", errOut)
-	}
-	if strings.Contains(errOut, "warning: named stream") {
-		t.Fatalf("did not expect per-stream warnings without -v:\n%s", errOut)
+	if strings.Contains(errOut, "alternate data stream") {
+		t.Fatalf("did not expect ADS output without -v:\n%s", errOut)
 	}
 
-	// Verbose mode lists each named stream and summarizes without the -v hint.
+	// Verbose mode lists each alternate data stream as a note.
 	dest2 := filepath.Join(t.TempDir(), "out2")
 	code, _, errOut = runCLI("", nil, "extract", "-v", "-password", "tibpass", "-d", dest2, vol)
 	if code != 0 {
 		t.Fatalf("extract -v: code=%d err=%s", code, errOut)
 	}
-	if strings.Count(errOut, "warning: named stream") != 2 {
-		t.Fatalf("expected 2 per-stream warnings with -v, got stderr:\n%s", errOut)
-	}
-	if !strings.Contains(errOut, "2 alternate data streams not extracted\n") {
-		t.Fatalf("expected ADS summary without -v hint, got stderr:\n%s", errOut)
+	if strings.Count(errOut, "note: alternate data stream") != 2 {
+		t.Fatalf("expected 2 per-stream lines with -v, got stderr:\n%s", errOut)
 	}
 }
 

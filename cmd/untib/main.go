@@ -1051,10 +1051,10 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), reason)
 		}
 		opts.OnNamedStream = func(path, name string) {
-			fmt.Fprintf(a.stderr, "warning: named stream %q of %s is not extracted\n", name, printable(path))
+			fmt.Fprintf(a.stderr, "note: alternate data stream %q of %s not restored\n", name, printable(path))
 		}
 		opts.OnXattr = func(path, name string) {
-			fmt.Fprintf(a.stderr, "warning: extended attribute %q of %s is not extracted\n", name, printable(path))
+			fmt.Fprintf(a.stderr, "note: extended attribute %q of %s not restored\n", name, printable(path))
 		}
 	}
 	showCount()
@@ -1063,23 +1063,17 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if err != nil && sum == (tib.ExtractSummary{Subdir: sum.Subdir}) {
 		return describePartitionError(err, pos[0], snapshotNum)
 	}
-	report := func(count int, singular, plural string) {
-		if count == 0 {
-			return
-		}
-		what := plural
-		if count == 1 {
-			what = singular
+	if sum.Existing > 0 {
+		what := "files already exist and were kept"
+		if sum.Existing == 1 {
+			what = "file already exists and was kept"
 		}
 		if verbose {
-			fmt.Fprintf(a.stderr, "%d %s\n", count, what)
+			fmt.Fprintf(a.stderr, "%d %s\n", sum.Existing, what)
 		} else {
-			fmt.Fprintf(a.stderr, "%d %s (pass -v to list)\n", count, what)
+			fmt.Fprintf(a.stderr, "%d %s (pass -v to list)\n", sum.Existing, what)
 		}
 	}
-	report(sum.SkippedNamedStreams, "alternate data stream not extracted", "alternate data streams not extracted")
-	report(sum.SkippedXattrs, "extended attribute not extracted", "extended attributes not extracted")
-	report(sum.Existing, "file already exists and was kept", "files already exist and were kept")
 	if sum.Differing > 0 {
 		differ, were := "differ", "were"
 		if sum.Differing == 1 {
