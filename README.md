@@ -24,6 +24,7 @@ go install github.com/atdt/untib/cmd/untib@main
 untib info backup.tibx
 untib list backup.tibx "*.jpg"
 untib extract backup.tibx -d recovered
+untib extract -partition C: backup.tibx -d recovered  # multi-partition disk image
 ```
 
 ## Commands
@@ -58,7 +59,7 @@ Linux VM / WSL2) and want to browse files without writing an image file.
 untib list backup.tib
 untib list backup.tib "*.jpg"
 untib extract backup.tib -d recovered
-untib extract backup.tib C:/Users/me/Documents -d recovered
+untib extract backup.tib C:/Users/me/Documents -d recovered  # Windows file-level backup
 untib extract backup.tib "*taxes*" -d recovered
 ```
 
