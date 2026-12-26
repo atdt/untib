@@ -328,9 +328,10 @@ type InfoOptions struct {
 
 // VolumeInfo summarizes one volume file in an InfoReport.
 type VolumeInfo struct {
-	Sequence uint32
-	Path     string
-	Size     int64
+	Sequence    uint32
+	Path        string
+	Size        int64
+	Uncommitted bool
 }
 
 // ConfigAttr holds one key/value attribute from a Windows v5.2+ config record.
@@ -417,6 +418,7 @@ type InfoReport struct {
 	EncryptionSkipped bool
 	PasswordOnly      bool
 	Slices            []SliceInfo
+	Err               error // non-nil when the archive has no complete slices
 }
 
 // SkippedEncryption returns the encryption method if Info skipped decrypting at

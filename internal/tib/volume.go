@@ -380,7 +380,7 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		seq := uint32(i + 1)
 		vol, ok := found[entry.volumeKey]
 		if !ok {
-			return nil, fmt.Errorf("volume %d of the archive (key %x) is missing", seq, entry.volumeKey)
+			return nil, fmt.Errorf("this looks like part of a split archive, but volume %d (key %x) is missing", seq, entry.volumeKey)
 		}
 		if vol.header.sequence != seq {
 			return nil, fmt.Errorf("%s: sequence %d, expected %d", vol.path, vol.header.sequence, seq)
@@ -526,7 +526,7 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 		seq := uint32(i + 1)
 		vol, ok := found[seq]
 		if !ok {
-			return nil, nil, fmt.Errorf("volume %d of the archive is missing", seq)
+			return nil, nil, fmt.Errorf("this looks like part of a split archive, but volume %d is missing", seq)
 		}
 		var trailerSize int64
 		if vol.trailer != nil {

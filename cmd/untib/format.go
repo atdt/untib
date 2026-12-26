@@ -241,7 +241,11 @@ func printInfoHeader(w io.Writer, rep *tib.InfoReport, verbose bool) {
 		fmt.Fprintf(w, "volumes: %d\n", len(rep.Volumes))
 		var total int64
 		for _, v := range rep.Volumes {
-			fmt.Fprintf(w, "  %3d  %10s  %s\n", v.Sequence, formatSize(v.Size), filepath.Base(v.Path))
+			suffix := ""
+			if v.Uncommitted {
+				suffix = " (uncommitted)"
+			}
+			fmt.Fprintf(w, "  %3d  %10s  %s%s\n", v.Sequence, formatSize(v.Size), filepath.Base(v.Path), suffix)
 			total += v.Size
 		}
 		fmt.Fprintf(w, "total: %s\n", formatSize(total))

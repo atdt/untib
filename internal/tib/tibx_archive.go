@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"iter"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -53,30 +55,92 @@ func (a *tibxArchive) items() ([]tibxItemEntry, error) {
 	return it, nil
 }
 
+func (a *tibxArchive) trailingDataWarning() string {
+	st := a.store
+	if st.trailingBytes <= 0 {
+		return ""
+	}
+	prefix := fmt.Sprintf("newer slices may be missing: %d bytes follow the last valid commit record", st.trailingBytes)
+	if len(st.tailVolumes) > 0 {
+		names := make([]string, len(st.tailVolumes))
+		for i, v := range st.tailVolumes {
+			names[i] = filepath.Base(v.path)
+		}
+		prefix += fmt.Sprintf(" (including %s)", strings.Join(names, ", "))
+		if st.nextVolumeName != "" {
+			return fmt.Sprintf("%s; this looks like part of a split archive missing %s, or a backup was interrupted", prefix, st.nextVolumeName)
+		}
+		return prefix + ", because a split volume is missing or a backup was interrupted"
+	}
+	if st.nextVolumeName != "" {
+		return fmt.Sprintf("%s, because a split volume (such as %s) is missing, a backup was interrupted, or the archive is damaged", prefix, st.nextVolumeName)
+	}
+	return prefix + ", because a split volume is missing, a backup was interrupted, or the archive is damaged"
+}
+
 func (a *tibxArchive) warnArchive(warn WarnFunc) {
 	if alg := a.store.header.SegmentHashAlg; alg != tibxHashSHA1 && warn != nil {
 		a.hashWarning.Do(func() {
 			warnf(warn, "unknown segment hash algorithm %d, segment digests will not be checked", alg)
 		})
 	}
-	if a.store.trailingBytes > 0 {
-		warnf(warn, "newer slices may be missing: %d bytes follow the last valid commit record, because a backup was interrupted or the archive is damaged", a.store.trailingBytes)
+	if msg := a.trailingDataWarning(); msg != "" {
+		warnf(warn, "%s", msg)
 	}
 	if a.store.header.InProgressSlice != 0 {
 		warnf(warn, "ignoring in-progress slice %d", a.store.header.InProgressSlice)
 	}
 }
 
+func (a *tibxArchive) incompleteArchiveError() error {
+	st := a.store
+	if st.nextVolumeName == "" {
+		return nil
+	}
+	if len(st.tailVolumes) > 0 {
+		return fmt.Errorf("archive has no complete slices; this looks like part of a split archive missing %s", st.nextVolumeName)
+	}
+	if st.trailingBytes > 0 {
+		return fmt.Errorf("archive has no complete slices; a later split volume (such as %s) may be missing, or the backup was interrupted", st.nextVolumeName)
+	}
+	return nil
+}
+
+func (a *tibxArchive) loadUnlockedSlices(pw PasswordFunc, warn WarnFunc) ([]tibxSlice, error) {
+	a.warnArchive(warn)
+	sls, err := a.slices()
+	if err != nil {
+		return nil, err
+	}
+	if len(sls) == 0 {
+		if err := a.incompleteArchiveError(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := a.store.ensureUnlocked(pw, true); err != nil {
+		return nil, err
+	}
+	return sls, nil
+}
+
 func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	a.warnArchive(opts.Warn)
 
-	vols := make([]VolumeInfo, len(a.store.volumes))
-	for i, v := range a.store.volumes {
-		vols[i] = VolumeInfo{
+	vols := make([]VolumeInfo, 0, len(a.store.volumes)+len(a.store.tailVolumes))
+	for _, v := range a.store.volumes {
+		vols = append(vols, VolumeInfo{
 			Sequence: v.index,
 			Path:     v.path,
 			Size:     v.size,
-		}
+		})
+	}
+	for _, v := range a.store.tailVolumes {
+		vols = append(vols, VolumeInfo{
+			Sequence:    v.index,
+			Path:        v.path,
+			Size:        v.size,
+			Uncommitted: true,
+		})
 	}
 
 	var kind ArchiveKind
@@ -101,6 +165,10 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 	sls, err := a.slices()
 	if err != nil {
 		return nil, err
+	}
+	if len(sls) == 0 {
+		rep.Err = a.incompleteArchiveError()
+		return rep, nil
 	}
 
 	skipped, err := a.store.ensureUnlocked(opts.Password, false)
@@ -203,11 +271,7 @@ func (a *tibxArchive) OpenSlice(ctx context.Context, opts SliceOptions) (Slice, 
 	if a.store.scheme != "disk" && a.store.scheme != "file" {
 		return nil, fmt.Errorf("scheme %q is not a file-level or disk backup", a.store.scheme)
 	}
-	if _, err := a.store.ensureUnlocked(opts.Password, true); err != nil {
-		return nil, err
-	}
-	a.warnArchive(opts.Warn)
-	sls, err := a.slices()
+	sls, err := a.loadUnlockedSlices(opts.Password, opts.Warn)
 	if err != nil {
 		return nil, err
 	}
@@ -374,12 +438,7 @@ func (s *tibxFileSlice) Extract(ctx context.Context, opts ExtractOptions) (Extra
 }
 
 func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
-	if _, err := a.store.ensureUnlocked(opts.Password, true); err != nil {
-		return VerifyReport{}, err
-	}
-	a.warnArchive(opts.Warn)
-
-	sls, err := a.slices()
+	sls, err := a.loadUnlockedSlices(opts.Password, opts.Warn)
 	if err != nil {
 		return VerifyReport{}, err
 	}

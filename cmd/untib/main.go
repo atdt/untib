@@ -232,11 +232,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	default:
 		if info, err := os.Stat(args[0]); err == nil && info.Mode().IsRegular() {
 			name := printable(args[0])
-			arg := name
-			if strings.Contains(arg, " ") {
-				arg = `"` + arg + `"`
-			}
-			fmt.Fprintf(a.stderr, "untib: \"%s\" is a file, not a command; try: untib info %s\n", name, arg)
+			fmt.Fprintf(a.stderr, "untib: \"%s\" is a file, not a command; try: untib info %s\n", name, quoteArg(args[0]))
 			return 2
 		}
 		fmt.Fprintf(a.stderr, "untib: unknown command %q\n\n", args[0])
@@ -584,24 +580,56 @@ func (a *app) finishMatched(patterns *tib.Patterns, failed *readErrors) error {
 	return errReported
 }
 
+func quoteArg(s string) string {
+	s = printable(s)
+	if strings.ContainsAny(s, " \t") {
+		return `"` + s + `"`
+	}
+	return s
+}
+
 // describeChoices adds the disks or partitions to an error that asks for one.
 func describeChoices(err error) error {
-	var descs []tib.DiskDescriptor
+	var b strings.Builder
 	var choosePart *tib.ErrNoPartitionChosen
 	var chooseDisk *tib.ErrNoDiskChosen
 	switch {
 	case errors.As(err, &choosePart):
-		descs = choosePart.Partitions
+		for _, d := range choosePart.Partitions {
+			suffix := ""
+			if !d.SupportsFileAccess() {
+				suffix = "[use rebuild or serve]"
+			}
+			b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, suffix)))
+		}
 	case errors.As(err, &chooseDisk):
-		descs = chooseDisk.Disks
+		for _, d := range chooseDisk.Disks {
+			b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
+		}
 	default:
 		return err
 	}
-	var b strings.Builder
-	for _, d := range descs {
-		b.WriteString("\n" + strings.TrimSpace(formatVolumeLine(d, "")))
-	}
 	return fmt.Errorf("%w:%s", err, b.String())
+}
+
+func describePartitionError(err error, archive string, sliceNum int) error {
+	var unsup *tib.ErrUnsupportedPartitionFS
+	if !errors.As(err, &unsup) {
+		return describeChoices(err)
+	}
+	label := ""
+	if unsup.FSType != "" {
+		label = " (" + unsup.FSType + ")"
+	}
+	var flags []string
+	if sliceNum != 0 {
+		flags = append(flags, fmt.Sprintf("-slice %d", sliceNum))
+	}
+	flags = append(flags, fmt.Sprintf("-partition %d", unsup.Partition))
+	flagStr := strings.Join(flags, " ")
+	archArg := quoteArg(archive)
+	return fmt.Errorf("partition %d%s is not NTFS, FAT or exFAT; to extract a raw image, run:\nuntib rebuild %s %s partition-%d.img\n(or use untib serve %s %s)",
+		unsup.Partition, label, flagStr, archArg, unsup.Partition, flagStr, archArg)
 }
 
 const partitionUsage = "partition number from 1, for a disk image (default: the only one)"
@@ -719,6 +747,9 @@ func (a *app) cmdInfo(ctx context.Context, args []string) error {
 		}
 	}
 	printInfoSlices(a.stdout, rep, verbose, showPassHint)
+	if rep.Err != nil {
+		return rep.Err
+	}
 	return sliceErrors(rep)
 }
 
@@ -819,7 +850,7 @@ func (a *app) cmdList(ctx context.Context, args []string) (err error) {
 		OnError:   failed.report,
 	}) {
 		if err != nil {
-			return describeChoices(err)
+			return describePartitionError(err, pos[0], sliceNum)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -928,7 +959,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	sum, err := sl.Extract(ctx, opts)
 	status.stop()
 	if err != nil && sum == (tib.ExtractSummary{Subdir: sum.Subdir}) {
-		return describeChoices(err)
+		return describePartitionError(err, pos[0], sliceNum)
 	}
 	report := func(count int, singular, plural string) {
 		if count == 0 {
@@ -1036,7 +1067,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 		defer arch.Close()
 		sum, err = ds.Rebuild(ctx, opts)
 		if err != nil {
-			return describeChoices(err)
+			return describePartitionError(err, pos[0], sliceNum)
 		}
 	}
 	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))

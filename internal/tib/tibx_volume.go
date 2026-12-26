@@ -90,12 +90,23 @@ type tibxVolFile struct {
 	path       string
 	size       int64
 	tailHeader *rawTibxArch
+	hasAnyARCI bool
 }
 
 func (v tibxVolFile) isTailOf(h *tibxHeader, lastIndex uint32) bool {
 	return v.index > lastIndex && v.tailHeader != nil &&
 		v.tailHeader.ArchiveUUID == h.ArchiveUUID && h.ArchiveUUID != [16]byte{} &&
 		v.tailHeader.CommittedLen > h.CommittedLen
+}
+
+func tibxVolumeFilename(baseStem, ext string, index uint32) string {
+	if baseStem == "" {
+		return fmt.Sprintf("volume %d", index)
+	}
+	if index == 0 {
+		return baseStem + ext
+	}
+	return fmt.Sprintf("%s-%04d%s", baseStem, index, ext)
 }
 
 type tibxVolTableEntry struct {
@@ -247,6 +258,11 @@ func (v *tibxVolFile) scanForARCI(checkVolIdx bool, wantUUID *[16]byte) (tibxARC
 				if rec, ok := parseTibxARCI(page, fileOff, checkVolIdx, v.index, wantUUID); ok {
 					return rec, true, nil
 				}
+				if (checkVolIdx || wantUUID != nil) && !v.hasAnyARCI {
+					if _, ok := parseTibxARCI(page, fileOff, false, 0, nil); ok {
+						v.hasAnyARCI = true
+					}
+				}
 			case tibxPageARCH:
 				// A split volume can end before its first commit record.
 				if v.tailHeader != nil || !validTibxPage(page) {
@@ -371,15 +387,24 @@ func parseTibxVolumeTable(data []byte) ([]tibxVolTableEntry, error) {
 	return entries, nil
 }
 
-func buildTibxRanges(table []tibxVolTableEntry, byIndex map[uint32]tibxVolFile) (*fileRanges, []tibxVolFile, error) {
+func buildTibxRanges(table []tibxVolTableEntry, byIndex map[uint32]tibxVolFile, baseStem, ext string) (*fileRanges, []tibxVolFile, error) {
+	var missing []string
+	for _, e := range table {
+		if _, ok := byIndex[e.Index]; !ok {
+			missing = append(missing, tibxVolumeFilename(baseStem, ext, e.Index))
+		}
+	}
+	if len(missing) > 0 {
+		if len(missing) == 1 {
+			return nil, nil, fmt.Errorf("this looks like part of a split archive, but %s is missing", missing[0])
+		}
+		return nil, nil, fmt.Errorf("this looks like part of a split archive, but these volumes are missing: %s", strings.Join(missing, ", "))
+	}
+
 	ranges := newFileRanges()
 	used := make([]tibxVolFile, 0, len(table))
 	for i, e := range table {
-		vf, ok := byIndex[e.Index]
-		if !ok {
-			ranges.Close()
-			return nil, nil, fmt.Errorf("volume %d of the archive is missing", e.Index)
-		}
+		vf := byIndex[e.Index]
 		if e.StartOffset > math.MaxInt64 {
 			ranges.Close()
 			return nil, nil, fmt.Errorf("volume %d start offset 0x%x overflows int64", e.Index, e.StartOffset)
@@ -397,14 +422,62 @@ func buildTibxRanges(table []tibxVolTableEntry, byIndex map[uint32]tibxVolFile) 
 	return ranges, used, nil
 }
 
+// collectTibxTailVolumes finds uncommitted continuation volumes after the last
+// committed volume in volTable and computes the total trailing byte count.
+func collectTibxTailVolumes(hdr *tibxHeader, last tibxVolTableEntry, byIndex map[uint32]tibxVolFile) ([]tibxVolFile, int64, error) {
+	var trailing int64
+	if hdr.CommittedLen > 0 {
+		if end, ok := checkedAddInt64(last.StartOffset, uint64(byIndex[last.Index].size)); ok && uint64(end) > hdr.CommittedLen {
+			trailing = end - int64(hdr.CommittedLen)
+		}
+	}
+
+	seen := make(map[uint32]tibxVolFile)
+	for _, v := range byIndex {
+		if v.isTailOf(hdr, last.Index) {
+			seen[v.index] = v
+		}
+	}
+	if trailing > 0 || hdr.InProgressSlice != 0 {
+		for idx := last.Index + 1; ; idx++ {
+			v, ok := byIndex[idx]
+			if !ok {
+				break
+			}
+			if _, already := seen[idx]; already {
+				continue
+			}
+			if !v.hasAnyARCI && v.tailHeader == nil && v.size >= tibxPageSize && isTibxVolume(v.path) {
+				seen[idx] = v
+				continue
+			}
+			break
+		}
+	}
+
+	tailVols := slices.SortedFunc(maps.Values(seen), func(a, b tibxVolFile) int {
+		return cmp.Compare(a.index, b.index)
+	})
+	for _, v := range tailVols {
+		total, ok := checkedAddInt64(uint64(trailing), uint64(v.size))
+		if !ok {
+			return nil, 0, errors.New("uncommitted byte count overflows int64")
+		}
+		trailing = total
+	}
+	return tailVols, trailing, nil
+}
+
 // tibxStore owns the opened volume files, parsed ARCH header, LSM tree
 // superblocks, encryption keys, and decoded caches for a .tibx archive.
 type tibxStore struct {
-	ranges        *fileRanges
-	volumes       []tibxVolFile
-	header        *tibxHeader
-	scheme        string
-	trailingBytes int64
+	ranges         *fileRanges
+	volumes        []tibxVolFile
+	tailVolumes    []tibxVolFile
+	nextVolumeName string
+	header         *tibxHeader
+	scheme         string
+	trailingBytes  int64
 
 	itemTree    *tibxTree
 	extentTree  *tibxTree
@@ -419,14 +492,14 @@ type tibxStore struct {
 	keys  map[uint32][]byte
 }
 
-func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]tibxVolFile, error) {
+func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]tibxVolFile, string, string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, "", "", err
 	}
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, "", "", err
 	}
 	base := tibxVolumeName(path, info, entries)
 	ext := filepath.Ext(base)
@@ -437,22 +510,23 @@ func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]t
 	exact := tibxVolFile{path: path, size: info.Size()}
 	ownARCI, hasOwnARCI, err := exact.scanForARCI(false, nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, "", "", err
 	}
 
 	type volCandidate struct {
-		baseStem string
-		exactIdx uint32
-		wantUUID *[16]byte
+		baseStem  string
+		nameStem  string // empty when filename suffix does not match the volume index
+		exactIdx  uint32
+		wantUUID  *[16]byte
 	}
 	var candidates []volCandidate
 	if hasOwnARCI {
 		uid := ownARCI.ArchiveUUID
 		ownVolIdx := ownARCI.VolEntries[0].Index
 		if ownVolIdx == 0 {
-			candidates = append(candidates, volCandidate{baseStem: stem, exactIdx: 0, wantUUID: &uid})
+			candidates = append(candidates, volCandidate{baseStem: stem, nameStem: stem, exactIdx: 0, wantUUID: &uid})
 		} else if pfx, idx, ok := splitTibxStem(stem); ok && idx == ownVolIdx {
-			candidates = append(candidates, volCandidate{baseStem: pfx, exactIdx: idx, wantUUID: &uid})
+			candidates = append(candidates, volCandidate{baseStem: pfx, nameStem: pfx, exactIdx: idx, wantUUID: &uid})
 		} else {
 			// Volume index in ARCI does not match the filename suffix; open the file alone.
 			candidates = append(candidates, volCandidate{baseStem: stem, exactIdx: ownVolIdx, wantUUID: &uid})
@@ -460,9 +534,9 @@ func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]t
 	} else {
 		// Requested volume holds no commit record of its own (e.g. an intermediate
 		// data-only split volume). Try it as volume 0, then as a split volume.
-		candidates = append(candidates, volCandidate{baseStem: stem, exactIdx: 0})
+		candidates = append(candidates, volCandidate{baseStem: stem, nameStem: stem, exactIdx: 0})
 		if pfx, idx, ok := splitTibxStem(stem); ok {
-			candidates = append(candidates, volCandidate{baseStem: pfx, exactIdx: idx})
+			candidates = append(candidates, volCandidate{baseStem: pfx, nameStem: pfx, exactIdx: idx})
 		}
 	}
 
@@ -476,7 +550,7 @@ func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]t
 			if vols[i].index != exact.index {
 				rec, ok, err = vols[i].scanForARCI(true, cand.wantUUID)
 				if err != nil {
-					return nil, nil, nil, err
+					return nil, nil, nil, "", "", err
 				}
 			}
 			if ok {
@@ -512,64 +586,67 @@ func loadTibxHeader(path string) (*tibxHeader, []tibxVolTableEntry, map[uint32]t
 		slices.SortFunc(tempTable, func(a, b tibxVolTableEntry) int {
 			return cmp.Or(cmp.Compare(a.StartOffset, b.StartOffset), cmp.Compare(a.Index, b.Index))
 		})
-		tempRanges, _, err := buildTibxRanges(tempTable, idxMap)
+		tempRanges, _, err := buildTibxRanges(tempTable, idxMap, cand.nameStem, ext)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, "", "", err
 		}
 		if arci.HeaderAlloc < tibxPageSize || arci.HeaderAlloc%tibxPageSize != 0 {
 			tempRanges.Close()
-			return nil, nil, nil, fmt.Errorf("invalid ARCH allocated size %d", arci.HeaderAlloc)
+			return nil, nil, nil, "", "", fmt.Errorf("invalid ARCH allocated size %d", arci.HeaderAlloc)
 		}
 		archRaw, err := readTibxPages(tempRanges, arci.HeaderOffset, int(arci.HeaderAlloc/tibxPageSize), tibxPageARCH, nil)
 		tempRanges.Close()
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("reading ARCH header: %w", err)
+			return nil, nil, nil, "", "", fmt.Errorf("reading ARCH header: %w", err)
 		}
 		parsedHdr, err := parseTibxHeader(archRaw)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, "", "", err
 		}
 		table, err := parseTibxVolumeTable(parsedHdr.items[18])
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("ARCH volume table: %w", err)
+			return nil, nil, nil, "", "", fmt.Errorf("ARCH volume table: %w", err)
 		}
-		// A volume without a commit must be in the table or identifiable by UUID.
-		if !hasOwnARCI && !exact.isTailOf(parsedHdr, table[len(table)-1].Index) &&
-			!slices.ContainsFunc(table, func(e tibxVolTableEntry) bool { return e.Index == exact.index }) {
-			continue
+		// A volume without a commit must be in the table or a continuation tail of this archive.
+		if !hasOwnARCI && !slices.ContainsFunc(table, func(e tibxVolTableEntry) bool { return e.Index == exact.index }) {
+			tails, _, tailErr := collectTibxTailVolumes(parsedHdr, table[len(table)-1], idxMap)
+			if tailErr != nil || !slices.ContainsFunc(tails, func(v tibxVolFile) bool { return v.index == exact.index }) {
+				continue
+			}
 		}
-		return parsedHdr, table, idxMap, nil
+		return parsedHdr, table, idxMap, cand.nameStem, ext, nil
 	}
-	return nil, nil, nil, fmt.Errorf("%s: no valid ARCI commit record found", path)
+	if pfx, idx, ok := splitTibxStem(stem); ok && isTibxVolume(path) {
+		return nil, nil, nil, "", "", fmt.Errorf("%s: this looks like part of a split archive, but other volumes (such as %s or %s) are missing",
+			base, tibxVolumeFilename(pfx, ext, 0), tibxVolumeFilename(pfx, ext, idx+1))
+	}
+	return nil, nil, nil, "", "", fmt.Errorf("%s: no valid ARCI commit record found", path)
 }
 
 func openTibxStore(path string) (*tibxStore, error) {
-	hdr, volTable, byIndex, err := loadTibxHeader(path)
+	hdr, volTable, byIndex, baseStem, ext, err := loadTibxHeader(path)
 	if err != nil {
 		return nil, err
 	}
 
-	ranges, usedVols, err := buildTibxRanges(volTable, byIndex)
+	ranges, usedVols, err := buildTibxRanges(volTable, byIndex, baseStem, ext)
 	if err != nil {
 		return nil, err
 	}
 
-	var trailing int64
 	last := volTable[len(volTable)-1]
-	if hdr.CommittedLen > 0 {
-		if end, ok := checkedAddInt64(last.StartOffset, uint64(byIndex[last.Index].size)); ok && uint64(end) > hdr.CommittedLen {
-			trailing = end - int64(hdr.CommittedLen)
-		}
+	tailVols, trailing, err := collectTibxTailVolumes(hdr, last, byIndex)
+	if err != nil {
+		ranges.Close()
+		return nil, err
 	}
-	for _, v := range byIndex {
-		if v.isTailOf(hdr, last.Index) {
-			total, ok := checkedAddInt64(uint64(trailing), uint64(v.size))
-			if !ok {
-				ranges.Close()
-				return nil, errors.New("uncommitted byte count overflows int64")
-			}
-			trailing = total
+	var nextName string
+	if baseStem != "" {
+		nextIdx := last.Index + 1
+		if len(tailVols) > 0 {
+			nextIdx = tailVols[len(tailVols)-1].index + 1
 		}
+		nextName = tibxVolumeFilename(baseStem, ext, nextIdx)
 	}
 
 	var scheme string
@@ -579,11 +656,13 @@ func openTibxStore(path string) (*tibxStore, error) {
 	}
 
 	st := &tibxStore{
-		ranges:        ranges,
-		volumes:       usedVols,
-		header:        hdr,
-		scheme:        scheme,
-		trailingBytes: trailing,
+		ranges:         ranges,
+		volumes:        usedVols,
+		tailVolumes:    tailVols,
+		nextVolumeName: nextName,
+		header:         hdr,
+		scheme:         scheme,
+		trailingBytes:  trailing,
 		nodeCache: newFIFOCache[uint64](16<<20, func(n *tibxNode) int64 {
 			return n.approxBytes
 		}),

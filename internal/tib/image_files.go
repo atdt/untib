@@ -26,6 +26,33 @@ func (e *ErrNoPartitionChosen) Error() string {
 	return fmt.Sprintf("the disk image has %d partitions; pass -partition", len(e.Partitions))
 }
 
+// ErrUnsupportedPartitionFS is returned by List and Extract when a partition's
+// filesystem is not NTFS, FAT, or exFAT.
+type ErrUnsupportedPartitionFS struct {
+	Partition int
+	FSType    string
+}
+
+func (e *ErrUnsupportedPartitionFS) Error() string {
+	label := ""
+	if e.FSType != "" {
+		label = " (" + e.FSType + ")"
+	}
+	return fmt.Sprintf("partition %d%s is not NTFS, FAT or exFAT; use untib rebuild or untib serve", e.Partition, label)
+}
+
+// SupportsFileAccess reports whether d's recorded filesystem type can be read
+// by List and Extract. Unknown or empty types return true because List and
+// Extract check the boot sector directly.
+func (d DiskDescriptor) SupportsFileAccess() bool {
+	switch d.FSType {
+	case "", "unrecognized", "NTFS", "FAT12/16", "FAT32", "exFAT":
+		return true
+	default:
+		return false
+	}
+}
+
 func rejectPartition(number int) error {
 	if number != 0 {
 		return errors.New("-partition applies only to disk images, and this is a file-level backup")
@@ -96,11 +123,7 @@ func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.
 	} else if !errors.Is(err, fat.ErrNotFAT) {
 		return nil, fmt.Errorf("partition %d: %w", desc.Partition, err)
 	}
-	label := ""
-	if desc.FSType != "" {
-		label = " (" + desc.FSType + ")"
-	}
-	return nil, fmt.Errorf("partition %d%s is not NTFS, FAT or exFAT; use untib rebuild or untib serve", desc.Partition, label)
+	return nil, &ErrUnsupportedPartitionFS{Partition: desc.Partition, FSType: desc.FSType}
 }
 
 // walkImage calls visit for everything below dir, folders before their

@@ -1444,8 +1444,8 @@ func TestTibxSyntheticLZ4LSMExtentsAndErrors(t *testing.T) {
 			}
 		}
 		_, err := Open(filepath.Join(dir, "tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass.tibx"))
-		if err == nil || !strings.Contains(err.Error(), "volume 1") {
-			t.Fatalf("expected missing volume 1 error, got: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "split archive") || !strings.Contains(err.Error(), "-0001.tibx is missing") {
+			t.Fatalf("expected missing split volume error, got: %v", err)
 		}
 
 		// Corrupt a byte in active segment page 3 and confirm Verify fails on page CRC-32C.
@@ -1664,6 +1664,71 @@ func TestTibxVolumeDiscoveryEdgeCases(t *testing.T) {
 		}
 		if len(rep.Volumes) != 3 || len(rep.Slices) != 1 {
 			t.Fatalf("unexpected Info: %+v", rep)
+		}
+	})
+
+	t.Run("missing final split volume", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		const srcStem = "tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass"
+		for _, suffix := range []string{"", "-0001"} {
+			data, err := os.ReadFile(filepath.Join(fix, srcStem+suffix+".tibx"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "laptop"+suffix+".tibx"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"laptop.tibx", "laptop-0001.tibx"} {
+			a, err := Open(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatalf("Open(%s): %v", name, err)
+			}
+			var warns []string
+			rep, err := a.Info(InfoOptions{Warn: func(msg string) { warns = append(warns, msg) }})
+			if err != nil {
+				a.Close()
+				t.Fatalf("Info(%s): %v", name, err)
+			}
+			if len(rep.Volumes) != 2 || !rep.Volumes[1].Uncommitted {
+				a.Close()
+				t.Fatalf("%s: volumes = %+v, want 2 with second uncommitted", name, rep.Volumes)
+			}
+			if len(warns) == 0 || !strings.Contains(warns[0], "laptop-0002.tibx") || !strings.Contains(warns[0], "laptop-0001.tibx") {
+				a.Close()
+				t.Fatalf("%s: warns = %q, want mention of laptop-0001.tibx and laptop-0002.tibx", name, warns)
+			}
+			if rep.Err == nil || !strings.Contains(rep.Err.Error(), "laptop-0002.tibx") {
+				a.Close()
+				t.Fatalf("%s: rep.Err = %v, want missing laptop-0002.tibx", name, rep.Err)
+			}
+			if _, err := a.OpenSlice(t.Context(), SliceOptions{}); err == nil || !strings.Contains(err.Error(), "laptop-0002.tibx") {
+				a.Close()
+				t.Fatalf("%s: OpenSlice = %v, want missing laptop-0002.tibx", name, err)
+			}
+			if _, err := a.Verify(t.Context(), VerifyOptions{}); err == nil || !strings.Contains(err.Error(), "laptop-0002.tibx") {
+				a.Close()
+				t.Fatalf("%s: Verify = %v, want missing laptop-0002.tibx", name, err)
+			}
+			a.Close()
+		}
+	})
+
+	t.Run("standalone middle split volume", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		data, err := os.ReadFile(filepath.Join(fix, "tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass-0001.tibx"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		alone := filepath.Join(dir, "laptop-0001.tibx")
+		if err := os.WriteFile(alone, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = Open(alone)
+		if err == nil || !strings.Contains(err.Error(), "split archive") || !strings.Contains(err.Error(), "laptop.tibx") || !strings.Contains(err.Error(), "laptop-0002.tibx") {
+			t.Fatalf("Open(alone) = %v, want split archive hint naming laptop.tibx and laptop-0002.tibx", err)
 		}
 	})
 }

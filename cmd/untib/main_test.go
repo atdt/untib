@@ -918,6 +918,36 @@ func TestCLITibxCommands(t *testing.T) {
 		t.Fatalf("partition 2 file missing: %v", err)
 	}
 
+	// Unsupported partitions are marked in the partition chooser and print a concrete rebuild command.
+	code, _, errOut = runCLI("", nil, "list", twoDisks)
+	if code != 1 || !strings.Contains(errOut, "partition 4: 4.0 MiB (1.8 MiB used, ext4, ti14ext4) [use rebuild or serve]") ||
+		strings.Contains(errOut, "TI80NTFS) [use rebuild") {
+		t.Fatalf("list partition chooser: code=%d err=%q", code, errOut)
+	}
+	code, _, errOut = runCLI("", nil, "extract", "-slice", "1", "-partition", "4", twoDisks, "-d", t.TempDir())
+	wantCmd := "untib rebuild -slice 1 -partition 4 " + twoDisks + " partition-4.img"
+	if code != 1 || !strings.Contains(errOut, wantCmd) {
+		t.Fatalf("extract unsupported partition: code=%d err=%q, want %q", code, errOut, wantCmd)
+	}
+
+	// Missing final split volume lists uncommitted sibling volume, names the missing file, and exits 1.
+	splitDir := t.TempDir()
+	const splitStem = "tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass"
+	for _, suffix := range []string{"", "-0001"} {
+		data, err := os.ReadFile(filepath.Join(fix, splitStem+suffix+".tibx"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(splitDir, "laptop"+suffix+".tibx"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errOut = runCLI("", nil, "info", filepath.Join(splitDir, "laptop.tibx"))
+	if code != 1 || !strings.Contains(out, "volumes: 2\n") || !strings.Contains(out, "laptop-0001.tibx (uncommitted)") ||
+		!strings.Contains(errOut, "laptop-0002.tibx") {
+		t.Fatalf("info missing final split: code=%d out=%q err=%q", code, out, errOut)
+	}
+
 	// -map-offset/-map-end rejected cleanly on .tibx.
 	code, _, errOut = runCLI("", nil, "info", "-map-offset", "0", "-map-end", "16", twoDisks)
 	if code == 0 || !strings.Contains(errOut, ".tibx") {
