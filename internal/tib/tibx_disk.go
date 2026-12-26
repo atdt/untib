@@ -88,10 +88,9 @@ func readTibxMetaXML(st *tibxStore, items []tibxItemEntry, sliceID uint32) (stri
 	return string(raw), err
 }
 
-func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]tibxDiskItem, error) {
+func groupTibxDisks(items []tibxItemEntry) []tibxDiskItem {
 	var disks []tibxDiskItem
 	byDisk := make(map[int]int)
-
 	for _, e := range items {
 		dIdx, pIdx, ok := parseTibxDiskPath(e.rawPath)
 		if !ok {
@@ -105,26 +104,12 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 		}
 		d := &disks[di]
 		if pIdx == 0 {
-			desc, err := decodeTibxItemTags(st, e, sliceID, "disk")
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", e.rawPath, err)
-			}
 			d.hasDisk = true
 			d.entry = e
-			d.desc = desc
 		} else {
-			desc, err := decodeTibxItemTags(st, e, sliceID, "partition")
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", e.rawPath, err)
-			}
-			d.parts = append(d.parts, tibxPartItem{
-				partIndex: pIdx,
-				entry:     e,
-				desc:      desc,
-			})
+			d.parts = append(d.parts, tibxPartItem{partIndex: pIdx, entry: e})
 		}
 	}
-
 	slices.SortFunc(disks, func(a, b tibxDiskItem) int {
 		return cmp.Compare(a.diskIndex, b.diskIndex)
 	})
@@ -135,15 +120,53 @@ func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]t
 			return cmp.Compare(a.partIndex, b.partIndex)
 		})
 		d.number = i + 1
-		d.desc.Kind = "disk"
-		d.desc.Disk = i + 1
 		for j := range d.parts {
 			partNum++
 			d.parts[j].number = partNum
-			d.parts[j].desc.Partition = partNum
+		}
+	}
+	return disks
+}
+
+func resolveTibxDisks(st *tibxStore, items []tibxItemEntry, sliceID uint32) ([]tibxDiskItem, error) {
+	disks := groupTibxDisks(items)
+	for i := range disks {
+		d := &disks[i]
+		if d.hasDisk {
+			desc, err := decodeTibxItemTags(st, d.entry, sliceID, "disk")
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", d.entry.rawPath, err)
+			}
+			d.desc = desc
+		}
+		d.desc.Kind = "disk"
+		d.desc.Disk = d.number
+		for j := range d.parts {
+			p := &d.parts[j]
+			desc, err := decodeTibxItemTags(st, p.entry, sliceID, "partition")
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", p.entry.rawPath, err)
+			}
+			desc.Partition = p.number
+			p.desc = desc
 		}
 	}
 	return disks, nil
+}
+
+// tibxDiskLabels maps each diskN and diskN/partM raw path in items to its
+// 1-based "disk N" or "partition M" label, matching resolveTibxDisks.
+func tibxDiskLabels(items []tibxItemEntry) map[string]string {
+	labels := make(map[string]string)
+	for _, d := range groupTibxDisks(items) {
+		if d.hasDisk {
+			labels[d.entry.rawPath] = fmt.Sprintf("disk %d", d.number)
+		}
+		for _, p := range d.parts {
+			labels[p.entry.rawPath] = fmt.Sprintf("partition %d", p.number)
+		}
+	}
+	return labels
 }
 
 // ErrNoDiskChosen is returned by Rebuild and OpenDisk for a disk image with

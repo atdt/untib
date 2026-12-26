@@ -465,6 +465,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 			return VerifyReport{}, err
 		}
 		rep.SliceCount = n
+		cv.report(rec)
 		return rec.finish(rep)
 	}
 
@@ -570,6 +571,7 @@ func (a *trailerArchive) Verify(ctx context.Context, opts VerifyOptions) (Verify
 		}
 	}
 	rep.Blobs = len(verifiedBlobs)
+	cv.report(rec)
 	return rec.finish(rep)
 }
 

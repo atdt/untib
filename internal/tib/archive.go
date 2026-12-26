@@ -404,30 +404,34 @@ func newVerifyRecorder() *verifyRecorder {
 }
 
 func (r *verifyRecorder) add(sliceNum int, path string, isFile bool, err error) {
-	if sliceNum > 0 {
-		r.badSlice[sliceNum] = struct{}{}
-	}
 	if isFile && path != "" {
 		r.badFiles[path] = struct{}{}
-	}
-	key := verifyProblemKey{path: path, msg: err.Error()}
-	if idx, ok := r.byKey[key]; ok {
-		if sliceNum > 0 && !slices.Contains(r.problems[idx].Slices, sliceNum) {
-			r.problems[idx].Slices = append(r.problems[idx].Slices, sliceNum)
-			slices.Sort(r.problems[idx].Slices)
-		}
-		return
 	}
 	var sls []int
 	if sliceNum > 0 {
 		sls = []int{sliceNum}
 	}
-	r.byKey[key] = len(r.problems)
-	r.problems = append(r.problems, VerifyProblem{
-		Slices: sls,
-		Path:   path,
-		Err:    err,
-	})
+	r.addSlices(sls, path, err)
+}
+
+func (r *verifyRecorder) addSlices(sliceNums []int, path string, err error) {
+	key := verifyProblemKey{path: path, msg: err.Error()}
+	idx, ok := r.byKey[key]
+	if !ok {
+		idx = len(r.problems)
+		r.byKey[key] = idx
+		r.problems = append(r.problems, VerifyProblem{Path: path, Err: err})
+	}
+	p := &r.problems[idx]
+	for _, s := range sliceNums {
+		if s > 0 {
+			r.badSlice[s] = struct{}{}
+			if !slices.Contains(p.Slices, s) {
+				p.Slices = append(p.Slices, s)
+			}
+		}
+	}
+	slices.Sort(p.Slices)
 }
 
 func (r *verifyRecorder) finish(rep VerifyReport) (VerifyReport, error) {

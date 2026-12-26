@@ -461,6 +461,7 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	type segRef struct {
 		slice  int
 		path   string
+		isDisk bool // true when path is a "disk N" or "partition M" label
 		isFile bool
 	}
 	type segCheck struct {
@@ -478,12 +479,16 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 	segMap := make(map[uint64]*segCheck)
 	var segOrder []*segCheck
 	metaStreamSegs := make(map[metaStreamKey][]uint64)
+	sliceDiskLabels := make(map[uint32]map[string]string)
 
-	itemDisplay := func(item tibxItemEntry) (string, bool) {
+	itemDisplay := func(sliceID uint32, item tibxItemEntry) (dispPath string, isDisk, isRegularFile bool) {
 		if a.store.scheme == "file" && !isTibxMetaPath(item.rawPath) && item.subtype != tibxSubtypeContainer {
-			return displayPath(decodeTibxPathComponents(item.rawPath)), item.subtype != tibxSubtypeDir
+			return displayPath(decodeTibxPathComponents(item.rawPath)), false, item.subtype != tibxSubtypeDir
 		}
-		return item.rawPath, false
+		if lbl, ok := sliceDiskLabels[sliceID][item.rawPath]; ok {
+			return lbl, true, false
+		}
+		return item.rawPath, false, false
 	}
 
 	for _, sl := range selected {
@@ -491,11 +496,14 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 			return VerifyReport{}, err
 		}
 		live := resolveTibxSliceItems(allItems, sl)
+		if a.store.scheme == "disk" {
+			sliceDiskLabels[sl.id] = tibxDiskLabels(live)
+		}
 		for _, item := range live {
 			if err := ctx.Err(); err != nil {
 				return VerifyReport{}, err
 			}
-			dispPath, isRegularFile := itemDisplay(item)
+			dispPath, isDisk, isRegularFile := itemDisplay(sl.id, item)
 			if a.store.scheme == "file" && !isTibxMetaPath(item.rawPath) && item.subtype != tibxSubtypeContainer {
 				if item.subtype == tibxSubtypeDir {
 					rep.Dirs++
@@ -527,7 +535,7 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 					} else if end > sc.maxNeeded {
 						sc.maxNeeded = end
 					}
-					sc.refs = append(sc.refs, segRef{slice: sl.number, path: dispPath, isFile: isRegularFile})
+					sc.refs = append(sc.refs, segRef{slice: sl.number, path: dispPath, isDisk: isDisk, isFile: isRegularFile})
 				}
 			}
 		}
@@ -575,9 +583,30 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 		}
 		rep.BadChunks++
 		badSegs[sc.segID] = true
-		for _, ref := range sc.refs {
-			rec.add(ref.slice, ref.path, ref.isFile, segErrs[i])
+		if a.store.scheme == "file" {
+			for _, ref := range sc.refs {
+				rec.add(ref.slice, ref.path, ref.isFile, segErrs[i])
+			}
+			continue
 		}
+		// Disk images report one line per damaged segment using info's disk/partition labels.
+		sls := make([]int, len(sc.refs))
+		var diskLabels, otherPaths []string
+		for j, ref := range sc.refs {
+			sls[j] = ref.slice
+			dst := &otherPaths
+			if ref.isDisk {
+				dst = &diskLabels
+			}
+			if ref.path != "" && !slices.Contains(*dst, ref.path) {
+				*dst = append(*dst, ref.path)
+			}
+		}
+		labels := diskLabels
+		if len(labels) == 0 {
+			labels = otherPaths
+		}
+		rec.addSlices(sls, strings.Join(labels, ", "), segErrs[i])
 	}
 
 	streamDamaged := func(sliceID uint32, rawPath string, sid uint8) bool {
@@ -596,7 +625,7 @@ func (a *tibxArchive) Verify(ctx context.Context, opts VerifyOptions) (VerifyRep
 			if err := ctx.Err(); err != nil {
 				return VerifyReport{}, err
 			}
-			dispPath, isRegularFile := itemDisplay(item)
+			dispPath, _, isRegularFile := itemDisplay(sl.id, item)
 			switch a.store.scheme {
 			case "disk":
 				if _, pIdx, ok := parseTibxDiskPath(item.rawPath); ok && !streamDamaged(sl.id, item.rawPath, 1) {

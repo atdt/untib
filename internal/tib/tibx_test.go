@@ -2272,4 +2272,75 @@ func TestTibxVerifyContinuesPastDamage(t *testing.T) {
 	if rep.BadChunks != 1 || rep.BadFiles < 1 || !slices.Equal(rep.AffectedSlices, []int{3}) {
 		t.Fatalf("slice3 damaged: rep=%+v err=%v", rep, err)
 	}
+
+	// Disk .tibx: partition numbers match info (disk2/part1 -> partition 3) and
+	// each damaged segment produces one problem even if internal items share it.
+	twoSrc := filepath.Join(fixturesDir(t), "tibx-two-disks.tibx")
+	twoOrig, err := os.ReadFile(twoSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aTwo := openArchive(t, twoSrc).(*tibxArchive)
+	twoSls, err := aTwo.slices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	twoItems, err := aTwo.items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var part3Off uint64
+	for _, item := range resolveTibxSliceItems(twoItems, twoSls[0]) {
+		if item.rawPath != "disk2/part1" {
+			continue
+		}
+		s0, ok := item.stream(0)
+		if !ok {
+			continue
+		}
+		sm, err := aTwo.store.openStream(s0, twoSls[0].id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx, err := aTwo.store.lookupSegment(sm.runs[0].segID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part3Off = idx.globalOffset
+		break
+	}
+	if part3Off == 0 {
+		t.Fatal("did not find disk2/part1 segment offset")
+	}
+	twoBad := bytes.Clone(twoOrig)
+	twoBad[part3Off+100] ^= 0xa5
+	twoBadPath := filepath.Join(t.TempDir(), "two-bad.tibx")
+	if err := os.WriteFile(twoBadPath, twoBad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = openArchive(t, twoBadPath).Verify(t.Context(), VerifyOptions{})
+	if err == nil || rep.BadChunks != 1 || len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0].Path, "partition 3") {
+		t.Fatalf("two-disks damaged: rep=%+v err=%v", rep, err)
+	}
+
+	// Incremental disk .tibx: internal part/<uuid> aliases do not duplicate the problem line.
+	incSrc := filepath.Join(fixturesDir(t), "tibx-mbr-disk-incremental.tibx")
+	incBad, err := os.ReadFile(incSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p := 2; p < len(incBad)/tibxPageSize-4; p++ {
+		if incBad[p*tibxPageSize+1] == tibxPageSeg {
+			incBad[p*tibxPageSize+100] ^= 0xa5
+			break
+		}
+	}
+	incBadPath := filepath.Join(t.TempDir(), "inc-bad.tibx")
+	if err := os.WriteFile(incBadPath, incBad, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = openArchive(t, incBadPath).Verify(t.Context(), VerifyOptions{})
+	if err == nil || rep.BadChunks != 1 || len(rep.Problems) != 1 || rep.Problems[0].Path != "partition 1" {
+		t.Fatalf("inc-disk damaged: rep=%+v err=%v", rep, err)
+	}
 }

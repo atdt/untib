@@ -1343,6 +1343,63 @@ func TestVerifyContinuesPastDamage(t *testing.T) {
 		if rep.BadChunks != 2 || len(rep.Problems) != 2 || rep.Chunks <= 2 || !slices.Equal(rep.AffectedSlices, []int{1}) {
 			t.Fatalf("disk Verify = %+v, err=%v", rep, err)
 		}
+		if rep.Problems[0].Path != "partition 1" || rep.Problems[1].Path != "partition 1" {
+			t.Fatalf("disk Verify paths = %+v, want partition 1", rep.Problems)
+		}
+	})
+
+	t.Run("disk-tib-shared-chunk-one-line", func(t *testing.T) {
+		dir := t.TempDir()
+		base := copyFixtureTo(t, dir, "whole-disk.tib")
+		inc := copyFixtureTo(t, dir, "whole-disk-incremental.tib")
+		arch := openArchive(t, inc).(*trailerArchive)
+		loaded, err := loadSectorSlices(arch.segs, arch.sliceBounds(), nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mDisk, err := loadChunkMap(loaded.reader, loaded.slices[0].maps[0].MapOffset, loaded.slices[0].maps[0].MapEnd)
+		if err != nil || len(mDisk.Chunks) == 0 {
+			t.Fatalf("loadChunkMap disk: len=%d err=%v", len(mDisk.Chunks), err)
+		}
+		m1, err := loadChunkMap(loaded.reader, loaded.slices[0].maps[1].MapOffset, loaded.slices[0].maps[1].MapEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m2, err := loadChunkMap(loaded.reader, loaded.slices[1].maps[1].MapOffset, loaded.slices[1].maps[1].MapEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inSlice2 := make(map[int64]bool, len(m2.Chunks))
+		for _, c := range m2.Chunks {
+			inSlice2[c.Offset] = true
+		}
+		var sharedOff int64 = -1
+		for _, c := range m1.Chunks {
+			if inSlice2[c.Offset] {
+				sharedOff = c.Offset
+				break
+			}
+		}
+		if sharedOff < 0 {
+			t.Fatal("did not find a chunk shared by slices 1 and 2")
+		}
+		hdrLen := volumeHeaderLen(t, base)
+		diskOff := hdrLen + mDisk.Chunks[0].Offset + 8
+		partOff := hdrLen + sharedOff + 8
+		arch.Close()
+
+		flipFileByte(t, base, diskOff)
+		flipFileByte(t, base, partOff)
+
+		rep, err := openArchive(t, inc).Verify(t.Context(), VerifyOptions{Jobs: 2})
+		if err == nil {
+			t.Fatal("expected Verify error")
+		}
+		if rep.BadChunks != 2 || len(rep.Problems) != 2 ||
+			rep.Problems[0].Path != "disk" || !slices.Equal(rep.Problems[0].Slices, []int{1}) ||
+			rep.Problems[1].Path != "partition 1" || !slices.Equal(rep.Problems[1].Slices, []int{1, 2}) {
+			t.Fatalf("shared chunk Verify = %+v, err=%v", rep, err)
+		}
 	})
 
 	t.Run("file-tib-two-items", func(t *testing.T) {

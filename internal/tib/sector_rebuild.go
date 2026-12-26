@@ -864,19 +864,42 @@ type chunkKey struct {
 	md5          string
 }
 
+type verifiedChunk struct {
+	err    error
+	slices []int
+	labels []string
+}
+
+func (c *verifiedChunk) addRef(sliceNum int, label string) {
+	if sliceNum > 0 && !slices.Contains(c.slices, sliceNum) {
+		c.slices = append(c.slices, sliceNum)
+	}
+	if label != "" && !slices.Contains(c.labels, label) {
+		c.labels = append(c.labels, label)
+	}
+}
+
 type chunkVerifier struct {
-	seen map[chunkKey]error
+	seen  map[chunkKey]*verifiedChunk
+	order []*verifiedChunk
 }
 
 func newChunkVerifier() *chunkVerifier {
-	return &chunkVerifier{seen: make(map[chunkKey]error)}
+	return &chunkVerifier{seen: make(map[chunkKey]*verifiedChunk)}
+}
+
+func (v *chunkVerifier) report(rec *verifyRecorder) {
+	for _, vc := range v.order {
+		if vc.err != nil {
+			rec.addSlices(vc.slices, strings.Join(vc.labels, ", "), vc.err)
+		}
+	}
 }
 
 type verifyChunkWork struct {
 	chunk Chunk
 	m     *ChunkMap
-	key   chunkKey
-	label string
+	vc    *verifiedChunk
 }
 
 type verifyMapCounts struct {
@@ -886,14 +909,21 @@ type verifyMapCounts struct {
 	blocks    int
 }
 
+func mapLabel(sm SliceMap) string {
+	if sm.Partition != 0 {
+		return fmt.Sprintf("partition %d", sm.Partition)
+	}
+	if sm.Kind == "disk" {
+		return "disk"
+	}
+	return ""
+}
+
 func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps []SliceMap, sliceNum, jobs int, progressFn ProgressFunc, warn WarnFunc, rec *verifyRecorder) (verifyMapCounts, error) {
 	var work []verifyChunkWork
 	mapsVerified := 0
 	for _, sm := range sliceMaps {
-		label := ""
-		if sm.Partition != 0 {
-			label = fmt.Sprintf("partition %d", sm.Partition)
-		}
+		label := mapLabel(sm)
 		m, err := loadChunkMap(r, sm.MapOffset, sm.MapEnd)
 		if err != nil {
 			rec.add(sliceNum, label, false, err)
@@ -914,14 +944,15 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 				blockSize:    m.BlockSize,
 				md5:          string(c.md5),
 			}
-			if prevErr, ok := v.seen[key]; ok {
-				if prevErr != nil {
-					rec.add(sliceNum, label, false, prevErr)
-				}
+			if vc, ok := v.seen[key]; ok {
+				vc.addRef(sliceNum, label)
 				continue
 			}
-			v.seen[key] = nil
-			work = append(work, verifyChunkWork{chunk: c, m: m, key: key, label: label})
+			vc := &verifiedChunk{}
+			vc.addRef(sliceNum, label)
+			v.seen[key] = vc
+			v.order = append(v.order, vc)
+			work = append(work, verifyChunkWork{chunk: c, m: m, vc: vc})
 		}
 	}
 	var storedBytes int64
@@ -930,7 +961,6 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 	}
 	prog := newRebuildProgress(progressFn, len(work), storedBytes)
 	var totalBlocks atomic.Int64
-	chunkErrs := make([]error, len(work))
 	err := parallelDo(ctx, len(work), jobs, func(i int) error {
 		bufs := decodeBufPool.Get().(*decodeBuffers)
 		defer decodeBufPool.Put(bufs)
@@ -939,7 +969,7 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return err
 			}
-			chunkErrs[i] = err
+			work[i].vc.err = err
 		} else {
 			totalBlocks.Add(int64(n))
 		}
@@ -950,13 +980,10 @@ func (v *chunkVerifier) verifyMaps(ctx context.Context, r io.ReaderAt, sliceMaps
 		return verifyMapCounts{}, err
 	}
 	badChunks := 0
-	for i, cerr := range chunkErrs {
-		if cerr == nil {
-			continue
+	for _, w := range work {
+		if w.vc.err != nil {
+			badChunks++
 		}
-		v.seen[work[i].key] = cerr
-		badChunks++
-		rec.add(sliceNum, work[i].label, false, cerr)
 	}
 	return verifyMapCounts{maps: mapsVerified, chunks: len(work), badChunks: badChunks, blocks: int(totalBlocks.Load())}, nil
 }
