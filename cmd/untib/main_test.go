@@ -417,12 +417,20 @@ func TestPartitionFlag(t *testing.T) {
 	}{
 		{"1", 1, "", false},
 		{"12", 12, "", false},
+		{"partition-4", 4, "", false},
+		{"PARTITION-12", 12, "", false},
 		{"C:", 0, "C:", false},
 		{"c:", 0, "C:", false},
 		{"D", 0, "D:", false},
 		{"d", 0, "D:", false},
 		{"0", 0, "", true},
 		{"-1", 0, "", true},
+		{"+1", 0, "", true},
+		{"partition-0", 0, "", true},
+		{"partition--1", 0, "", true},
+		{"partition-+1", 0, "", true},
+		{"partition-", 0, "", true},
+		{"partition-4a", 0, "", true},
 		{"C:/", 0, "", true},
 		{"CD:", 0, "", true},
 		{"", 0, "", true},
@@ -973,6 +981,9 @@ func TestCLITibxCommands(t *testing.T) {
 	}
 	if code, out, errOut := runCLI("", nil, "rebuild", "-partition", "D:", twoDisks, filepath.Join(t.TempDir(), "d.img")); code != 0 || !strings.Contains(out, "wrote ") {
 		t.Fatalf("rebuild -partition D:: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI("", nil, "rebuild", "-partition", "partition-4", twoDisks, filepath.Join(t.TempDir(), "p4.img")); code != 0 || !strings.Contains(out, "wrote ") {
+		t.Fatalf("rebuild -partition partition-4: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Unsupported partitions are listed at top level, skipped with a warning on wildcard searches, and fail when named.

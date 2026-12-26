@@ -97,7 +97,8 @@ func (n *numFlag) Set(s string) error {
 	return nil
 }
 
-// partitionFlag parses a 1-based partition number or drive letter (such as C: or C).
+// partitionFlag parses a 1-based partition number (such as 4 or partition-4)
+// or drive letter (such as C: or C).
 type partitionFlag struct {
 	num   int
 	drive string // uppercase letter + ":", e.g. "C:"
@@ -122,14 +123,12 @@ func (p *partitionFlag) Set(s string) error {
 		p.set = true
 		return nil
 	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return errors.New("expected a number from 1 or a drive letter such as C:")
+	numStr := strings.TrimPrefix(strings.ToLower(s), "partition-")
+	n, err := strconv.ParseUint(numStr, 10, strconv.IntSize-1)
+	if err != nil || n == 0 {
+		return errors.New("expected a number from 1, partition-N, or a drive letter such as C:")
 	}
-	if n < 1 {
-		return errors.New("must be >= 1")
-	}
-	p.num = n
+	p.num = int(n)
 	p.drive = ""
 	p.set = true
 	return nil
@@ -1081,7 +1080,7 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	var mapOff, mapEnd, sizeFlag numFlag
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "rebuild only disk N from 'untib info' (.tibx only)")
-	fs.Var(&part, "partition", "rebuild only this partition: a number or drive letter (e.g. C:) from 'untib info'")
+	fs.Var(&part, "partition", "rebuild only this partition: a number, partition-N, or drive letter (e.g. C:)")
 	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
 	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
 	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for raw-map recovery or archives without size metadata; disables GPT reconstruction)")
@@ -1155,7 +1154,7 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "serve only disk N from 'untib info' (.tibx only)")
-	fs.Var(&part, "partition", "serve only this partition: a number or drive letter (e.g. C:) from 'untib info'")
+	fs.Var(&part, "partition", "serve only this partition: a number, partition-N, or drive letter (e.g. C:)")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
