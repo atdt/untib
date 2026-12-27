@@ -744,8 +744,8 @@ func TestExtractSkipsExistingWithoutReadingBlobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Extract should have skipped existing file before reading blob: %v", err)
 	}
-	if sum.Extracted != 0 || sum.Skipped != 1 {
-		t.Fatalf("summary = %+v, want extracted=0 skipped=1", sum)
+	if sum.Extracted != 0 || sum.Existing != 1 || sum.Skipped != 0 {
+		t.Fatalf("summary = %+v, want extracted=0 existing=1 skipped=0", sum)
 	}
 	got, _ := os.ReadFile(existing)
 	if string(got) != "already-here" {

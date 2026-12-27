@@ -771,7 +771,7 @@ func TestTibxExtractAndUnsafePaths(t *testing.T) {
 			Dest:     dest,
 			Patterns: mustPatterns(t, "**/xattr-small.txt"),
 		})
-		if err != nil || sum3.Extracted != 0 || sum3.Skipped != 1 {
+		if err != nil || sum3.Extracted != 0 || sum3.Existing != 1 || sum3.Skipped != 0 {
 			t.Fatalf("resume extract: sum=%+v err=%v", sum3, err)
 		}
 	})

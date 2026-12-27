@@ -1446,23 +1446,62 @@ func TestCLIDestination(t *testing.T) {
 func TestCLIExistingFiles(t *testing.T) {
 	archive := filepath.Join(fixturesDir(t), "tibx-windows-files.tibx")
 	dest := t.TempDir()
-	if code, _, errOut := runCLI("", nil, "extract", archive, "-d", dest); code != 0 {
-		t.Fatalf("first extract: code=%d err=%s", code, errOut)
+	code, out, errOut := runCLI("", nil, "extract", archive, "-d", dest)
+	if code != 0 || out != "extracted files: 23, skipped: 4\n" {
+		t.Fatalf("first extract: code=%d out=%q err=%s", code, out, errOut)
 	}
 	for _, tc := range []struct {
-		args     []string
-		wantCode int
-		want     string
-		wantNot  string
+		args       []string
+		wantCode   int
+		wantOut    string
+		wantErr    string
+		wantErrNot string
 	}{
-		{nil, 0, "23 files already exist and were kept (pass -v to list)\n", "differ"},
-		{[]string{"-snapshot", "1"}, 1, "error: 9 of these files differ in size or date from the backup and were not replaced; ", "evolving.txt"},
-		{[]string{"-snapshot", "1", "-v"}, 1, "skip S:/tree/evolving.txt: already exists (different size or date)\n", "pass -v"},
+		{
+			wantCode:   0,
+			wantOut:    "extracted files: 0, already existed: 23 (pass -v to list), skipped: 4\n",
+			wantErrNot: "already exist",
+		},
+		{
+			args:       []string{"-v"},
+			wantCode:   0,
+			wantOut:    "extracted files: 0, already existed: 23, skipped: 4\n",
+			wantErr:    "skip S:/tree/evolving.txt: already exists\n",
+			wantErrNot: "differ",
+		},
+		{
+			args:       []string{"-snapshot", "1"},
+			wantCode:   1,
+			wantOut:    "extracted files: 1, already existed: 22 (pass -v to list), skipped: 4\n",
+			wantErr:    "error: 9 existing files differ in size or date from the backup and were not replaced; ",
+			wantErrNot: "evolving.txt",
+		},
+		{
+			args:       []string{"-snapshot", "1", "-v"},
+			wantCode:   1,
+			wantOut:    "extracted files: 0, already existed: 23, skipped: 4\n",
+			wantErr:    "skip S:/tree/evolving.txt: already exists (different size or date)\n",
+			wantErrNot: "pass -v",
+		},
+		{
+			args:       []string{"-snapshot", "1", "S:/tree/evolving.txt"},
+			wantCode:   1,
+			wantOut:    "extracted files: 0, already existed: 1 (pass -v to list), skipped: 0\n",
+			wantErr:    "error: 1 existing file differs in size or date from the backup and was not replaced; to get the backup's version, extract to an empty folder\n",
+			wantErrNot: "evolving.txt",
+		},
 	} {
-		code, _, errOut := runCLI("", nil, append([]string{"extract", archive, "-d", dest}, tc.args...)...)
-		if code != tc.wantCode || !strings.Contains(errOut, tc.want) || strings.Contains(errOut, tc.wantNot) {
-			t.Errorf("%q: code=%d (want %d) err=%s", tc.args, code, tc.wantCode, errOut)
+		code, out, errOut := runCLI("", nil, append([]string{"extract", archive, "-d", dest}, tc.args...)...)
+		if code != tc.wantCode || out != tc.wantOut ||
+			(tc.wantErr != "" && !strings.Contains(errOut, tc.wantErr)) ||
+			(tc.wantErrNot != "" && strings.Contains(errOut, tc.wantErrNot)) {
+			t.Errorf("%q: code=%d (want %d) out=%q (want %q) err=%s", tc.args, code, tc.wantCode, out, tc.wantOut, errOut)
 		}
+	}
+
+	if got, want := formatExtractSummary(tib.ExtractSummary{Extracted: 1, Existing: 2, Skipped: 3, Failed: 4}, false),
+		"extracted files: 1, already existed: 2 (pass -v to list), skipped: 3, failed: 4"; got != want {
+		t.Errorf("formatExtractSummary = %q, want %q", got, want)
 	}
 }
 

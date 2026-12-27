@@ -1038,29 +1038,12 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	if err != nil && sum == (tib.ExtractSummary{}) {
 		return describePartitionError(err, pos[0], snapshotNum)
 	}
-	if sum.Existing > 0 {
-		what := "files already exist and were kept"
-		if sum.Existing == 1 {
-			what = "file already exists and was kept"
-		}
-		if verbose {
-			fmt.Fprintf(a.stderr, "%d %s\n", sum.Existing, what)
-		} else {
-			fmt.Fprintf(a.stderr, "%d %s (pass -v to list)\n", sum.Existing, what)
-		}
+	if sum.Differing == 1 {
+		fmt.Fprintln(a.stderr, "error: 1 existing file differs in size or date from the backup and was not replaced; to get the backup's version, extract to an empty folder")
+	} else if sum.Differing > 1 {
+		fmt.Fprintf(a.stderr, "error: %d existing files differ in size or date from the backup and were not replaced; to get the backup's versions, extract to an empty folder\n", sum.Differing)
 	}
-	if sum.Differing > 0 {
-		differ, were := "differ", "were"
-		if sum.Differing == 1 {
-			differ, were = "differs", "was"
-		}
-		fmt.Fprintf(a.stderr, "error: %d of these files %s in size or date from the backup and %s not replaced; to get the backup's versions, extract to an empty folder\n", sum.Differing, differ, were)
-	}
-	fmt.Fprintf(a.stdout, "extracted files: %d, skipped: %d", sum.Extracted, sum.Skipped)
-	if sum.Failed > 0 {
-		fmt.Fprintf(a.stdout, ", failed: %d", sum.Failed)
-	}
-	fmt.Fprintln(a.stdout)
+	fmt.Fprintln(a.stdout, formatExtractSummary(sum, verbose))
 	if len(skippedPartitions) > 0 {
 		fmt.Fprintln(a.stdout, formatSkippedPartitions(skippedPartitions))
 	}

@@ -277,8 +277,8 @@ type ExtractOptions struct {
 // ExtractSummary reports extraction counts.
 type ExtractSummary struct {
 	Extracted           int
-	Skipped             int
-	Existing            int // skipped files that existed before the run
+	Skipped             int // entries passed to OnSkip
+	Existing            int // files that existed before the run
 	Differing           int // existing files whose size or time differs from the archive
 	Failed              int // files and folders passed to OnError
 	SkippedNamedStreams int

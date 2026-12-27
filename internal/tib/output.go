@@ -595,7 +595,6 @@ func (x *extractor) skipIfExists(rel, dispPath string, size int64, mtime time.Ti
 	}
 	differs := size >= 0 && info.Size() != size ||
 		!mtime.IsZero() && canSetModTime(mtime) && info.ModTime().Sub(mtime).Abs() > modTimeTolerance
-	x.totals.Skipped++
 	x.totals.Existing++
 	if differs {
 		x.totals.Differing++

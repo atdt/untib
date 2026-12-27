@@ -140,12 +140,12 @@ func TestExtractExistingFiles(t *testing.T) {
 		mtime time.Time
 		want  ExtractSummary
 	}{
-		{"f", 3, mtime, ExtractSummary{Skipped: 1, Existing: 1}},
-		{"f", 3, mtime.Add(2 * time.Second), ExtractSummary{Skipped: 1, Existing: 1}},
-		{"f", 3, mtime.Add(-3 * time.Second), ExtractSummary{Skipped: 1, Existing: 1, Differing: 1}},
-		{"f", 4, mtime, ExtractSummary{Skipped: 1, Existing: 1, Differing: 1}},
-		{"f", -1, time.Time{}, ExtractSummary{Skipped: 1, Existing: 1}},
-		{"f", 3, tooOld, ExtractSummary{Skipped: 1, Existing: 1}},
+		{"f", 3, mtime, ExtractSummary{Existing: 1}},
+		{"f", 3, mtime.Add(2 * time.Second), ExtractSummary{Existing: 1}},
+		{"f", 3, mtime.Add(-3 * time.Second), ExtractSummary{Existing: 1, Differing: 1}},
+		{"f", 4, mtime, ExtractSummary{Existing: 1, Differing: 1}},
+		{"f", -1, time.Time{}, ExtractSummary{Existing: 1}},
+		{"f", 3, tooOld, ExtractSummary{Existing: 1}},
 		{"d", 3, mtime, ExtractSummary{Skipped: 1}},
 	} {
 		x, err := newExtractor(ExtractOptions{Dest: dest}, false, nil)

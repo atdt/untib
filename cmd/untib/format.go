@@ -71,6 +71,22 @@ func formatProgress(done, total int, doneBytes, totalBytes int64, elapsed time.D
 	return fmt.Sprintf("chunk %d/%d (%s)", done, total, strings.Join(details, ", "))
 }
 
+func formatExtractSummary(sum tib.ExtractSummary, verbose bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "extracted files: %d", sum.Extracted)
+	if sum.Existing > 0 {
+		fmt.Fprintf(&b, ", already existed: %d", sum.Existing)
+		if !verbose {
+			b.WriteString(" (pass -v to list)")
+		}
+	}
+	fmt.Fprintf(&b, ", skipped: %d", sum.Skipped)
+	if sum.Failed > 0 {
+		fmt.Fprintf(&b, ", failed: %d", sum.Failed)
+	}
+	return b.String()
+}
+
 func formatRebuildSummary(sum tib.RebuildSummary) string {
 	if sum.Written < sum.Size {
 		return fmt.Sprintf("wrote %s (%s written, %s logical)", sum.Output, formatSize(sum.Written), formatSize(sum.Size))
