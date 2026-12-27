@@ -10,7 +10,13 @@ chains, and encrypted archives.
 
 ## Install
 
-Download a binary from
+On macOS or Linux with Homebrew:
+
+```sh
+brew install atdt/tap/untib
+```
+
+Or download a binary from
 [GitHub Releases](https://github.com/atdt/untib/releases), or install
 with Go 1.26+:
 

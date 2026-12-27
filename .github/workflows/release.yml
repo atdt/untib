@@ -52,3 +52,71 @@ jobs:
             dist/checksums.txt
             dist/untib_*/untib
             dist/untib_*/untib.exe
+
+      - name: Update Homebrew tap
+        if: "!contains(github.ref_name, '-')"
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap update"
+            exit 0
+          fi
+          VERSION="${TAG#v}"
+          sha() { awk -v f="$1" '$2 == f { print $1; exit }' dist/checksums.txt; }
+          DARWIN_ARM64=$(sha "untib_${VERSION}_darwin_arm64.tar.gz")
+          DARWIN_AMD64=$(sha "untib_${VERSION}_darwin_amd64.tar.gz")
+          LINUX_ARM64=$(sha "untib_${VERSION}_linux_arm64.tar.gz")
+          LINUX_AMD64=$(sha "untib_${VERSION}_linux_amd64.tar.gz")
+          test -n "$DARWIN_ARM64" && test -n "$DARWIN_AMD64" && test -n "$LINUX_ARM64" && test -n "$LINUX_AMD64"
+
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/atdt/homebrew-tap.git" /tmp/homebrew-tap
+          mkdir -p /tmp/homebrew-tap/Formula
+          cat > /tmp/homebrew-tap/Formula/untib.rb <<EOF
+          class Untib < Formula
+            desc "Read, extract, and mount Acronis .tib and .tibx backups"
+            homepage "https://github.com/atdt/untib"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/atdt/untib/releases/download/${TAG}/untib_${VERSION}_darwin_arm64.tar.gz"
+                sha256 "${DARWIN_ARM64}"
+              end
+              on_intel do
+                url "https://github.com/atdt/untib/releases/download/${TAG}/untib_${VERSION}_darwin_amd64.tar.gz"
+                sha256 "${DARWIN_AMD64}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/atdt/untib/releases/download/${TAG}/untib_${VERSION}_linux_arm64.tar.gz"
+                sha256 "${LINUX_ARM64}"
+              end
+              on_intel do
+                url "https://github.com/atdt/untib/releases/download/${TAG}/untib_${VERSION}_linux_amd64.tar.gz"
+                sha256 "${LINUX_AMD64}"
+              end
+            end
+
+            def install
+              bin.install "untib"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/untib version")
+            end
+          end
+          EOF
+
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/untib.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "untib ${VERSION}"
+            git push origin HEAD
+          fi
