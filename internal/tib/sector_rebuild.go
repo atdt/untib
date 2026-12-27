@@ -476,6 +476,7 @@ func (l diskLayer) mayBe(prefix string) bool {
 // diskLayout holds the resolved image geometry and layers in rebuild order
 // (base disk map first, followed by placed partition maps).
 type diskLayout struct {
+	desc       DiskDescriptor
 	size       int64
 	sectorSize int64
 	layers     []diskLayer
@@ -583,6 +584,7 @@ func planSectorLayout(
 		}
 	}
 	return diskLayout{
+		desc:       base.DiskDescriptor,
 		size:       size,
 		sectorSize: sectorSize,
 		layers:     layers,

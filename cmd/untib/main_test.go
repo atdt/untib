@@ -2035,3 +2035,85 @@ func TestCLIListColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIServeBanner(t *testing.T) {
+	fix := fixturesDir(t)
+	twoDisks := filepath.Join(fix, "tibx-two-disks.tibx")
+	wholeDisk := filepath.Join(fix, "whole-disk-incremental.tib")
+
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		wantServing string
+	}{
+		{
+			name:        "tibx partition",
+			args:        []string{"serve", "-listen", "127.0.0.1:0", "-partition", "4", twoDisks},
+			wantServing: "serving partition 4 (ext4, ti14ext4) of tibx-two-disks.tibx (4.0 MiB, read-only) on 127.0.0.1:",
+		},
+		{
+			name:        "tibx disk",
+			args:        []string{"serve", "-listen", "127.0.0.1:0", "-disk", "1", twoDisks},
+			wantServing: "serving disk 1 (QEMU HARDDISK, sda) of tibx-two-disks.tibx (16.0 MiB, read-only) on 127.0.0.1:",
+		},
+		{
+			name:        "tib whole disk",
+			args:        []string{"serve", "-listen", "127.0.0.1:0", wholeDisk},
+			wantServing: "serving disk (QEMU HARDDISK, hda) of whole-disk-incremental.tib (16.0 MiB, read-only) on 127.0.0.1:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a := &app{
+				stdin:  strings.NewReader(""),
+				stdout: io.Discard,
+				stderr: pw,
+				isTTY:  func() bool { return false },
+				getenv: func(string) string { return "" },
+			}
+			done := make(chan int, 1)
+			go func() {
+				defer pw.Close()
+				done <- a.run(ctx, tc.args)
+			}()
+			var lines []string
+			br := bufio.NewReader(pr)
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					t.Fatalf("reading serve stderr: %v (lines=%q)", err, lines)
+				}
+				lines = append(lines, line)
+				if strings.HasPrefix(line, "to stop: ") {
+					cancel()
+					break
+				}
+			}
+			_, _ = io.ReadAll(br)
+			if code := <-done; code != 0 {
+				t.Fatalf("serve exit code = %d, want 0", code)
+			}
+			out := strings.Join(lines, "")
+			if !strings.Contains(out, tc.wantServing) ||
+				!strings.Contains(out, "connect: nbd-client -R 127.0.0.1 ") ||
+				!strings.Contains(out, "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here\n") {
+				t.Errorf("unexpected serve banner:\n%s", out)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		desc tib.DiskDescriptor
+		want string
+	}{
+		{tib.DiskDescriptor{Kind: "disk"}, "disk"},
+		{tib.DiskDescriptor{Kind: "disk", Disk: 2}, "disk 2"},
+		{tib.DiskDescriptor{Kind: "partition", Partition: 1}, "partition 1"},
+	} {
+		if got := formatDiskTarget(tc.desc); got != tc.want {
+			t.Errorf("formatDiskTarget(%+v) = %q, want %q", tc.desc, got, tc.want)
+		}
+	}
+}

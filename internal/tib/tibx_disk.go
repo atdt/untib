@@ -324,6 +324,7 @@ func (d *tibxDiskImage) planLayout(diskNum, partNum int, sizeOverride *int64) (d
 	}
 
 	return diskLayout{
+		desc:       chosen.desc,
 		size:       diskSize,
 		sectorSize: sectorSize,
 		layers:     layers,
@@ -359,6 +360,7 @@ func (d *tibxDiskImage) partLayout(part tibxPartItem, sizeOverride *int64) (disk
 		return diskLayout{}, fmt.Errorf("%s: %w", part.entry.rawPath, err)
 	}
 	return diskLayout{
+		desc:       part.desc,
 		size:       size,
 		sectorSize: part.desc.SectorSize,
 		layers: []diskLayer{{

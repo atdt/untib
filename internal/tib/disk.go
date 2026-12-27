@@ -361,6 +361,9 @@ func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
 // Size returns the virtual disk or partition size in bytes.
 func (d *Disk) Size() int64 { return d.layout.size }
 
+// Descriptor returns metadata for the opened disk or partition.
+func (d *Disk) Descriptor() DiskDescriptor { return d.layout.desc }
+
 type sliceWriterAt struct {
 	dst  []byte
 	base int64

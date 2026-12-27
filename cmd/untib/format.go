@@ -187,13 +187,39 @@ func printableLines(s string) string {
 	return strings.Join(lines, "\n  ")
 }
 
-func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
-	head := "disk"
-	if d.Kind == "disk" && d.Disk > 0 {
-		head = fmt.Sprintf("disk %d", d.Disk)
-	} else if d.Kind == "partition" {
-		head = fmt.Sprintf("partition %d", d.Partition)
+func diskHead(d tib.DiskDescriptor) string {
+	if d.Kind == "partition" {
+		if d.Partition > 0 {
+			return fmt.Sprintf("partition %d", d.Partition)
+		}
+		return "partition"
 	}
+	if d.Disk > 0 {
+		return fmt.Sprintf("disk %d", d.Disk)
+	}
+	return "disk"
+}
+
+func diskDetails(d tib.DiskDescriptor) []string {
+	var details []string
+	for _, s := range []string{d.Drive, d.FSType, d.DisplayLabel()} {
+		if s != "" {
+			details = append(details, printable(s))
+		}
+	}
+	return details
+}
+
+func formatDiskTarget(d tib.DiskDescriptor) string {
+	head := diskHead(d)
+	if details := diskDetails(d); len(details) > 0 {
+		return fmt.Sprintf("%s (%s)", head, strings.Join(details, ", "))
+	}
+	return head
+}
+
+func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
+	head := diskHead(d)
 	var parts []string
 	if d.HasSize {
 		parts = append(parts, formatSize(d.Size))
@@ -202,11 +228,7 @@ func formatVolumeLine(d tib.DiskDescriptor, suffix string) string {
 	if d.HasUsedSize {
 		meta = append(meta, formatSize(d.UsedSize)+" used")
 	}
-	for _, s := range []string{d.Drive, d.FSType, d.DisplayLabel()} {
-		if s != "" {
-			meta = append(meta, printable(s))
-		}
-	}
+	meta = append(meta, diskDetails(d)...)
 	if d.SectorBySector {
 		meta = append(meta, "sector-by-sector")
 	}

@@ -1180,10 +1180,11 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	defer ln.Close()
 
 	addr := ln.Addr().String()
-	fmt.Fprintf(a.stderr, "serving %s (%s, read-only) on %s\n", filepath.Base(pos[0]), formatSize(disk.Size()), addr)
+	fmt.Fprintf(a.stderr, "serving %s of %s (%s, read-only) on %s\n", formatDiskTarget(disk.Descriptor()), printable(filepath.Base(pos[0])), formatSize(disk.Size()), addr)
 	if host, port, err := net.SplitHostPort(addr); err == nil {
 		fmt.Fprintf(a.stderr, "connect: nbd-client -R %s %s /dev/nbd0\n", host, port)
 	}
+	fmt.Fprintln(a.stderr, "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here")
 	return nbd.Serve(ctx, ln, disk, func(format string, args ...any) {
 		fmt.Fprintf(a.stderr, format+"\n", args...)
 	})
