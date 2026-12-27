@@ -150,6 +150,8 @@ func (a *tibxArchive) Info(opts InfoOptions) (*InfoReport, error) {
 		kind, format, sliceKind = KindDisk, "tibx disk image", "disk image"
 	case "file":
 		kind, format, sliceKind = KindFile, "tibx file-level", "file-level"
+	case "mobile":
+		format = "tibx mobile (info and verify only)"
 	case "":
 	default:
 		format = fmt.Sprintf("tibx (%s)", a.store.scheme)
@@ -269,6 +271,9 @@ func (a *tibxArchive) OpenSnapshot(ctx context.Context, opts SnapshotOptions) (S
 		return nil, err
 	}
 	if a.store.scheme != "disk" && a.store.scheme != "file" {
+		if a.store.scheme == "mobile" {
+			return nil, errors.New("mobile backups support only info and verify")
+		}
 		return nil, fmt.Errorf("scheme %q is not a file-level or disk backup", a.store.scheme)
 	}
 	sls, err := a.loadUnlockedSlices(opts.Password, opts.Warn)

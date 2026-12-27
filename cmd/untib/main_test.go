@@ -2117,3 +2117,22 @@ func TestCLIServeBanner(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIMobileBackup(t *testing.T) {
+	mobile := filepath.Join(fixturesDir(t), "tibx-arch-v2-zlib.tibx")
+	code, out, errOut := runCLI("", nil, "info", mobile)
+	if code != 0 || errOut != "" || !strings.HasPrefix(out, "format: tibx mobile (info and verify only)\n") {
+		t.Fatalf("info mobile: code=%d err=%q out=%q", code, errOut, out)
+	}
+	for _, args := range [][]string{
+		{"list", mobile},
+		{"extract", mobile, "-d", t.TempDir()},
+		{"rebuild", mobile, filepath.Join(t.TempDir(), "out.img")},
+		{"serve", mobile},
+	} {
+		code, _, errOut := runCLI("", nil, args...)
+		if code != 1 || errOut != "untib: mobile backups support only info and verify\n" {
+			t.Errorf("%q: code=%d err=%q", args, code, errOut)
+		}
+	}
+}

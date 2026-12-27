@@ -660,7 +660,7 @@ func TestTibxMobileV2Zlib(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	if rep.Format != "tibx (mobile)" || len(rep.Snapshots) != 1 {
+	if rep.Format != "tibx mobile (info and verify only)" || len(rep.Snapshots) != 1 {
 		t.Fatalf("unexpected Info: %+v", rep)
 	}
 	vrep, err := a.Verify(t.Context(), VerifyOptions{})
@@ -672,8 +672,8 @@ func TestTibxMobileV2Zlib(t *testing.T) {
 	}
 
 	// OpenSnapshot rejects mobile scheme cleanly.
-	if _, err := a.OpenSnapshot(t.Context(), SnapshotOptions{}); err == nil {
-		t.Fatal("expected error from OpenSnapshot on mobile scheme")
+	if _, err := a.OpenSnapshot(t.Context(), SnapshotOptions{}); err == nil || err.Error() != "mobile backups support only info and verify" {
+		t.Fatalf("OpenSnapshot on mobile scheme = %v, want mobile error", err)
 	}
 
 	// Verify item streams match manifest digests.
@@ -1690,7 +1690,7 @@ func TestTibxVolumeDiscoveryEdgeCases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rep2.Format != "tibx (mobile)" || len(warns) != 0 {
+		if rep2.Format != "tibx mobile (info and verify only)" || len(warns) != 0 {
 			t.Fatalf("backup.tibx: format=%q warns=%v", rep2.Format, warns)
 		}
 	})

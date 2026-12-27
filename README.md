@@ -28,6 +28,16 @@ untib extract backup.tibx -d recovered
 untib extract backup.tibx C:/Users/me -d recovered
 ```
 
+`list` and `extract` read only the latest snapshot by default. If you
+can't find a file, it may still be in an earlier snapshot. Run
+`untib info backup.tibx` to see the snapshot numbers, then use the same
+number for both commands:
+
+```sh
+untib list -snapshot 2 backup.tibx "**/report.pdf"
+untib extract -snapshot 2 backup.tibx "**/report.pdf" -d recovered
+```
+
 ## Commands
 
 | Command | Purpose |
