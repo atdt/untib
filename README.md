@@ -51,7 +51,7 @@ untib extract -snapshot 2 backup.tibx "**/report.pdf" -d recovered
 | `untib info <archive>` | Show backup type, snapshots, partitions, and volumes |
 | `untib list <archive> [pattern...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
 | `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or an NTFS, FAT or exFAT partition |
-| `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
+| `untib rebuild <archive> <out.img\|out.vhdx>` | Write a disk or partition image to a raw `.img` or dynamic `.vhdx` file |
 | `untib serve <archive>` | Serve a disk or partition image so macOS or Linux can mount it |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 | `untib version` | Print the version string |
@@ -136,9 +136,16 @@ FAT32 or exFAT), it takes roughly the `used` size shown by `untib info`.
 
 ```sh
 untib rebuild backup.tib disk.img
+untib rebuild backup.tib disk.vhdx
 untib rebuild -partition 2 backup.tib data.img
 untib rebuild -disk 2 backup.tibx disk2.img
 ```
+
+If the output filename ends in `.vhdx`, `untib` writes a virtual disk
+you can mount directly on Windows — double-click it in File Explorer, or
+run `Mount-DiskImage -Access ReadOnly C:\path\to\disk.vhdx` in PowerShell
+as administrator. It skips empty space, so the file stays small. Only
+whole-disk backups can be written as `.vhdx` (not `-partition`).
 
 Without `-disk` or `-partition`, `rebuild` writes the whole disk (or the
 sole partition when no disk image is present). For a partial disk backup
@@ -224,8 +231,9 @@ read the NBD export without the kernel module.
 
 Windows cannot natively attach HTTP or NBD images. All other `untib`
 commands work natively on Windows: use `list` and `extract` for
-file-level backups and NTFS, FAT, or exFAT partitions, or `rebuild`
-with `7z` for other filesystems.
+file-level backups and NTFS, FAT, or exFAT partitions, `rebuild` to a
+`.vhdx` file to mount a whole-disk backup natively in Windows, or
+`rebuild` to a `.img` file with `7z` for other filesystems.
 
 ## Options
 

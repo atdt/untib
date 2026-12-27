@@ -351,7 +351,7 @@ Commands:
   verify    Verify an archive's headers, checksums, and streams
   list      List files in a file-level backup or an NTFS, FAT or exFAT partition
   extract   Extract files from a file-level backup or an NTFS, FAT or exFAT partition
-  rebuild   Rebuild a disk or partition backup as a sparse raw image
+  rebuild   Rebuild a disk or partition backup as a raw .img or .vhdx image
   serve     Serve a disk or partition backup read-only over NBD or HTTP
   version   Print version information
 
@@ -1063,6 +1063,9 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	}
 	if diskNum != 0 && part.set {
 		return errors.New("cannot combine -disk and -partition")
+	}
+	if part.set && strings.EqualFold(filepath.Ext(pos[1]), ".vhdx") {
+		return errors.New("cannot combine -partition with .vhdx output (VHDX requires a whole-disk image)")
 	}
 
 	arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)

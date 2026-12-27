@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/atdt/untib/internal/vhdx"
 )
 
 const progressInterval = 100 * time.Millisecond
@@ -647,6 +650,10 @@ func rebuildDiskLayout(
 	opts RebuildOptions,
 	warn WarnFunc,
 ) (RebuildSummary, error) {
+	isVHDX := strings.EqualFold(filepath.Ext(opts.Output), ".vhdx")
+	if isVHDX && layout.desc.Kind != "disk" {
+		return RebuildSummary{}, errors.New("VHDX output requires a whole-disk image, not a single partition")
+	}
 	if _, err := os.Lstat(opts.Output); err == nil {
 		return RebuildSummary{}, fmt.Errorf("refusing to overwrite %s: %w", opts.Output, os.ErrExist)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -668,10 +675,18 @@ func rebuildDiskLayout(
 	defer af.close()
 
 	f := af.file
-	if err := f.Truncate(layout.size); err != nil {
+	var target readWriterAt = f
+	var vw *vhdx.Writer
+	if isVHDX {
+		vw, err = vhdx.Create(f, layout.size, layout.sectorSize)
+		if err != nil {
+			return RebuildSummary{}, err
+		}
+		target = vw
+	} else if err := f.Truncate(layout.size); err != nil {
 		return RebuildSummary{}, err
 	}
-	cw := &countingReadWriterAt{readWriterAt: f}
+	cw := &countingReadWriterAt{readWriterAt: target}
 	prog := newRebuildProgress(opts.Progress, totalUnits, totalBytes)
 	var damageMu sync.Mutex
 	damagedRanges := make([][]byteRange, len(layout.layers))
@@ -738,6 +753,11 @@ func rebuildDiskLayout(
 			} else if missing {
 				problem("disk: the secondary GPT at the end of the disk can be missing")
 			}
+		}
+	}
+	if vw != nil {
+		if err := vw.Close(); err != nil {
+			return RebuildSummary{}, err
 		}
 	}
 	if err := af.commit(); err != nil {
