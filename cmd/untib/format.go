@@ -142,18 +142,18 @@ func printSnapshotHeader(w io.Writer, s tib.SnapshotInfo, verbose bool, loc *tim
 	fmt.Fprintf(w, "snapshot %d: %s\n", s.Number, strings.Join(fields, ", "))
 }
 
-func printChunkMapDetails(w io.Writer, m *tib.ChunkMap, indent string) {
+func printChunkMapDetails(w io.Writer, m *tib.ChunkMap) {
 	keys := slices.Sorted(maps.Keys(m.Tags))
 	tagParts := make([]string, len(keys))
 	for i, k := range keys {
 		tagParts[i] = fmt.Sprintf("0x%x=%d", k, m.Tags[k])
 	}
-	fmt.Fprintf(w, "%sheader tags: %s\n", indent, strings.Join(tagParts, ", "))
-	fmt.Fprintf(w, "%sblock size: %d, blocks per chunk: %d, stored chunks: %d\n",
-		indent, m.BlockSize, m.PerChunk, len(m.Chunks))
+	fmt.Fprintf(w, "    header tags: %s\n", strings.Join(tagParts, ", "))
+	fmt.Fprintf(w, "    block size: %d, blocks per chunk: %d, stored chunks: %d\n",
+		m.BlockSize, m.PerChunk, len(m.Chunks))
 	if end, ok := m.NominalEnd(); ok {
-		fmt.Fprintf(w, "%slast chunk nominal end: %s (%d bytes)\n",
-			indent, formatSize(end), end)
+		fmt.Fprintf(w, "    last chunk nominal end: %s (%d bytes)\n",
+			formatSize(end), end)
 	}
 }
 
@@ -270,7 +270,7 @@ func printSnapshotMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
 	for _, entry := range mapInfos {
 		io.WriteString(w, formatVolumeLine(entry.DiskDescriptor, ""))
 		if verbose && entry.Detail != nil {
-			printChunkMapDetails(w, entry.Detail, "    ")
+			printChunkMapDetails(w, entry.Detail)
 		}
 	}
 }
