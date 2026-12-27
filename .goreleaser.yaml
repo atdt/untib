@@ -44,7 +44,34 @@ checksum:
   name_template: checksums.txt
 
 changelog:
-  sort: asc
+  disable: true
 
 release:
   prerelease: auto
+  header: |
+    {{ if .TagBody }}{{ .TagBody }}
+
+    {{ end }}### Which download to pick
+
+    | Operating system | File |
+    | --- | --- |
+    | Windows (most PCs) | `untib_{{ .Version }}_windows_amd64.zip` |
+    | macOS (Apple Silicon: M1/M2/M3/M4) | `untib_{{ .Version }}_darwin_arm64.tar.gz` |
+    | Linux (x86_64) | `untib_{{ .Version }}_linux_amd64.tar.gz` |
+
+    Less common architectures:
+    - macOS (Intel): `untib_{{ .Version }}_darwin_amd64.tar.gz`
+    - Linux (ARM64): `untib_{{ .Version }}_linux_arm64.tar.gz`
+    - Windows ARM64 (most PCs want `windows_amd64` above): `untib_{{ .Version }}_windows_arm64.zip`
+
+    SHA-256 hashes are in `checksums.txt`.
+
+    ### macOS
+
+    The binaries are unsigned. If macOS blocks `untib`, run:
+
+    ```sh
+    xattr -d com.apple.quarantine ./untib
+    ```
+
+    Or click **Allow Anyway** in **System Settings → Privacy & Security**.
