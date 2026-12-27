@@ -78,6 +78,23 @@ func formatRebuildSummary(sum tib.RebuildSummary) string {
 	return fmt.Sprintf("wrote %s (%s)", sum.Output, formatSize(sum.Size))
 }
 
+type skippedPartition struct {
+	name   string
+	fsType string
+}
+
+func formatSkippedPartitions(skipped []skippedPartition) string {
+	parts := make([]string, len(skipped))
+	for i, p := range skipped {
+		if p.fsType != "" {
+			parts[i] = fmt.Sprintf("%s, %s", printable(p.name), printable(p.fsType))
+		} else {
+			parts[i] = printable(p.name)
+		}
+	}
+	return fmt.Sprintf("skipped partitions: %d (%s); use untib rebuild or untib serve", len(skipped), strings.Join(parts, "; "))
+}
+
 func formatVolumes(paths []string, sep string) string {
 	names := make([]string, len(paths))
 	for i, p := range paths {

@@ -967,7 +967,7 @@ func TestCLITibxCommands(t *testing.T) {
 	// Extracting multiple partitions into the same -d folder puts each in its own subfolder.
 	multiDest := t.TempDir()
 	code, out, errOut = runCLI("", nil, "extract", twoDisks, "C:", "d:", "-d", multiDest)
-	if code != 0 || !strings.Contains(out, "skipped: 0\n") || errOut != "" {
+	if code != 0 || !strings.Contains(out, "skipped: 0\n") || strings.Contains(out, "skipped partitions:") || errOut != "" {
 		t.Fatalf("extract C: d:: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if _, err := os.Stat(filepath.Join(multiDest, "C", "BIG", "LINES.TXT")); err != nil {
@@ -1284,7 +1284,8 @@ func TestCLIListGlobSpec(t *testing.T) {
 	// extract "**/*.txt" on two-disks searches C:, D:, E:, warns about partition 4, and exits 0.
 	twoTxtDest := t.TempDir()
 	code, out, errOut := runCLI("", nil, "extract", twoDisks, "**/*.txt", "-d", twoTxtDest)
-	if code != 0 || !strings.Contains(errOut, "warning: skipping partition-4 (ext4)") {
+	if code != 0 || !strings.Contains(errOut, "warning: skipping partition-4 (ext4)") ||
+		!strings.HasSuffix(out, "\nskipped partitions: 1 (partition-4, ext4); use untib rebuild or untib serve\n") {
 		t.Fatalf("extract two-disks **/*.txt: code=%d out=%q err=%q", code, out, errOut)
 	}
 	for _, rel := range []string{"C/BIG/LINES.TXT", "D/BIG/LINES.TXT", "E/BIG/LINES.TXT"} {
@@ -1298,8 +1299,10 @@ func TestCLIListGlobSpec(t *testing.T) {
 		t.Errorf("list partition-* **/*.txt: got=%q err=%q", got, errOut)
 	}
 	unsupDest := filepath.Join(t.TempDir(), "out")
-	if code, _, errOut := runCLI("", nil, "extract", twoDisks, "partition-*", "-d", unsupDest); code != 0 || !strings.Contains(errOut, "warning: skipping partition-4 (ext4)") {
-		t.Errorf("extract partition-*: code=%d err=%q", code, errOut)
+	if code, out, errOut := runCLI("", nil, "extract", twoDisks, "partition-*", "-d", unsupDest); code != 0 ||
+		!strings.Contains(errOut, "warning: skipping partition-4 (ext4)") ||
+		out != "extracted files: 0, skipped: 0\nskipped partitions: 1 (partition-4, ext4); use untib rebuild or untib serve\n" {
+		t.Errorf("extract partition-*: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if _, err := os.Stat(unsupDest); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("extract partition-* created dest: %v", err)
@@ -1322,8 +1325,14 @@ func TestCLIListGlobSpec(t *testing.T) {
 	if got, errOut := listPaths(t, extDisk, "**"); !slices.Equal(got, []string{"C:", "D:", "E:"}) || !strings.Contains(errOut, "warning: skipping C: (ext4)") {
 		t.Errorf("ext-groups-disk ** = %q, err=%q", got, errOut)
 	}
-	if code, _, errOut := runCLI("", nil, "extract", extDisk, "**", "-d", filepath.Join(t.TempDir(), "out")); code != 0 || !strings.Contains(errOut, "warning: skipping C: (ext4)") {
-		t.Errorf("extract ext-groups-disk **: code=%d err=%q", code, errOut)
+	if code, out, errOut := runCLI("", nil, "extract", extDisk, "**", "-d", filepath.Join(t.TempDir(), "out")); code != 0 ||
+		!strings.Contains(errOut, "warning: skipping C: (ext4)") ||
+		out != "extracted files: 0, skipped: 0\nskipped partitions: 3 (C:, ext4; D:, ext4; E:, ext2); use untib rebuild or untib serve\n" {
+		t.Errorf("extract ext-groups-disk **: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got, want := formatSkippedPartitions([]skippedPartition{{name: "partition-2"}}),
+		"skipped partitions: 1 (partition-2); use untib rebuild or untib serve"; got != want {
+		t.Errorf("formatSkippedPartitions without fstype = %q, want %q", got, want)
 	}
 
 	// A path pasted from list selects the same file in extract (file-level and disk-image).

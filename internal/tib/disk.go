@@ -187,7 +187,7 @@ func (s *diskSlice) Partitions() []DiskDescriptor {
 // openPartitionFor opens d's filesystem. It returns (nil, nil) when d should be
 // skipped (an unnamed unsupported filesystem, or a damaged partition when
 // onError is set), or a non-nil error when traversal must stop.
-func (s *diskSlice) openPartitionFor(ctx context.Context, d DiskDescriptor, name string, patterns *Patterns, onError ErrorFunc) (fs.FS, error) {
+func (s *diskSlice) openPartitionFor(ctx context.Context, d DiskDescriptor, name string, patterns *Patterns, onError ErrorFunc, onSkip func(name, fsType string)) (fs.FS, error) {
 	layout, err := s.image.planLayout(0, d.Partition, nil)
 	if err == nil {
 		var fsys fs.FS
@@ -202,6 +202,9 @@ func (s *diskSlice) openPartitionFor(ctx context.Context, d DiskDescriptor, name
 			return nil, err
 		}
 		warnUnsupportedPartition(s.warn, name, unsup.FSType)
+		if onSkip != nil {
+			onSkip(name, unsup.FSType)
+		}
 		return nil, nil
 	}
 	if ctx.Err() == nil && onError != nil {
@@ -234,7 +237,7 @@ func (s *diskSlice) List(ctx context.Context, opts ListOptions) iter.Seq2[ListIt
 			var fsys fs.FS
 			if opts.Patterns.reachesList(name) {
 				var err error
-				fsys, err = s.openPartitionFor(ctx, d, name, opts.Patterns, opts.OnError)
+				fsys, err = s.openPartitionFor(ctx, d, name, opts.Patterns, opts.OnError, nil)
 				if err != nil {
 					yield(ListItem{}, err)
 					return
@@ -282,7 +285,7 @@ func (s *diskSlice) Extract(ctx context.Context, opts ExtractOptions) (ExtractSu
 			if !x.patterns.reachesExtract(name) {
 				continue
 			}
-			fsys, err := s.openPartitionFor(ctx, d, name, x.patterns, onOpenErr)
+			fsys, err := s.openPartitionFor(ctx, d, name, x.patterns, onOpenErr, opts.OnSkipPartition)
 			if err != nil {
 				openErr = err
 				return

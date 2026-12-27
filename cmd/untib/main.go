@@ -990,6 +990,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 	defer arch.Close()
 
 	failed := readErrors{app: a}
+	var skippedPartitions []skippedPartition
 	opts := tib.ExtractOptions{
 		Dest:     dest,
 		Patterns: patterns,
@@ -997,6 +998,9 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		OnError:  failed.report,
 		OnSkip: func(path, reason string) {
 			fmt.Fprintf(a.stderr, "skip %s: %s\n", printable(path), printable(reason))
+		},
+		OnSkipPartition: func(name, fsType string) {
+			skippedPartitions = append(skippedPartitions, skippedPartition{name: name, fsType: fsType})
 		},
 	}
 	status := a.startStatus()
@@ -1057,6 +1061,9 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.stdout, ", failed: %d", sum.Failed)
 	}
 	fmt.Fprintln(a.stdout)
+	if len(skippedPartitions) > 0 {
+		fmt.Fprintln(a.stdout, formatSkippedPartitions(skippedPartitions))
+	}
 	if err != nil {
 		return describePartitionError(err, pos[0], snapshotNum)
 	}

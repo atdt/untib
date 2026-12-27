@@ -262,15 +262,16 @@ type ListOptions struct {
 
 // ExtractOptions controls file extraction.
 type ExtractOptions struct {
-	Dest          string
-	Patterns      *Patterns
-	Limit         int // 0 means no limit
-	OnExtract     func(path string, size int64)
-	OnSkip        func(path, reason string)
-	OnExisting    func(path string, differs bool) // files that existed before the run; OnSkip omits them
-	OnNamedStream func(path, name string)
-	OnXattr       func(path, name string)
-	OnError       ErrorFunc
+	Dest            string
+	Patterns        *Patterns
+	Limit           int // 0 means no limit
+	OnExtract       func(path string, size int64)
+	OnSkip          func(path, reason string)
+	OnSkipPartition func(name, fsType string)
+	OnExisting      func(path string, differs bool) // files that existed before the run; OnSkip omits them
+	OnNamedStream   func(path, name string)
+	OnXattr         func(path, name string)
+	OnError         ErrorFunc
 }
 
 // ExtractSummary reports extraction counts.
