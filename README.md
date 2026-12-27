@@ -52,7 +52,7 @@ untib extract -snapshot 2 backup.tibx "**/report.pdf" -d recovered
 | `untib list <archive> [pattern...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
 | `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or an NTFS, FAT or exFAT partition |
 | `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
-| `untib serve <archive>` | Serve a disk or partition image read-only over NBD |
+| `untib serve <archive>` | Serve a disk or partition image so macOS or Linux can mount it |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |
 | `untib version` | Print the version string |
 
@@ -66,8 +66,8 @@ read an earlier snapshot.
 
 For disk images, use `list` and `extract` to recover files from NTFS,
 FAT and exFAT partitions. For other filesystems, use `rebuild` with `7z` if you
-have disk space for the used data; use `serve` if you are on Linux (or a
-Linux VM / WSL2) and want to browse files without writing an image file.
+have disk space for the used data; use `serve` on macOS or Linux to
+browse files without writing an image file.
 
 ## Extract files
 
@@ -129,7 +129,10 @@ files differ in size or date from the backup.
 
 ## Rebuild a disk image
 
-Write a sparse raw image of a disk or a single partition:
+`untib rebuild` turns a disk or partition from a backup into a raw
+`.img` file you can mount, open with `7z`, or write to a drive. On
+filesystems that support sparse files (such as ext4, APFS, or NTFS; not
+FAT32 or exFAT), it takes roughly the `used` size shown by `untib info`.
 
 ```sh
 untib rebuild backup.tib disk.img
@@ -143,9 +146,7 @@ that stores only selected partitions, pass `-partition N` (or a drive
 letter such as `-partition C:`) to write just that partition instead of
 the whole disk with omitted partitions zeroed.
 For a multi-disk `.tibx` backup, pass `-disk N` (from `untib info`) to
-choose which disk to rebuild or serve. On a filesystem that supports
-sparse files (such as ext4, APFS, or NTFS; not FAT32 or exFAT), the
-image occupies roughly the `used` size shown by `untib info`.
+choose which disk to rebuild or serve.
 
 To browse or extract files from a rebuilt image with `7z`, rebuild a
 single partition (`-partition N`); on a whole-disk image, `7z l` lists
@@ -169,14 +170,32 @@ block bitmaps, so writing to one can overwrite existing files. If you
 need to write to it, make a copy of the partition image and run
 `e2fsck -fy` on the copy first.
 
-## Serve a disk image over NBD
+## Serve a disk image
 
-Export a disk or partition image read-only over NBD to access it on
-demand without allocating disk space for a full `.img` file. `untib
-serve` runs on any OS, but browsing files without copying requires Linux
-(locally, in a Linux VM, or in WSL2) with the `nbd` kernel module.
-Userspace clients such as `nbdinfo`, `nbdcopy`, and `qemu-img` can
-inspect or copy the export without the kernel module:
+`untib serve` lets you mount a disk or partition from a backup without
+writing a `.img` file first. It runs a local server that macOS and
+Linux can attach as a drive.
+
+### macOS (HTTP)
+
+macOS can attach a raw image directly over HTTP and mount NTFS, FAT,
+exFAT, HFS+, or APFS volumes natively:
+
+```sh
+# Terminal 1: start the read-only HTTP server
+untib serve backup.tib
+
+# Terminal 2: paste the printed hdiutil attach command
+hdiutil attach -readonly -imagekey diskimage-class=CRawDiskImage http://127.0.0.1:<port>/<token>/disk.img
+```
+
+When finished, eject the disk in Finder (or run `diskutil eject /dev/diskN`)
+before stopping `untib serve` (Ctrl-C).
+
+### Linux (NBD)
+
+Linux can attach the image as a block device using the `nbd` kernel
+module and mount any filesystem the kernel supports:
 
 ```sh
 # Terminal 1: start the read-only NBD server (listens on 127.0.0.1:10809)
@@ -199,7 +218,15 @@ sudo nbd-client -d /dev/nbd0
 ```
 
 Pass `-C 4` to `nbd-client` (or `--connections=4` to `nbdcopy`) for
-multi-core bulk reads.
+multi-core bulk reads. Userspace tools such as `nbdinfo`, `nbdcopy`, and
+`qemu-img` can also read the NBD export without the kernel module.
+
+### Windows
+
+Windows cannot natively attach HTTP or NBD images. All other `untib`
+commands work natively on Windows: use `list` and `extract` for
+file-level backups and NTFS, FAT, or exFAT partitions, or `rebuild`
+with `7z` for other filesystems.
 
 ## Options
 

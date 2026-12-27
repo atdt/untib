@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -351,7 +352,7 @@ Commands:
   list      List files in a file-level backup or an NTFS, FAT or exFAT partition
   extract   Extract files from a file-level backup or an NTFS, FAT or exFAT partition
   rebuild   Rebuild a disk or partition backup as a sparse raw image
-  serve     Serve a disk or partition backup read-only over NBD
+  serve     Serve a disk or partition backup read-only over NBD or HTTP
   version   Print version information
 
 Run 'untib <command> -h' for command-specific flags.
@@ -1097,12 +1098,20 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	return nil
 }
 
+func defaultServeProtocol() string {
+	if runtime.GOOS == "darwin" {
+		return "http"
+	}
+	return "nbd"
+}
+
 func (a *app) cmdServe(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("serve", "<archive>")
-	var listenAddr string
+	var listenAddr, proto string
 	var snapshotNum, diskNum int
 	var part partitionFlag
-	fs.StringVar(&listenAddr, "listen", "127.0.0.1:10809", "TCP address to listen on")
+	fs.StringVar(&proto, "protocol", defaultServeProtocol(), "protocol: nbd or http")
+	fs.StringVar(&listenAddr, "listen", "", "TCP address to listen on (default 127.0.0.1:10809 for nbd, 127.0.0.1:0 for http)")
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "serve only disk N from 'untib info' (.tibx only)")
 	fs.Var(&part, "partition", "serve only this partition: a number, partition-N, or drive letter (e.g. C:)")
@@ -1111,8 +1120,19 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	proto = strings.ToLower(proto)
+	if proto != "nbd" && proto != "http" {
+		return fmt.Errorf("unknown protocol %q (use nbd or http)", proto)
+	}
 	if diskNum != 0 && part.set {
 		return errors.New("cannot combine -disk and -partition")
+	}
+	if listenAddr == "" {
+		if proto == "http" {
+			listenAddr = "127.0.0.1:0"
+		} else {
+			listenAddr = "127.0.0.1:10809"
+		}
 	}
 
 	arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)
@@ -1141,12 +1161,28 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	defer ln.Close()
 
 	addr := ln.Addr().String()
+	logf := func(format string, args ...any) {
+		fmt.Fprintf(a.stderr, format+"\n", args...)
+	}
+	if proto == "http" {
+		urlPath := "/" + rand.Text() + "/disk.img"
+		url := "http://" + addr + urlPath
+		prefix := ""
+		if a.getenv("http_proxy") != "" || a.getenv("HTTP_PROXY") != "" {
+			if host, _, err := net.SplitHostPort(addr); err == nil {
+				prefix = fmt.Sprintf("no_proxy=%s ", host)
+			}
+		}
+		fmt.Fprintf(a.stderr, "serving %s of %s (%s, read-only) over HTTP on %s\n", formatDiskTarget(disk.Descriptor()), printable(filepath.Base(pos[0])), formatSize(disk.Size()), addr)
+		fmt.Fprintf(a.stderr, "attach: %shdiutil attach -readonly -imagekey diskimage-class=CRawDiskImage %s\n", prefix, url)
+		fmt.Fprintln(a.stderr, "to stop: eject the disk in Finder (or run diskutil eject /dev/diskN), then press Ctrl-C here")
+		return serveHTTP(ctx, ln, urlPath, disk, disk.Size(), logf)
+	}
+
 	fmt.Fprintf(a.stderr, "serving %s of %s (%s, read-only) on %s\n", formatDiskTarget(disk.Descriptor()), printable(filepath.Base(pos[0])), formatSize(disk.Size()), addr)
 	if host, port, err := net.SplitHostPort(addr); err == nil {
 		fmt.Fprintf(a.stderr, "connect: nbd-client -R %s %s /dev/nbd0\n", host, port)
 	}
 	fmt.Fprintln(a.stderr, "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here")
-	return nbd.Serve(ctx, ln, disk, func(format string, args ...any) {
-		fmt.Fprintf(a.stderr, format+"\n", args...)
-	})
+	return nbd.Serve(ctx, ln, disk, logf)
 }

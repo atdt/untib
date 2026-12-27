@@ -523,7 +523,7 @@ func TestCLIServe(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		defer pw.Close()
-		done <- a.run(ctx, []string{"serve", "-listen", "127.0.0.1:0", filepath.Join(fix, "windows-gpt-disk.tib")})
+		done <- a.run(ctx, []string{"serve", "-protocol", "nbd", "-listen", "127.0.0.1:0", filepath.Join(fix, "windows-gpt-disk.tib")})
 	}()
 
 	// Parse bound address from the startup status line.
@@ -2024,22 +2024,46 @@ func TestCLIServeBanner(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		args        []string
+		env         map[string]string
 		wantServing string
+		wantConnect string
+		wantStop    string
 	}{
 		{
-			name:        "tibx partition",
-			args:        []string{"serve", "-listen", "127.0.0.1:0", "-partition", "4", twoDisks},
+			name:        "nbd tibx partition",
+			args:        []string{"serve", "-protocol", "nbd", "-listen", "127.0.0.1:0", "-partition", "4", twoDisks},
 			wantServing: "serving partition 4 (ext4, ti14ext4) of tibx-two-disks.tibx (4.0 MiB, read-only) on 127.0.0.1:",
+			wantConnect: "connect: nbd-client -R 127.0.0.1 ",
+			wantStop:    "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here\n",
 		},
 		{
-			name:        "tibx disk",
-			args:        []string{"serve", "-listen", "127.0.0.1:0", "-disk", "1", twoDisks},
+			name:        "nbd tibx disk",
+			args:        []string{"serve", "-protocol", "nbd", "-listen", "127.0.0.1:0", "-disk", "1", twoDisks},
 			wantServing: "serving disk 1 (QEMU HARDDISK, sda) of tibx-two-disks.tibx (16.0 MiB, read-only) on 127.0.0.1:",
+			wantConnect: "connect: nbd-client -R 127.0.0.1 ",
+			wantStop:    "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here\n",
 		},
 		{
-			name:        "tib whole disk",
-			args:        []string{"serve", "-listen", "127.0.0.1:0", wholeDisk},
+			name:        "nbd tib whole disk",
+			args:        []string{"serve", "-protocol", "nbd", "-listen", "127.0.0.1:0", wholeDisk},
 			wantServing: "serving disk (QEMU HARDDISK, hda) of whole-disk-incremental.tib (16.0 MiB, read-only) on 127.0.0.1:",
+			wantConnect: "connect: nbd-client -R 127.0.0.1 ",
+			wantStop:    "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here\n",
+		},
+		{
+			name:        "http tibx partition",
+			args:        []string{"serve", "-protocol", "http", "-partition", "1", twoDisks},
+			wantServing: "serving partition 1 (C:, NTFS, TI80NTFS) of tibx-two-disks.tibx (9.0 MiB, read-only) over HTTP on 127.0.0.1:",
+			wantConnect: "attach: hdiutil attach -readonly -imagekey diskimage-class=CRawDiskImage http://127.0.0.1:",
+			wantStop:    "to stop: eject the disk in Finder (or run diskutil eject /dev/diskN), then press Ctrl-C here\n",
+		},
+		{
+			name:        "http with proxy env",
+			args:        []string{"serve", "-protocol", "http", "-partition", "1", twoDisks},
+			env:         map[string]string{"http_proxy": "http://proxy.example:8080"},
+			wantServing: "serving partition 1 (C:, NTFS, TI80NTFS) of tibx-two-disks.tibx (9.0 MiB, read-only) over HTTP on 127.0.0.1:",
+			wantConnect: "attach: no_proxy=127.0.0.1 hdiutil attach -readonly -imagekey diskimage-class=CRawDiskImage http://127.0.0.1:",
+			wantStop:    "to stop: eject the disk in Finder (or run diskutil eject /dev/diskN), then press Ctrl-C here\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2051,7 +2075,7 @@ func TestCLIServeBanner(t *testing.T) {
 				stdout: io.Discard,
 				stderr: pw,
 				isTTY:  func() bool { return false },
-				getenv: func(string) string { return "" },
+				getenv: func(k string) string { return tc.env[k] },
 			}
 			done := make(chan int, 1)
 			go func() {
@@ -2077,11 +2101,15 @@ func TestCLIServeBanner(t *testing.T) {
 			}
 			out := strings.Join(lines, "")
 			if !strings.Contains(out, tc.wantServing) ||
-				!strings.Contains(out, "connect: nbd-client -R 127.0.0.1 ") ||
-				!strings.Contains(out, "to stop: unmount, run nbd-client -d /dev/nbd0, then press Ctrl-C here\n") {
+				!strings.Contains(out, tc.wantConnect) ||
+				!strings.Contains(out, tc.wantStop) {
 				t.Errorf("unexpected serve banner:\n%s", out)
 			}
 		})
+	}
+
+	if code, _, errOut := runCLI("", nil, "serve", "-protocol", "ftp", wholeDisk); code != 1 || !strings.Contains(errOut, `unknown protocol "ftp"`) {
+		t.Errorf("invalid protocol: code=%d err=%q", code, errOut)
 	}
 
 	for _, tc := range []struct {
