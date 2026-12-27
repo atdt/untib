@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -399,5 +400,59 @@ func TestServeLogging(t *testing.T) {
 	joined := strings.Join(logs, "\n")
 	if !strings.Contains(joined, "connected") || !strings.Contains(joined, "disconnected") {
 		t.Fatalf("unexpected logs:\n%s", joined)
+	}
+}
+
+type gatedExport struct {
+	data    []byte
+	release chan struct{}
+}
+
+func (g *gatedExport) ReadAt(p []byte, off int64) (int, error) {
+	if off == 0 {
+		<-g.release
+	}
+	return copy(p, g.data[off:]), nil
+}
+
+func (g *gatedExport) Size() int64 { return int64(len(g.data)) }
+
+func TestPipelinedReads(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("requires GOMAXPROCS >= 2")
+	}
+	data := make([]byte, 1024)
+	for i := range data {
+		data[i] = byte(i ^ (i >> 8))
+	}
+	exp := &gatedExport{data: data, release: make(chan struct{})}
+	addr, stop := dialTestServer(t, exp)
+	defer stop()
+	release := sync.OnceFunc(func() { close(exp.release) })
+	defer release()
+
+	cl := newTestClient(t, addr)
+	cl.handshake()
+
+	// Send a blocked read, a fast read, and DISC without waiting between them.
+	cl.sendCmd(cmdRead, 1, 0, 512)
+	cl.sendCmd(cmdRead, 2, 512, 512)
+	cl.sendCmd(cmdDisc, 0, 0, 0)
+
+	// Cookie 2 must finish while cookie 1 is still blocked.
+	ec, cookie, got := cl.readReply(512)
+	if ec != 0 || cookie != 2 || !bytes.Equal(got, data[512:1024]) {
+		t.Fatalf("first reply = (ec=%d, cookie=%d), want (0, 2)", ec, cookie)
+	}
+	release()
+
+	// Cookie 1 must still be delivered before DISC closes the connection.
+	ec, cookie, got = cl.readReply(512)
+	if ec != 0 || cookie != 1 || !bytes.Equal(got, data[0:512]) {
+		t.Fatalf("second reply = (ec=%d, cookie=%d), want (0, 1)", ec, cookie)
+	}
+	var b [1]byte
+	if _, err := cl.conn.Read(b[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF after drained DISC, got %v", err)
 	}
 }

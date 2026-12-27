@@ -217,9 +217,8 @@ sudo umount /mnt/tib
 sudo nbd-client -d /dev/nbd0
 ```
 
-Pass `-C 4` to `nbd-client` (or `--connections=4` to `nbdcopy`) for
-multi-core bulk reads. Userspace tools such as `nbdinfo`, `nbdcopy`, and
-`qemu-img` can also read the NBD export without the kernel module.
+Userspace tools such as `nbdinfo`, `nbdcopy`, and `qemu-img` can also
+read the NBD export without the kernel module.
 
 ### Windows
 

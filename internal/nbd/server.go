@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"sync"
 )
 
@@ -45,8 +46,9 @@ const (
 	errIO      uint32 = 5
 	errInvalid uint32 = 22
 
-	maxOptionBytes = 64 << 10
-	maxReadBytes   = 32 << 20
+	maxOptionBytes     = 64 << 10
+	maxReadBytes       = 32 << 20
+	maxConcurrentReads = 4
 )
 
 // Export is the read-only random-access block device served by Serve.
@@ -81,6 +83,8 @@ func Serve(ctx context.Context, ln net.Listener, e Export, logf func(format stri
 		logMu.Unlock()
 	}
 
+	sem := make(chan struct{}, min(max(1, runtime.GOMAXPROCS(0)), maxConcurrentReads))
+
 	var wg sync.WaitGroup
 	for {
 		conn, err := ln.Accept()
@@ -96,12 +100,12 @@ func Serve(ctx context.Context, ln net.Listener, e Export, logf func(format stri
 			defer conn.Close()
 			stopConn := context.AfterFunc(serveCtx, func() { _ = conn.Close() })
 			defer stopConn()
-			handleConn(serveCtx, conn, e, log)
+			handleConn(serveCtx, conn, e, sem, log)
 		})
 	}
 }
 
-func handleConn(ctx context.Context, conn net.Conn, e Export, log func(string, ...any)) {
+func handleConn(ctx context.Context, conn net.Conn, e Export, sem chan struct{}, log func(string, ...any)) {
 	addr := conn.RemoteAddr().String()
 	log("client %s connected", addr)
 	defer log("client %s disconnected", addr)
@@ -118,7 +122,7 @@ func handleConn(ctx context.Context, conn net.Conn, e Export, log func(string, .
 	if !ok {
 		return
 	}
-	serveTransmission(ctx, addr, br, conn, e, log)
+	serveTransmission(ctx, addr, br, conn, e, sem, log)
 }
 
 func handshake(br *bufio.Reader, w io.Writer, size uint64) (bool, error) {
@@ -242,16 +246,37 @@ func serveTransmission(
 	ctx context.Context,
 	addr string,
 	br *bufio.Reader,
-	w io.Writer,
+	conn net.Conn,
 	e Export,
+	sem chan struct{},
 	log func(string, ...any),
 ) {
+	connCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wmu sync.Mutex
+	writeReply := func(errCode uint32, cookie uint64, data []byte) bool {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if connCtx.Err() != nil {
+			return false
+		}
+		if err := writeSimpleReply(conn, errCode, cookie, data); err != nil {
+			cancel()
+			_ = conn.Close()
+			return false
+		}
+		return true
+	}
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
 	size := uint64(e.Size())
-	var buf []byte
 	for {
 		var req [28]byte
 		if _, err := io.ReadFull(br, req[:]); err != nil {
-			if ctx.Err() == nil && !errors.Is(err, io.EOF) {
+			if connCtx.Err() == nil && !errors.Is(err, io.EOF) {
 				log("client %s: read request: %v", addr, err)
 			}
 			return
@@ -269,28 +294,30 @@ func serveTransmission(
 		switch cmd {
 		case cmdRead:
 			if cmdFlags != 0 || length > maxReadBytes || off > size || uint64(length) > size-off {
-				if err := writeSimpleReply(w, errInvalid, cookie, nil); err != nil {
+				if !writeReply(errInvalid, cookie, nil) {
 					return
 				}
 				continue
 			}
-			if cap(buf) < int(length) {
-				buf = make([]byte, length)
-			}
-			data := buf[:length]
-			if length > 0 {
-				n, err := e.ReadAt(data, int64(off))
-				if err != nil && !(errors.Is(err, io.EOF) && n == int(length)) {
-					log("client %s: read at 0x%x (%d bytes): %v", addr, off, length, err)
-					if err := writeSimpleReply(w, errIO, cookie, nil); err != nil {
-						return
-					}
-					continue
-				}
-			}
-			if err := writeSimpleReply(w, 0, cookie, data); err != nil {
+			select {
+			case sem <- struct{}{}:
+			case <-connCtx.Done():
 				return
 			}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				var data []byte
+				if length > 0 {
+					data = make([]byte, length)
+					n, err := e.ReadAt(data, int64(off))
+					if err != nil && !(errors.Is(err, io.EOF) && n == int(length)) {
+						log("client %s: read at 0x%x (%d bytes): %v", addr, off, length, err)
+						writeReply(errIO, cookie, nil)
+						return
+					}
+				}
+				writeReply(0, cookie, data)
+			})
 
 		case cmdDisc:
 			return
