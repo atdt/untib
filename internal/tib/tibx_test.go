@@ -1150,15 +1150,6 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 			t.Fatalf("Extract two-disks = (%+v, %v), warns=%q", sum, err, extWarns)
 		}
 
-		// -map-offset/-map-end rejected cleanly on .tibx.
-		p := filepath.Join(fixturesDir(t), "tibx-two-disks.tibx")
-		if _, err := InspectRawMap(p, MapRange{Offset: 0, End: 16}, nil); err == nil || !strings.Contains(err.Error(), ".tibx") {
-			t.Fatalf("InspectRawMap on .tibx = %v", err)
-		}
-		if _, err := RebuildRawDisk(t.Context(), p, MapRange{Offset: 0, End: 16}, nil, nil, RebuildOptions{Output: filepath.Join(t.TempDir(), "x.img")}); err == nil || !strings.Contains(err.Error(), ".tibx") {
-			t.Fatalf("RebuildRawDisk on .tibx = %v", err)
-		}
-
 		// -disk rejected on .tib archives.
 		tibArch := openArchive(t, filepath.Join(fixturesDir(t), "whole-disk.tib"))
 		if _, err := openDiskSlice(t, tibArch, SnapshotOptions{}).OpenDisk(DiskOptions{Disk: 1}); err == nil || !strings.Contains(err.Error(), ".tibx") {

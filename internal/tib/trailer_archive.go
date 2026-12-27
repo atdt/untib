@@ -589,7 +589,7 @@ func (a *trailerArchive) openSectorSlice(bounds []sliceBounds, pickNum, number i
 		return nil, err
 	}
 	if len(loaded.slices) == 0 {
-		return nil, errors.New("no slice directory found; pass -map-offset and -map-end")
+		return nil, errors.New("no slice directory found")
 	}
 	sl, err := pickSlice(loaded.slices, pickNum)
 	if err != nil {

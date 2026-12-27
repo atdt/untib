@@ -199,7 +199,7 @@ func loadSectorSlices(
 
 func selectRebuildMaps(maps []SliceMap, partition int) (SliceMap, []SliceMap, error) {
 	if len(maps) == 0 {
-		return SliceMap{}, nil, errors.New("no slice directory found; pass -map-offset and -map-end")
+		return SliceMap{}, nil, errors.New("no slice directory found")
 	}
 	var parts, disks []SliceMap
 	for _, m := range maps {
@@ -603,15 +603,20 @@ func (c *countingReadWriterAt) WriteAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+type byteRange struct {
+	start int64
+	end   int64
+}
+
 // intactReader fails reads that include damaged bytes.
 type intactReader struct {
 	io.ReaderAt
-	damaged []MapRange
+	damaged []byteRange
 }
 
 func (r intactReader) ReadAt(p []byte, off int64) (int, error) {
 	for _, d := range r.damaged {
-		if off < d.End && off+int64(len(p)) > d.Offset {
+		if off < d.end && off+int64(len(p)) > d.start {
 			return 0, errors.New("the data needed for this is damaged")
 		}
 	}
@@ -669,7 +674,7 @@ func rebuildDiskLayout(
 	cw := &countingReadWriterAt{readWriterAt: f}
 	prog := newRebuildProgress(opts.Progress, totalUnits, totalBytes)
 	var damageMu sync.Mutex
-	damagedRanges := make([][]MapRange, len(layout.layers))
+	damagedRanges := make([][]byteRange, len(layout.layers))
 	damagedHead := false // the partition table or primary GPT header
 	problems := 0
 	problem := func(msg string) {
@@ -694,7 +699,7 @@ func rebuildDiskLayout(
 			}
 			damageMu.Lock()
 			defer damageMu.Unlock()
-			damagedRanges[i] = append(damagedRanges[i], MapRange{l.offset + start, l.offset + end})
+			damagedRanges[i] = append(damagedRanges[i], byteRange{l.offset + start, l.offset + end})
 			damagedHead = damagedHead || l.desc.Kind == "disk" && start < 2*layout.sectorSize
 			problem(fmt.Sprintf("%s, bytes %d-%d: data can be missing or wrong: %v", l.name(), start, end-1, err))
 		}
@@ -739,121 +744,6 @@ func rebuildDiskLayout(
 		return RebuildSummary{}, err
 	}
 	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load(), Problems: problems}, nil
-}
-
-type diskSource struct {
-	reader      io.ReaderAt
-	isFileLevel bool
-	closer      io.Closer
-}
-
-func (d *diskSource) Close() error { return d.closer.Close() }
-
-func openDiskSource(path string, pw PasswordFunc) (*diskSource, error) {
-	if isTibxVolume(path) {
-		return nil, errors.New("-map-offset and -map-end do not apply to .tibx archives")
-	}
-	segs, bounds, isFileLevel, err := openTrailerSegments(path)
-	if err != nil {
-		return nil, err
-	}
-	if segs == nil {
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		info, err := f.Stat()
-		if err != nil {
-			f.Close()
-			return nil, err
-		}
-		hdr := min(rawPayloadOffset(f), info.Size())
-		return &diskSource{
-			reader: io.NewSectionReader(f, hdr, info.Size()-hdr),
-			closer: f,
-		}, nil
-	}
-	loaded, _, err := openSectorStream(segs, bounds[len(bounds)-1], pw, true)
-	if err != nil {
-		segs.Close()
-		return nil, err
-	}
-	return &diskSource{
-		reader:      loaded.reader,
-		isFileLevel: isFileLevel,
-		closer:      segs,
-	}, nil
-}
-
-// RebuildRawDisk rebuilds a single raw chunk map spanning mr from path (which
-// may be a truncated or damaged .tib file, or a valid trailer-based archive).
-func RebuildRawDisk(ctx context.Context, path string, mr MapRange, pw PasswordFunc, warn WarnFunc, opts RebuildOptions) (RebuildSummary, error) {
-	if opts.Partition != 0 || opts.Disk != 0 {
-		return RebuildSummary{}, errors.New("cannot combine -map-offset/-map-end with -disk or -partition")
-	}
-	src, err := openDiskSource(path, pw)
-	if err != nil {
-		return RebuildSummary{}, err
-	}
-	defer src.Close()
-	base := SliceMap{DiskDescriptor: DiskDescriptor{Kind: "image"}, MapOffset: mr.Offset, MapEnd: mr.End}
-	layout, err := planSectorLayout(src.reader, base, nil, opts.Size, warn)
-	if err != nil {
-		return RebuildSummary{}, err
-	}
-	return rebuildDiskLayout(ctx, layout, opts, warn)
-}
-
-// InspectRawMap decodes a single raw chunk map spanning mr in path.
-func InspectRawMap(path string, mr MapRange, pw PasswordFunc) (*ChunkMap, error) {
-	src, err := openDiskSource(path, pw)
-	if err != nil {
-		return nil, err
-	}
-	defer src.Close()
-	if src.isFileLevel {
-		return nil, errors.New("not a disk image")
-	}
-	return loadChunkMap(src.reader, mr.Offset, mr.End)
-}
-
-func openTrailerSegments(path string) (*fileRanges, []sliceBounds, bool, error) {
-	head, err := readHead(path)
-	if err != nil || len(head) < 4 {
-		return nil, nil, false, err
-	}
-	magic := binary.LittleEndian.Uint32(head[:4])
-	var groups [][]volume
-	switch magic {
-	case magic4468, magic8F5C:
-		groups, _, err = discover4468(path, false)
-	case magicA2B9:
-		groups, err = discoverWindows(path, false)
-	default:
-		return nil, nil, false, nil
-	}
-	if err != nil || groups == nil {
-		return nil, nil, false, err
-	}
-	segs := newFileRanges()
-	bounds := make([]sliceBounds, 0, len(groups))
-	for _, vols := range groups {
-		start := segs.Size()
-		for _, v := range vols {
-			segs.append(v.path, v.payloadOffset, v.size)
-		}
-		bounds = append(bounds, sliceBounds{start: start, end: segs.Size()})
-	}
-	var isFileLevel bool
-	if segs.Size() >= 4 {
-		var tail [4]byte
-		if err := readFullAt(segs, tail[:], segs.Size()-4); err != nil {
-			segs.Close()
-			return nil, nil, false, err
-		}
-		isFileLevel = bytes.Equal(tail[:], trailerFile[:])
-	}
-	return segs, bounds, isFileLevel, nil
 }
 
 type chunkKey struct {

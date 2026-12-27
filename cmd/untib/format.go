@@ -268,11 +268,7 @@ func printSnapshotDisks(w io.Writer, disks []tib.DiskDescriptor, verbose bool) {
 
 func printSnapshotMaps(w io.Writer, mapInfos []tib.MapInfo, verbose bool) {
 	for _, entry := range mapInfos {
-		var suffix string
-		if verbose {
-			suffix = fmt.Sprintf("[-map-offset 0x%x -map-end 0x%x]", entry.MapOffset, entry.MapEnd)
-		}
-		io.WriteString(w, formatVolumeLine(entry.DiskDescriptor, suffix))
+		io.WriteString(w, formatVolumeLine(entry.DiskDescriptor, ""))
 		if verbose && entry.Detail != nil {
 			printChunkMapDetails(w, entry.Detail, "    ")
 		}

@@ -302,7 +302,7 @@ func missingTrailerError(path string, seqs []uint32) error {
 	return fmt.Errorf("%s: no volume trailer found across %d volumes (the final volume of the split archive may be missing or truncated)", path, len(seqs))
 }
 
-func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
+func discoverWindows(path string) ([][]volume, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -363,9 +363,6 @@ func discoverWindows(path string, requireTrailer bool) ([][]volume, error) {
 		}
 	}
 	if table == nil {
-		if !requireTrailer {
-			return nil, nil
-		}
 		var seqs []uint32
 		for _, d := range found {
 			if d.trailer == nil {
@@ -423,7 +420,7 @@ func numberedPrefix(path string) (string, bool) {
 	return trimmed, true
 }
 
-func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, error) {
+func discover4468(path string) ([][]volume, []volume4468, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
@@ -499,9 +496,6 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 	}
 	if table == nil {
 		if hasAnyTrailer {
-			if !requireTrailer {
-				return nil, nil, nil
-			}
 			return nil, nil, missingTrailerError(path, []uint32{targetSeq})
 		}
 		if keyMismatch != nil {
@@ -542,20 +536,4 @@ func discover4468(path string, requireTrailer bool) ([][]volume, []volume4468, e
 		})
 	}
 	return groupSlices(items), nil, nil
-}
-
-func rawPayloadOffset(r io.ReaderAt) int64 {
-	var head [4]byte
-	if n, err := r.ReadAt(head[:], 0); (err == nil || errors.Is(err, io.EOF)) && n == 4 {
-		if is4468Magic(binary.LittleEndian.Uint32(head[:])) {
-			return header4468Size
-		}
-	}
-	if h, err := readVolumeHeader(r); err == nil {
-		if !isContainerVariant(h.variant) && h.checksumValid && h.payloadOffset >= int64(len(h.raw)) {
-			return h.payloadOffset
-		}
-		return int64(len(h.raw))
-	}
-	return defaultHeaderSize
 }

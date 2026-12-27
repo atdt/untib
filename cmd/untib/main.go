@@ -748,29 +748,11 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 func (a *app) cmdInfo(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("info", "<archive>")
 	var verbose bool
-	var mapOff, mapEnd numFlag
 	fs.BoolVar(&verbose, "v", false, "show detailed metadata, config XML, and chunk map geometry")
-	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
-	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
 
 	pos, err := fs.parse(args, 1)
 	if err != nil {
 		return err
-	}
-	if mapOff.set != mapEnd.set {
-		return errors.New("pass both -map-offset and -map-end")
-	}
-	if mapOff.set {
-		pwFunc, err := fs.resolvePassword(ctx)
-		if err != nil {
-			return err
-		}
-		m, err := tib.InspectRawMap(pos[0], tib.MapRange{Offset: mapOff.val, End: mapEnd.val}, pwFunc)
-		if err != nil {
-			return err
-		}
-		printChunkMapDetails(a.stdout, m, "")
-		return nil
 	}
 
 	arch, err := fs.openArchive(pos[0])
@@ -1067,13 +1049,11 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <image>")
 	var snapshotNum, diskNum, jobs int
 	var part partitionFlag
-	var mapOff, mapEnd, sizeFlag numFlag
+	var sizeFlag numFlag
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "rebuild only disk N from 'untib info' (.tibx only)")
 	fs.Var(&part, "partition", "rebuild only this partition: a number, partition-N, or drive letter (e.g. C:)")
-	fs.Var(&mapOff, "map-offset", "advanced: stream offset of a raw chunk map for damaged-archive recovery (decimal or 0x hex; see TIB_FORMAT.md)")
-	fs.Var(&mapEnd, "map-end", "advanced: stream offset where the raw chunk map ends (damaged-archive recovery; see TIB_FORMAT.md)")
-	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for raw-map recovery or archives without size metadata; disables GPT reconstruction)")
+	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for archives without size metadata; disables GPT reconstruction)")
 	fs.intMinVar(&jobs, "jobs", runtime.GOMAXPROCS(0), 1, "parallel workers for chunk decoding")
 
 	pos, err := fs.parse(args, 2)
@@ -1083,51 +1063,32 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	if diskNum != 0 && part.set {
 		return errors.New("cannot combine -disk and -partition")
 	}
-	if mapOff.set != mapEnd.set {
-		return errors.New("pass both -map-offset and -map-end")
+
+	arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)
+	if err != nil {
+		return err
 	}
-	if mapOff.set && (snapshotNum != 0 || diskNum != 0 || part.set) {
-		return errors.New("cannot combine -map-offset/-map-end with -snapshot, -disk, or -partition")
+	defer arch.Close()
+	partNum, err := part.resolveFrom(ds.Partitions())
+	if err != nil {
+		return err
 	}
 
 	status := a.startStatus()
 	defer status.stop()
 	opts := tib.RebuildOptions{
-		Output:   pos[1],
-		Disk:     diskNum,
-		Jobs:     jobs,
-		Progress: progressFunc(status),
+		Output:    pos[1],
+		Disk:      diskNum,
+		Partition: partNum,
+		Jobs:      jobs,
+		Progress:  progressFunc(status),
 	}
 	if sizeFlag.set {
 		opts.Size = new(sizeFlag.val)
 	}
-
-	var sum tib.RebuildSummary
-	if mapOff.set {
-		pwFunc, err := fs.resolvePassword(ctx)
-		if err != nil {
-			return err
-		}
-		mr := tib.MapRange{Offset: mapOff.val, End: mapEnd.val}
-		sum, err = tib.RebuildRawDisk(ctx, pos[0], mr, pwFunc, a.warnFunc(), opts)
-		if err != nil {
-			return err
-		}
-	} else {
-		arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)
-		if err != nil {
-			return err
-		}
-		defer arch.Close()
-		partNum, err := part.resolveFrom(ds.Partitions())
-		if err != nil {
-			return err
-		}
-		opts.Partition = partNum
-		sum, err = ds.Rebuild(ctx, opts)
-		if err != nil {
-			return describeChoices(err)
-		}
+	sum, err := ds.Rebuild(ctx, opts)
+	if err != nil {
+		return describeChoices(err)
 	}
 	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))
 	if sum.Problems > 0 {

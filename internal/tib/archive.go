@@ -202,7 +202,7 @@ func Open(path string) (Archive, error) {
 				return openContainerArchive(path)
 			}
 			if variant == variantWindows {
-				groups, err := discoverWindows(path, true)
+				groups, err := discoverWindows(path)
 				if err != nil {
 					return nil, err
 				}
@@ -210,7 +210,7 @@ func Open(path string) (Archive, error) {
 			}
 			return nil, fmt.Errorf("%s: unknown 0xA2B924CE variant %d", path, variant)
 		case magic4468, magic8F5C:
-			groups, found, err := discover4468(path, true)
+			groups, found, err := discover4468(path)
 			if err != nil {
 				return nil, err
 			}
@@ -231,12 +231,6 @@ func Open(path string) (Archive, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s: not a .tib or .tibx volume this tool reads (first bytes %x)", path, head)
-}
-
-// MapRange identifies an explicit byte range [Offset, End) of a raw chunk map.
-type MapRange struct {
-	Offset int64
-	End    int64
 }
 
 // ListItem describes one file, directory, or partition entry.

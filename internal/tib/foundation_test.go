@@ -449,14 +449,14 @@ func TestDiscoverWindowsAndSegments(t *testing.T) {
 	}
 
 	// Passing volume 1 of slice 1 discovers slice 1 ([p1, p2]); passing p3 discovers both slices.
-	s1, err := discoverWindows(p1, true)
+	s1, err := discoverWindows(p1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(s1) != 1 || len(s1[0]) != 2 {
 		t.Fatalf("discoverWindows(p1) = %+v, want 1 slice of 2 volumes", s1)
 	}
-	slices, err := discoverWindows(p3, true)
+	slices, err := discoverWindows(p3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +520,7 @@ func TestDiscoverRejectsOversizedTrailerSize(t *testing.T) {
 			if err := os.WriteFile(p2, append(append(bytes.Clone(h2), d2...), f2...), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := discoverWindows(p1, true)
+			_, err := discoverWindows(p1)
 			if err == nil || !strings.Contains(err.Error(), "truncated") {
 				t.Fatalf("discoverWindows err = %v, want truncated error", err)
 			}
@@ -540,7 +540,7 @@ func TestDiscoverRejectsOversizedTrailerSize(t *testing.T) {
 			if err := os.WriteFile(p2, v2, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err := discover4468(p1, true)
+			_, _, err := discover4468(p1)
 			if err == nil || !strings.Contains(err.Error(), "truncated") {
 				t.Fatalf("discover4468 err = %v, want truncated error", err)
 			}
@@ -736,7 +736,7 @@ func TestDiscoverWindowsFullArchiveIDAndPayloadOffset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	groups, err := discoverWindows(p1, true)
+	groups, err := discoverWindows(p1)
 	if err != nil {
 		t.Fatalf("discoverWindows(p1): %v", err)
 	}
@@ -766,7 +766,7 @@ func TestDiscoverWindowsFullArchiveIDAndPayloadOffset(t *testing.T) {
 	if err := os.WriteFile(p24, append(append(bytes.Clone(h24), payload2...), f24...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g24, err := discoverWindows(p24, true)
+	g24, err := discoverWindows(p24)
 	if err != nil {
 		t.Fatalf("discoverWindows(p24): %v", err)
 	}
@@ -781,7 +781,7 @@ func TestDiscoverWindowsFullArchiveIDAndPayloadOffset(t *testing.T) {
 	if err := os.WriteFile(pBad, append(append(bytes.Clone(hBad), payload2...), fBad...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := discoverWindows(pBad, true); err == nil {
+	if _, err := discoverWindows(pBad); err == nil {
 		t.Fatal("expected error for payloadOffset < headerLength")
 	}
 }

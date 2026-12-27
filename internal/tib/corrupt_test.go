@@ -56,7 +56,35 @@ func volumeHeaderLen(t *testing.T, path string) int64 {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	return rawPayloadOffset(f)
+	var head [4]byte
+	if err := readFullAt(f, head[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	if is4468Magic(binary.LittleEndian.Uint32(head[:])) {
+		return header4468Size
+	}
+	h, err := readVolumeHeader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.checksumValid && h.payloadOffset >= int64(len(h.raw)) {
+		return h.payloadOffset
+	}
+	return int64(len(h.raw))
+}
+
+func openTrailerForTest(t *testing.T, path string) (*trailerArchive, []sliceBounds) {
+	t.Helper()
+	arch, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ta, ok := arch.(*trailerArchive)
+	if !ok {
+		arch.Close()
+		t.Fatalf("expected *trailerArchive for %s, got %T", path, arch)
+	}
+	return ta, ta.sliceBounds()
 }
 
 func assertNotExist(t *testing.T, path string) {
@@ -99,19 +127,16 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 			vol := copyFixture(t, tc.fixture)
 
 			// Locate the first stored chunk and the volume header offset before mutating.
-			segs, bounds, _, err := openTrailerSegments(vol)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ta, bounds := openTrailerForTest(t, vol)
 			hdrLen := volumeHeaderLen(t, vol)
-			loaded, err := loadSectorSlices(segs, bounds, nil, true)
+			loaded, err := loadSectorSlices(ta.segs, bounds, nil, true)
 			if err != nil {
-				segs.Close()
+				ta.Close()
 				t.Fatal(err)
 			}
 			sm := loaded.slices[0].maps[0]
 			cm, err := loadChunkMap(loaded.reader, sm.MapOffset, sm.MapEnd)
-			segs.Close()
+			ta.Close()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,7 +172,7 @@ func TestCorruptDiskImageChunk(t *testing.T) {
 	}
 }
 
-func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
+func TestCorruptDiskSliceDirectory(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name    string
@@ -167,36 +192,12 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				pwFn = StaticPassword(tc.pw)
 			}
 
-			// Rebuild the undamaged partition 1 first as a reference, and locate the
-			// slice directory + partition 1 chunk map range.
-			refArch, err := Open(vol)
-			if err != nil {
-				t.Fatalf("Open reference: %v", err)
-			}
-			refImg := filepath.Join(t.TempDir(), "ref.img")
-			refSum, err := openDiskSlice(t, refArch, SnapshotOptions{Password: pwFn}).Rebuild(context.Background(), RebuildOptions{
-				Output:    refImg,
-				Partition: 1,
-			})
-			refArch.Close()
-			if err != nil {
-				t.Fatalf("reference rebuild: %v", err)
-			}
-			wantBytes, err := os.ReadFile(refImg)
-			if err != nil {
-				t.Fatal(err)
-			}
-
 			var dirOff, dirLen uint64
-			var target SliceMap
 			func() {
-				segs, bounds, _, err := openTrailerSegments(vol)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer segs.Close()
+				ta, bounds := openTrailerForTest(t, vol)
+				defer ta.Close()
 				last := bounds[len(bounds)-1]
-				tags, err := readSectorTrailer(segs, last.end, last.end-last.start)
+				tags, err := readSectorTrailer(ta.segs, last.end, last.end-last.start)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -212,20 +213,7 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				if !okOff || !okLen || dirLen < 2 {
 					t.Fatalf("missing slice directory tags in %s", tc.fixture)
 				}
-				loaded, err := loadSectorSlices(segs, bounds, pwFn, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, sm := range loaded.slices[0].maps {
-					if sm.Partition == 1 {
-						target = sm
-						break
-					}
-				}
 			}()
-			if target.MapEnd == 0 {
-				t.Fatalf("failed to locate partition 1 map in %s", tc.fixture)
-			}
 
 			// Corrupt the slice directory bytes on disk.
 			hdrLen := volumeHeaderLen(t, vol)
@@ -248,9 +236,8 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Normal Info, Verify, and OpenSnapshot must fail cleanly.
+			// Info, Verify, and OpenSnapshot must fail cleanly.
 			arch := openArchive(t, vol)
-
 			if _, err := arch.Info(InfoOptions{Password: pwFn}); err == nil {
 				t.Fatal("expected Info to fail on corrupt slice directory")
 			}
@@ -258,67 +245,21 @@ func TestCorruptDiskSliceDirectoryAndRawRecovery(t *testing.T) {
 				t.Fatal("expected Verify to fail on corrupt slice directory")
 			}
 			if _, err := arch.OpenSnapshot(t.Context(), SnapshotOptions{Password: pwFn}); err == nil {
-				t.Fatal("expected normal OpenSnapshot to fail on corrupt slice directory")
-			}
-
-			// Recovery escape hatch: InspectRawMap and RebuildRawDisk with MapRange
-			// bypass the corrupt slice directory and recover the exact image.
-			mr := MapRange{Offset: target.MapOffset, End: target.MapEnd}
-			cm, err := InspectRawMap(vol, mr, pwFn)
-			if err != nil || len(cm.Chunks) == 0 {
-				t.Fatalf("InspectRawMap on damaged dir: cm=%+v err=%v", cm, err)
-			}
-			recImg := filepath.Join(t.TempDir(), "recovered.img")
-			sz := refSum.Size
-			recSum, err := RebuildRawDisk(context.Background(), vol, mr, pwFn, nil, RebuildOptions{
-				Output: recImg,
-				Size:   &sz,
-			})
-			if err != nil {
-				t.Fatalf("RebuildRawDisk recovery: %v", err)
-			}
-			gotBytes, err := os.ReadFile(recImg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if recSum.Size != refSum.Size || !bytes.Equal(gotBytes, wantBytes) {
-				t.Fatalf("recovered image differs from undamaged reference")
+				t.Fatal("expected OpenSnapshot to fail on corrupt slice directory")
 			}
 		})
 	}
 }
 
-func TestTruncatedDiskImageRawRecovery(t *testing.T) {
+func TestTruncatedDiskImageFailsCleanly(t *testing.T) {
 	t.Parallel()
 	vol := copyFixture(t, "windows-gpt-disk.tib")
 
-	// Reference rebuild of partition 1 and its chunk map range.
-	refArch, err := Open(vol)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refImg := filepath.Join(t.TempDir(), "ref-p1.img")
-	refSum, err := openDiskSlice(t, refArch, SnapshotOptions{}).Rebuild(context.Background(), RebuildOptions{
-		Output:    refImg,
-		Partition: 1,
-	})
-	refArch.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantBytes, err := os.ReadFile(refImg)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	var p1 SliceMap
 	func() {
-		segs, bounds, _, err := openTrailerSegments(vol)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer segs.Close()
-		loaded, err := loadSectorSlices(segs, bounds, nil, true)
+		ta, bounds := openTrailerForTest(t, vol)
+		defer ta.Close()
+		loaded, err := loadSectorSlices(ta.segs, bounds, nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,48 +283,6 @@ func TestTruncatedDiskImageRawRecovery(t *testing.T) {
 
 	if _, err := Open(vol); err == nil || !strings.Contains(err.Error(), "trailer") {
 		t.Fatalf("Open truncated disk image err = %v, want volume trailer error", err)
-	}
-
-	mr := MapRange{Offset: p1.MapOffset, End: p1.MapEnd}
-	if _, err := InspectRawMap(vol, mr, nil); err != nil {
-		t.Fatalf("InspectRawMap on truncated archive: %v", err)
-	}
-	recImg := filepath.Join(t.TempDir(), "recovered-p1.img")
-	sz := refSum.Size
-	if _, err := RebuildRawDisk(context.Background(), vol, mr, nil, nil, RebuildOptions{
-		Output: recImg,
-		Size:   &sz,
-	}); err != nil {
-		t.Fatalf("RebuildRawDisk on truncated archive: %v", err)
-	}
-	gotBytes, err := os.ReadFile(recImg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(gotBytes, wantBytes) {
-		t.Fatal("recovered partition 1 differs from undamaged reference")
-	}
-
-	// Corrupting the payload offset field invalidates the header checksum; raw
-	// recovery must fall back to the declared header length instead of trusting
-	// the damaged offset.
-	flipFileByte(t, vol, 0x1D)
-	if _, err := InspectRawMap(vol, mr, nil); err != nil {
-		t.Fatalf("InspectRawMap with damaged payload offset: %v", err)
-	}
-	recImg2 := filepath.Join(t.TempDir(), "recovered-p1-damaged-hdr.img")
-	if _, err := RebuildRawDisk(context.Background(), vol, mr, nil, nil, RebuildOptions{
-		Output: recImg2,
-		Size:   &sz,
-	}); err != nil {
-		t.Fatalf("RebuildRawDisk with damaged payload offset: %v", err)
-	}
-	gotBytes2, err := os.ReadFile(recImg2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(gotBytes2, wantBytes) {
-		t.Fatal("recovered partition 1 with damaged payload offset differs from reference")
 	}
 }
 
@@ -1062,7 +961,7 @@ func TestDiscoverWindowsSiblingDifferentials(t *testing.T) {
 		{p1, []string{pBase, p1}},
 		{p2, []string{pBase, p2}},
 	} {
-		groups, err := discoverWindows(tc.target, true)
+		groups, err := discoverWindows(tc.target)
 		if err != nil {
 			t.Fatalf("discoverWindows(%s): %v", filepath.Base(tc.target), err)
 		}

@@ -348,15 +348,6 @@ func wrapSingleWinVolume(stream []byte, raw bool) []byte {
 	return out
 }
 
-func wrapSingle4468Volume(stream []byte, raw bool) []byte {
-	h := build4468Header(0x55667788, 1)
-	out := append(bytes.Clone(h), stream...)
-	if !raw {
-		out = append(out, build4468Trailer([]uint64{uint64(len(stream))})...)
-	}
-	return out
-}
-
 func packSeqField(t *testing.T, tag byte, payload []byte) []byte {
 	t.Helper()
 	comp := rawDeflate(t, payload)

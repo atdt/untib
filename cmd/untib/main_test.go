@@ -638,16 +638,6 @@ func TestCLIRebuildErrors(t *testing.T) {
 	if _, err := os.Stat(partOut); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected %s not to exist, err=%v", partOut, err)
 	}
-
-	// Raw map error must also propagate cleanly.
-	rawOut := filepath.Join(dir, "raw.img")
-	code, out, errOut = runCLI("", nil, "rebuild", "-map-offset", "0", "-map-end", "4", "-size", "512", filepath.Join(fix, "whole-disk.tib"), rawOut)
-	if code != 1 || out != "" || errOut == "" {
-		t.Fatalf("bad raw map: code=%d out=%q err=%q", code, out, errOut)
-	}
-	if _, err := os.Stat(rawOut); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected %s not to exist, err=%v", rawOut, err)
-	}
 }
 
 func TestCLIFormatLabels(t *testing.T) {
@@ -835,8 +825,7 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 		t.Fatalf("archive encryption must appear before snapshot 1:\n%s", out)
 	}
 
-	// 2. Disk-backed container info renders disk/partition descriptors without
-	// claiming reconstructible -map-offset chunk maps.
+	// 2. Disk-backed container info renders disk/partition descriptors.
 	diskPath := filepath.Join(fix, "mac-disk.tib")
 	code, out, errOut = runCLI("", nil, "info", "-v", diskPath)
 	if code != 0 {
@@ -846,9 +835,6 @@ func TestCLIContainerInfoAndExtract(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("disk container info missing %q:\n%s", want, out)
 		}
-	}
-	if strings.Contains(out, "-map-offset") {
-		t.Fatalf("disk container info should not print -map-offset:\n%s", out)
 	}
 
 	// 3. Extract reports skipped extended attributes on stderr.
@@ -1021,12 +1007,6 @@ func TestCLITibxCommands(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "volumes: 2\n") || !strings.Contains(out, "laptop-0001.tibx (uncommitted)") ||
 		!strings.Contains(errOut, "laptop-0002.tibx") {
 		t.Fatalf("info missing final split: code=%d out=%q err=%q", code, out, errOut)
-	}
-
-	// -map-offset/-map-end rejected cleanly on .tibx.
-	code, _, errOut = runCLI("", nil, "info", "-map-offset", "0", "-map-end", "16", twoDisks)
-	if code == 0 || !strings.Contains(errOut, ".tibx") {
-		t.Fatalf("expected -map-offset error on .tibx, got code=%d err=%q", code, errOut)
 	}
 
 	// File-level list and extract on .tibx.
