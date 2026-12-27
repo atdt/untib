@@ -2001,3 +2001,37 @@ func TestCLITimestamps(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIListColumns(t *testing.T) {
+	fix := fixturesDir(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "tibx files dirs and links",
+			args: []string{"list", "-snapshot", "3", filepath.Join(fix, "tibx-windows-files.tibx"), "S:/tree/empty.txt", "S:/tree/hello.txt", "S:/tree/links"},
+			want: "file        0 B 2022-01-01 00:22:00 S:/tree/empty.txt\n" +
+				"file       44 B 2022-01-01 16:45:00 S:/tree/hello.txt\n" +
+				"dir           - 2022-01-01 00:27:00 S:/tree/links\n" +
+				"link          - 2022-01-01 00:28:00 S:/tree/links/junction\n" +
+				"link          - 2022-01-01 00:29:00 S:/tree/links/sym-dir\n" +
+				"link          - 2022-01-01 00:30:00 S:/tree/links/sym-file-abs.txt\n" +
+				"link          - 2022-01-01 00:31:00 S:/tree/links/sym-file-rel.txt\n",
+		},
+		{
+			name: "container tib dir and file",
+			args: []string{"list", filepath.Join(fix, "mac-posix.tib"), "Users/test/Posix/sticky-dir", "Users/test/Posix/acl.txt"},
+			want: "dir           - 2026-12-15 01:23:18 Users/test/Posix/sticky-dir\n" +
+				"file        9 B 2010-01-01 20:00:00 Users/test/Posix/acl.txt\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := runCLIIn(time.UTC, "", nil, tc.args...)
+			if code != 0 || errOut != "" || out != tc.want {
+				t.Fatalf("code=%d err=%q\ngot:\n%s\nwant:\n%s", code, errOut, out, tc.want)
+			}
+		})
+	}
+}

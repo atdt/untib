@@ -349,7 +349,7 @@ Commands:
   info      Describe an archive's volumes, snapshots, and partitions
   verify    Verify an archive's headers, checksums, and streams
   list      List files in a file-level backup or an NTFS, FAT or exFAT partition
-  extract   Extract files from either
+  extract   Extract files from a file-level backup or an NTFS, FAT or exFAT partition
   rebuild   Rebuild a disk or partition backup as a sparse raw image
   serve     Serve a disk or partition backup read-only over NBD
   version   Print version information

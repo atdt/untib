@@ -102,7 +102,7 @@ func itemKindName(itemType uint32) string {
 	case itemTypeDir:
 		return "dir"
 	case itemTypeSymlink:
-		return "symlink"
+		return "link"
 	case itemTypeBlockDev, itemTypeCharDev:
 		return "device"
 	case itemTypeFIFO:

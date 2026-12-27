@@ -240,7 +240,7 @@ type MapRange struct {
 }
 
 // ListItem describes one file, directory, or partition entry.
-// Size is -1 when the format does not store a logical size.
+// Size is -1 for directories, links, and entries with no recorded size.
 // Time is the zero time.Time when unavailable.
 // TimeNoZone reports that Time has no recorded time zone and stores
 // wall-clock time as if it were UTC.

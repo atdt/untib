@@ -34,7 +34,7 @@ untib extract backup.tibx C:/Users/me -d recovered
 | --- | --- |
 | `untib info <archive>` | Show backup type, snapshots, partitions, and volumes |
 | `untib list <archive> [pattern...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
-| `untib extract <archive> [pattern...] -d <folder>` | Extract files from either |
+| `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or an NTFS, FAT or exFAT partition |
 | `untib rebuild <archive> <out.img>` | Write a disk or partition image to a sparse raw file |
 | `untib serve <archive>` | Serve a disk or partition image read-only over NBD |
 | `untib verify <archive>` | Verify headers, checksums, and compressed streams |

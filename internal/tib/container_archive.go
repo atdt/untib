@@ -261,7 +261,7 @@ func (s *openedContainerSlice) List(ctx context.Context, opts ListOptions) iter.
 			if !emitMissingAncestors(&last, e.components, opts, yield) {
 				return
 			}
-			size := int64(0)
+			size := int64(-1)
 			if e.info.itemType == itemTypeRegular || e.info.itemType == itemTypeRegularAlt {
 				size = int64(e.info.size)
 			}

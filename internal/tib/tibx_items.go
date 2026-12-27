@@ -248,7 +248,7 @@ func tibxItemKindName(subtype uint8) string {
 	case tibxSubtypeRegular:
 		return "file"
 	case tibxSubtypeSymlink, tibxSubtypeReparse:
-		return "symlink"
+		return "link"
 	case tibxSubtypeCharDev, tibxSubtypeBlockDev:
 		return "device"
 	case tibxSubtypeFIFO:
@@ -265,7 +265,7 @@ type tibxFileItem struct {
 	components []string
 	path       string
 	mtime      time.Time
-	size       int64 // stream 0 size for regular files, 0 otherwise
+	size       int64 // stream 0 size for regular files, -1 otherwise
 }
 
 func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindows bool) {
@@ -292,9 +292,11 @@ func resolveTibxFileItems(items []tibxItemEntry) (files []tibxFileItem, isWindow
 		if len(comps) < 2 || comps[0] != "root" {
 			allUnderRoot = false
 		}
-		var size int64
+		size := int64(-1)
 		if e.subtype == tibxSubtypeRegular {
-			if s0, ok := e.stream(0); ok && s0.Size <= math.MaxInt64 {
+			if s0, ok := e.stream(0); !ok {
+				size = 0
+			} else if s0.Size <= math.MaxInt64 {
 				size = int64(s0.Size)
 			}
 		}

@@ -607,6 +607,28 @@ func TestImageFilesLimitMatchAndCancel(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("yielded %d times", calls)
 	}
+
+	// Directories and links have no size; links report kind "link".
+	kindFS := fstest.MapFS{
+		"dir/file": {Data: []byte("ab")},
+		"dir/sym":  {Data: []byte("target"), Mode: fs.ModeSymlink},
+	}
+	var gotItems []ListItem
+	listImage(t.Context(), kindFS, "", ListOptions{Patterns: mustPatterns(t, "**")}, nil, func(item ListItem, err error) bool {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		gotItems = append(gotItems, item)
+		return true
+	})
+	wantItems := []ListItem{
+		{Kind: "dir", Size: -1, Path: "dir"},
+		{Kind: "file", Size: 2, Path: "dir/file"},
+		{Kind: "link", Size: -1, Path: "dir/sym"},
+	}
+	if !slices.Equal(gotItems, wantItems) {
+		t.Errorf("listImage items = %+v, want %+v", gotItems, wantItems)
+	}
 }
 
 func TestCopySparse(t *testing.T) {

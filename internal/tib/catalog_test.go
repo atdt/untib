@@ -909,6 +909,9 @@ func TestCatalogHashesPOSIXXattrAndWindowsStreams(t *testing.T) {
 	if err != nil || paSym.target != target {
 		t.Fatalf("decodePOSIXAttr(symlink) = (%+v, %v)", paSym, err)
 	}
+	if got := itemKindName(itemTypeSymlink); got != "link" {
+		t.Fatalf("itemKindName(itemTypeSymlink) = %q, want %q", got, "link")
+	}
 
 	// 3. Extended attribute 7 decoding.
 	var xRaw []byte

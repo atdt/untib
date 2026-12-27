@@ -150,7 +150,7 @@ func imageKind(d fs.DirEntry) string {
 	case d.IsDir():
 		return "dir"
 	case d.Type()&fs.ModeSymlink != 0:
-		return "symlink"
+		return "link"
 	}
 	return "file"
 }
@@ -213,7 +213,7 @@ func yieldImageEntries(ctx context.Context, fsys fs.FS, prefix, subdir string, x
 			parts = append([]string{subdir}, parts...)
 		}
 		e := extractEntry{components: parts, path: fullPath, kind: imageKind(d)}
-		if e.kind == "symlink" {
+		if e.kind == "link" {
 			e.skipReason = "symbolic link"
 			return yield(e)
 		}
