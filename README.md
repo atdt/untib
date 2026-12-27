@@ -10,7 +10,7 @@ chains, and encrypted archives.
 
 ## Install
 
-On macOS or Linux with Homebrew:
+On macOS with Homebrew:
 
 ```sh
 brew install atdt/tap/untib

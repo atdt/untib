@@ -51,7 +51,15 @@ release:
   header: |
     {{ if .TagBody }}{{ .TagBody }}
 
-    {{ end }}### Which download to pick
+    {{ end }}### Install
+
+    On macOS with Homebrew:
+
+    ```sh
+    brew install atdt/tap/untib
+    ```
+
+    Or download an archive below:
 
     | Operating system | File |
     | --- | --- |
@@ -66,7 +74,7 @@ release:
 
     SHA-256 hashes are in `checksums.txt`.
 
-    ### macOS
+    ### macOS (manual download)
 
     The binaries are unsigned. If macOS blocks `untib`, run:
 
@@ -74,4 +82,4 @@ release:
     xattr -d com.apple.quarantine ./untib
     ```
 
-    Or click **Allow Anyway** in **System Settings → Privacy & Security**.
+    You can also click **Allow Anyway** in **System Settings → Privacy & Security**, or install with Homebrew above.
