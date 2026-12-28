@@ -1156,6 +1156,18 @@ func (a *app) cmdServe(ctx context.Context, args []string) error {
 	if err != nil {
 		return describeChoices(err)
 	}
+	if err := disk.CheckPartitionTable(); err != nil {
+		parts := disk.Partitions()
+		if diskNum == 0 && len(parts) == 1 {
+			fmt.Fprintf(a.stderr, "note: %v; serving partition %d instead\n", err, parts[0].Partition)
+			disk, err = ds.OpenDisk(tib.DiskOptions{Partition: parts[0].Partition})
+			if err != nil {
+				return err
+			}
+		} else {
+			return fmt.Errorf("%w; pass -partition:%s", err, formatVolumeLines(parts))
+		}
+	}
 
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {

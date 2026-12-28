@@ -2138,39 +2138,7 @@ func TestCLIServeBanner(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pr, pw := io.Pipe()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			a := &app{
-				stdin:  strings.NewReader(""),
-				stdout: io.Discard,
-				stderr: pw,
-				isTTY:  func() bool { return false },
-				getenv: func(k string) string { return tc.env[k] },
-			}
-			done := make(chan int, 1)
-			go func() {
-				defer pw.Close()
-				done <- a.run(ctx, tc.args)
-			}()
-			var lines []string
-			br := bufio.NewReader(pr)
-			for {
-				line, err := br.ReadString('\n')
-				if err != nil {
-					t.Fatalf("reading serve stderr: %v (lines=%q)", err, lines)
-				}
-				lines = append(lines, line)
-				if strings.HasPrefix(line, "to stop: ") {
-					cancel()
-					break
-				}
-			}
-			_, _ = io.ReadAll(br)
-			if code := <-done; code != 0 {
-				t.Fatalf("serve exit code = %d, want 0", code)
-			}
-			out := strings.Join(lines, "")
+			out := runServeUntilReady(t, tc.env, tc.args...)
 			if !strings.Contains(out, tc.wantServing) ||
 				!strings.Contains(out, tc.wantConnect) ||
 				!strings.Contains(out, tc.wantStop) {
@@ -2195,6 +2163,80 @@ func TestCLIServeBanner(t *testing.T) {
 			t.Errorf("formatDiskTarget(%+v) = %q, want %q", tc.desc, got, tc.want)
 		}
 	}
+}
+
+func runServeUntilReady(t *testing.T, env map[string]string, args ...string) string {
+	t.Helper()
+	pr, pw := io.Pipe()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := &app{
+		stdin:  strings.NewReader(""),
+		stdout: io.Discard,
+		stderr: pw,
+		isTTY:  func() bool { return false },
+		getenv: func(k string) string { return env[k] },
+	}
+	done := make(chan int, 1)
+	go func() {
+		defer pw.Close()
+		done <- a.run(ctx, args)
+	}()
+	var lines []string
+	br := bufio.NewReader(pr)
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading serve stderr: %v (lines=%q)", err, lines)
+		}
+		lines = append(lines, line)
+		if strings.HasPrefix(line, "to stop: ") {
+			cancel()
+			break
+		}
+	}
+	_, _ = io.ReadAll(br)
+	if code := <-done; code != 0 {
+		t.Fatalf("serve exit code = %d, want 0", code)
+	}
+	return strings.Join(lines, "")
+}
+
+func TestCLIServeMissingPartitionTable(t *testing.T) {
+	fix := fixturesDir(t)
+	tibxExfat := filepath.Join(fix, "tibx-exfat-partition.tibx")
+	tibExfat := filepath.Join(fix, "windows-exfat-partition.tib")
+
+	for _, tc := range []struct {
+		name string
+		path string
+		base string
+	}{
+		{"tibx", tibxExfat, "tibx-exfat-partition.tibx"},
+		{"tib", tibExfat, "windows-exfat-partition.tib"},
+	} {
+		t.Run(tc.name+" falls back to sole partition", func(t *testing.T) {
+			out := runServeUntilReady(t, nil, "serve", "-protocol", "http", tc.path)
+			wantNote := "note: the archive has a protective MBR but no GPT header for this disk; serving partition 1 instead\n"
+			wantServing := "serving partition 1 (X:, exFAT, EXFATSRC, \\Device\\HarddiskVolume5) of " + tc.base + " (32.0 MiB, read-only) over HTTP on 127.0.0.1:"
+			if !strings.Contains(out, wantNote) || !strings.Contains(out, wantServing) {
+				t.Errorf("unexpected serve output:\n%s", out)
+			}
+			if strings.Contains(out, "warning:") {
+				t.Errorf("unexpected warning in serve output:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("explicit -disk fails and lists partitions", func(t *testing.T) {
+		code, _, errOut := runCLI("", nil, "serve", "-protocol", "http", "-listen", "127.0.0.1:-1", "-disk", "1", tibxExfat)
+		if code != 1 ||
+			!strings.Contains(errOut, "the archive has a protective MBR but no GPT header for this disk; pass -partition:") ||
+			!strings.Contains(errOut, "partition 1: 32.0 MiB") ||
+			strings.Contains(errOut, "warning:") {
+			t.Fatalf("serve -disk 1: code=%d err=%q", code, errOut)
+		}
+	})
 }
 
 func TestCLIMobileBackup(t *testing.T) {

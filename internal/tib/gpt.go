@@ -3,8 +3,10 @@ package tib
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"io"
+	"slices"
 )
 
 const maxGPTTableBytes = 16 << 20
@@ -117,29 +119,40 @@ func restoreBackupGPT(rw readWriterAt, sectorSize, size int64, warn WarnFunc) er
 	return err
 }
 
-// warnMissingPartitionTable warns when a whole-disk image contains partitions
-// but sector 0 is empty, or a protective MBR has no GPT header after it.
-func warnMissingPartitionTable(r io.ReaderAt, layout diskLayout, warn WarnFunc) {
-	if len(layout.layers) < 2 || layout.sectorSize < 512 || layout.sectorSize > 65536 {
-		return
+func checkPartitionTable(r io.ReaderAt, layout diskLayout) error {
+	if !layout.wantGPT || layout.sectorSize < 512 || layout.sectorSize > 65536 {
+		return nil
+	}
+	hasPart := slices.ContainsFunc(layout.layers, func(l diskLayer) bool {
+		return l.desc.Kind == "partition" && l.desc.Partition > 0
+	})
+	if !hasPart {
+		return nil
 	}
 	head := make([]byte, 2*layout.sectorSize)
 	if err := readFullAt(r, head, 0); err != nil {
-		return
+		return nil
 	}
 	mbr, next := head[:512], head[layout.sectorSize:]
 	if isAllZero(mbr) {
-		warnf(warn, "the archive has no partition table for this disk; use -partition to read partitions separately")
-		return
+		return errors.New("the archive has no partition table for this disk")
 	}
 	if mbr[510] != 0x55 || mbr[511] != 0xaa || bytes.HasPrefix(next, []byte("EFI PART")) {
-		return
+		return nil
 	}
 	for i := range 4 {
 		if mbr[446+16*i+4] == 0xee {
-			warnf(warn, "the archive has a protective MBR but no GPT header for this disk; use -partition to read partitions separately")
-			return
+			return errors.New("the archive has a protective MBR but no GPT header for this disk")
 		}
+	}
+	return nil
+}
+
+// warnMissingPartitionTable warns when a whole-disk image contains partitions
+// but sector 0 is empty, or a protective MBR has no GPT header after it.
+func warnMissingPartitionTable(r io.ReaderAt, layout diskLayout, warn WarnFunc) {
+	if err := checkPartitionTable(r, layout); err != nil {
+		warnf(warn, "%v; use -partition to read partitions separately", err)
 	}
 }
 

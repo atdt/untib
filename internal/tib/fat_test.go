@@ -27,9 +27,7 @@ func (m memLayer) writeTo(_ context.Context, dst layerWriteTarget, _ int, _ *reb
 	return err
 }
 
-// serveAndRebuild returns the image of layout after checking that serving and
-// rebuilding produce the same bytes and the same warnings.
-func serveAndRebuild(t *testing.T, layout diskLayout) ([]byte, []string) {
+func openAndRebuild(t *testing.T, layout diskLayout) (*Disk, []byte, []string, []string) {
 	t.Helper()
 	var serveWarns, rebuildWarns []string
 	d, err := openDiskFromLayout(layout, func(s string) { serveWarns = append(serveWarns, s) })
@@ -56,6 +54,14 @@ func serveAndRebuild(t *testing.T, layout diskLayout) ([]byte, []string) {
 	if !bytes.Equal(served, rebuilt) {
 		t.Fatal("served image differs from rebuilt image")
 	}
+	return d, served, serveWarns, rebuildWarns
+}
+
+// serveAndRebuild returns the image of layout after checking that serving and
+// rebuilding produce the same bytes and the same warnings.
+func serveAndRebuild(t *testing.T, layout diskLayout) ([]byte, []string) {
+	t.Helper()
+	_, served, serveWarns, rebuildWarns := openAndRebuild(t, layout)
 	if strings.Join(serveWarns, "\n") != strings.Join(rebuildWarns, "\n") {
 		t.Fatalf("serve warnings %q, rebuild warnings %q", serveWarns, rebuildWarns)
 	}
@@ -131,31 +137,132 @@ func TestMissingPartitionTableWarning(t *testing.T) {
 	withGPT := mbr(0xee)
 	copy(withGPT[512:], "EFI PART")
 	for _, tc := range []struct {
-		name string
-		base []byte
-		want string
+		name        string
+		base        []byte
+		wantMissing string
+		wantRebuild string
+		wantServe   string
 	}{
-		{"MBR", mbr(0x0c), ""},
-		{"protective MBR only", mbr(0xee), "no GPT header"},
-		{"empty sector 0", make([]byte, 1024), "no partition table"},
-		{"GPT", withGPT, "cannot reconstruct secondary GPT"},
+		{"MBR", mbr(0x0c), "", "", ""},
+		{"protective MBR only", mbr(0xee), "no GPT header", "no GPT header", ""},
+		{"empty sector 0", make([]byte, 1024), "no partition table", "no partition table", ""},
+		{"GPT", withGPT, "", "cannot reconstruct secondary GPT", "cannot reconstruct secondary GPT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vol := buildFAT32Volume()
-			got, warns := serveAndRebuild(t, diskLayout{
-				size: partOff + testVolSize, sectorSize: 512, wantGPT: true,
+			d, got, serveWarns, rebuildWarns := openAndRebuild(t, diskLayout{
+				desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, sectorSize: 512, wantGPT: true,
 				layers: []diskLayer{
-					{size: partOff + testVolSize, src: memLayer(tc.base)},
-					{offset: partOff, size: testVolSize, src: memLayer(vol)},
+					{desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, src: memLayer(tc.base)},
+					{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff, size: testVolSize, src: memLayer(vol)},
 				},
 			})
-			if tc.want == "" && len(warns) != 0 ||
-				tc.want != "" && (len(warns) != 1 || !strings.Contains(warns[0], tc.want)) {
-				t.Fatalf("warnings = %q, want %q", warns, tc.want)
+			err := d.CheckPartitionTable()
+			if tc.wantMissing == "" {
+				if err != nil {
+					t.Fatalf("CheckPartitionTable = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantMissing) {
+				t.Fatalf("CheckPartitionTable = %v, want %q", err, tc.wantMissing)
 			}
+			if parts := d.Partitions(); len(parts) != 1 || parts[0].Partition != 1 {
+				t.Fatalf("Partitions = %v, want [partition 1]", parts)
+			}
+			checkWarns := func(label string, warns []string, want string) {
+				if want == "" && len(warns) != 0 ||
+					want != "" && (len(warns) != 1 || !strings.Contains(warns[0], want)) {
+					t.Fatalf("%s warnings = %q, want %q", label, warns, want)
+				}
+			}
+			checkWarns("rebuild", rebuildWarns, tc.wantRebuild)
+			checkWarns("serve", serveWarns, tc.wantServe)
 			fat1 := got[partOff+testFATStart:][:testFATSize]
 			if !bytes.Equal(got[partOff+testFATStart+testFATSize:][:testFATSize], fat1) {
 				t.Fatal("second FAT was not filled")
+			}
+		})
+	}
+}
+
+func TestCheckPartitionTable(t *testing.T) {
+	const partOff = 8 * 512
+	vol := buildFAT32Volume()
+
+	t.Run("partitions sorted by number", func(t *testing.T) {
+		var warns []string
+		d, err := openDiskFromLayout(diskLayout{
+			desc: DiskDescriptor{Kind: "disk"}, size: partOff + 2*testVolSize, sectorSize: 512, wantGPT: true,
+			layers: []diskLayer{
+				{desc: DiskDescriptor{Kind: "disk"}, size: partOff + 2*testVolSize, src: memLayer(make([]byte, 1024))},
+				{desc: DiskDescriptor{Kind: "partition", Partition: 2}, offset: partOff, size: testVolSize, src: memLayer(vol)},
+				{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff + testVolSize, size: testVolSize, src: memLayer(vol)},
+			},
+		}, func(s string) { warns = append(warns, s) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CheckPartitionTable(); err == nil || !strings.Contains(err.Error(), "no partition table") {
+			t.Fatalf("CheckPartitionTable = %v, want no partition table", err)
+		}
+		if parts := d.Partitions(); len(parts) != 2 || parts[0].Partition != 1 || parts[1].Partition != 2 {
+			t.Fatalf("Partitions = %v, want partitions [1 2]", parts)
+		}
+		if len(warns) != 0 {
+			t.Fatalf("unexpected warnings: %q", warns)
+		}
+	})
+
+	t.Run("no disk base layer with one partition", func(t *testing.T) {
+		var warns []string
+		d, err := openDiskFromLayout(diskLayout{
+			desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, sectorSize: 512, wantGPT: true,
+			layers: []diskLayer{
+				{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff, size: testVolSize, src: memLayer(vol)},
+			},
+		}, func(s string) { warns = append(warns, s) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CheckPartitionTable(); err == nil || !strings.Contains(err.Error(), "no partition table") {
+			t.Fatalf("CheckPartitionTable = %v, want no partition table", err)
+		}
+		if parts := d.Partitions(); len(parts) != 1 || parts[0].Partition != 1 {
+			t.Fatalf("Partitions = %v, want [partition 1]", parts)
+		}
+		if len(warns) != 0 {
+			t.Fatalf("unexpected warnings: %q", warns)
+		}
+	})
+
+	for _, file := range []string{"tibx-exfat-partition.tibx", "windows-exfat-partition.tib"} {
+		t.Run(file, func(t *testing.T) {
+			arch := openArchive(t, filepath.Join(fixturesDir(t), file))
+			var warns []string
+			ds := openDiskSlice(t, arch, SnapshotOptions{
+				Warn: func(s string) { warns = append(warns, s) },
+			})
+			d, err := ds.OpenDisk(DiskOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.CheckPartitionTable(); err == nil || !strings.Contains(err.Error(), "no GPT header") {
+				t.Fatalf("CheckPartitionTable = %v, want no GPT header", err)
+			}
+			if parts := d.Partitions(); len(parts) != 1 || parts[0].Partition != 1 {
+				t.Fatalf("Partitions = %v, want [partition 1]", parts)
+			}
+			part, err := ds.OpenDisk(DiskOptions{Partition: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := part.CheckPartitionTable(); err != nil {
+				t.Fatalf("partition CheckPartitionTable = %v, want nil", err)
+			}
+			if parts := part.Partitions(); len(parts) != 0 {
+				t.Fatalf("partition Partitions = %v, want nil", parts)
+			}
+			if len(warns) != 0 {
+				t.Fatalf("unexpected warnings: %q", warns)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package tib
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -347,7 +348,6 @@ func openDiskFromLayout(layout diskLayout, warn WarnFunc) (*Disk, error) {
 	d.fatMirrors = findFATMirrors(d, layout.layers, warn)
 	d.extBitmaps = findExtInodeBitmaps(d, layout.layers, warn)
 	if layout.wantGPT {
-		warnMissingPartitionTable(d, layout, warn)
 		off, patch, err := backupGPT(d, layout.sectorSize, layout.size, warn)
 		if err != nil {
 			return nil, err
@@ -363,6 +363,31 @@ func (d *Disk) Size() int64 { return d.layout.size }
 
 // Descriptor returns metadata for the opened disk or partition.
 func (d *Disk) Descriptor() DiskDescriptor { return d.layout.desc }
+
+// CheckPartitionTable checks whether a whole-disk image has a usable partition
+// table. It returns nil for non-disk images, disks without separate partition
+// layers, and disks with a usable MBR or GPT.
+func (d *Disk) CheckPartitionTable() error {
+	return checkPartitionTable(d, d.layout)
+}
+
+// Partitions returns the partition descriptors in this disk image, ordered by
+// partition number (nil for a single-partition image).
+func (d *Disk) Partitions() []DiskDescriptor {
+	if d.layout.desc.Kind != "disk" {
+		return nil
+	}
+	var parts []DiskDescriptor
+	for _, l := range d.layout.layers {
+		if l.desc.Kind == "partition" && l.desc.Partition > 0 {
+			parts = append(parts, l.desc)
+		}
+	}
+	slices.SortFunc(parts, func(a, b DiskDescriptor) int {
+		return cmp.Compare(a.Partition, b.Partition)
+	})
+	return parts
+}
 
 type sliceWriterAt struct {
 	dst  []byte
