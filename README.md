@@ -48,28 +48,29 @@ untib extract -snapshot 2 backup.tibx "**/report.pdf" -d recovered
 
 | Command | Purpose |
 | --- | --- |
-| `untib info <archive>` | Show backup type, snapshots, partitions, and volumes |
-| `untib list <archive> [pattern...]` | List files in a file-level backup, or in an NTFS, FAT or exFAT partition |
-| `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or an NTFS, FAT or exFAT partition |
-| `untib rebuild <archive> <out.img\|out.vhdx>` | Write a disk or partition image to a raw `.img` or dynamic `.vhdx` file |
-| `untib serve <archive>` | Serve a disk or partition image so macOS or Linux can mount it |
-| `untib verify <archive>` | Verify headers, checksums, and compressed streams |
-| `untib version` | Print the version string |
+| `untib info <archive>` | Show backup type, volumes, snapshots, and partitions |
+| `untib list <archive> [pattern...]` | List files in a file-level backup or an NTFS, FAT, or exFAT partition |
+| `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or an NTFS, FAT, or exFAT partition |
+| `untib rebuild <archive> <out.img\|out.vhdx>` | Write a disk or partition to a `.img` or `.vhdx` file |
+| `untib serve <archive>` | Serve a disk or partition for mounting (HTTP or NBD) |
+| `untib verify <archive>` | Check an archive for damage |
+| `untib version` | Print the version |
 
 Start with `untib info backup.tib` (or `backup.tibx`) to check whether
 an archive is a disk image or a file-level backup and to find snapshot,
 disk, and partition numbers. Pass any volume of a split archive, or the
 latest `.tib` file in an incremental chain; `untib` finds the other
-volumes automatically. Passing any `.tibx` volume opens the whole
-archive and reads the latest snapshot by default; use `-snapshot N` to
-read an earlier snapshot.
+volumes automatically.
 
-For disk images, use `list` and `extract` to recover files from NTFS,
-FAT and exFAT partitions. For other filesystems, use `rebuild` with `7z` if you
-have disk space for the used data; use `serve` on macOS or Linux to
-browse files without writing an image file.
+For disk images, `list` and `extract` read NTFS, FAT, and exFAT
+partitions directly. For other filesystems, use `serve` on macOS or
+Linux to browse without writing an image, or `rebuild` to write a
+`.img` (or `.vhdx` on Windows) file.
 
 ## Extract files
+
+`untib list` and `untib extract` work on file-level backups and on
+NTFS, FAT, and exFAT partitions in disk images:
 
 ```sh
 untib list backup.tib                        # top level (or partitions on a disk image)
@@ -99,13 +100,9 @@ every kind of backup:
 - `extract` takes everything inside any folder it matches. With no
   pattern, it extracts everything.
 
-This works for file-level backups and for NTFS, FAT and exFAT
-partitions in disk images. On disk images, partitions are the top-level
-folders, named for their drive letter (such as `C:`) or `partition-N` if
-a partition has no unique drive letter. `untib list` with no pattern
-prints the partitions with their size and filesystem. A partition with an
-unsupported filesystem fails if named; otherwise it is skipped with a
-warning.
+On disk images, each partition appears as a top-level folder (`C:`,
+`D:`, or `partition-N` if it has no drive letter). Run `untib list`
+with no pattern to see their names, sizes, and filesystems.
 
 Times are shown in your local time zone. FAT doesn't record a time zone,
 so its times are shown as stored.
@@ -114,12 +111,11 @@ If part of a backup is damaged, `extract` reports the files and folders
 it cannot read, extracts the rest, and exits with status 1. It stops
 instead if the list of files is damaged, or if a file-level `.tib` backup
 is [sequential](TIB_FORMAT.md#sequential-file-level). Links, encrypted
-files and cloud files that were not downloaded are skipped.
+files, and cloud files that were not downloaded are skipped.
 
-On Linux and macOS, only you can access extracted files. Files that their
-owner could execute stay executable if they come from a Linux or macOS
-file-level backup. Other permissions and alternate data streams are not
-restored.
+On Linux and macOS, only you can access extracted files. Executable
+files from Linux or macOS file-level backups stay executable. Other
+permissions and alternate data streams are not restored.
 
 Re-running `extract` into the same directory skips existing files, so an
 interrupted extraction can be resumed. To extract another snapshot, use
@@ -129,10 +125,10 @@ files differ in size or date from the backup.
 
 ## Rebuild a disk image
 
-`untib rebuild` turns a disk or partition from a backup into a raw
-`.img` file you can mount, open with `7z`, or write to a drive. On
-filesystems that support sparse files (such as ext4, APFS, or NTFS; not
-FAT32 or exFAT), it takes roughly the `used` size shown by `untib info`.
+`untib rebuild` turns a disk or partition from a backup into a `.img`
+file you can mount, open with `7z`, or write to a drive. On most
+filesystems, empty space doesn't take up room, so the file takes
+roughly the `used` size shown by `untib info`.
 
 ```sh
 untib rebuild backup.tib disk.img
@@ -147,18 +143,17 @@ run `Mount-DiskImage -Access ReadOnly C:\path\to\disk.vhdx` in PowerShell
 as administrator. It skips empty space, so the file stays small. Only
 whole-disk backups can be written as `.vhdx` (not `-partition`).
 
-Without `-disk` or `-partition`, `rebuild` writes the whole disk (or the
-sole partition when no disk image is present). For a partial disk backup
-that stores only selected partitions, pass `-partition N` (or a drive
-letter such as `-partition C:`) to write just that partition instead of
-the whole disk with omitted partitions zeroed.
-For a multi-disk `.tibx` backup, pass `-disk N` (from `untib info`) to
-choose which disk to rebuild or serve.
+Without `-disk` or `-partition`, `rebuild` writes the whole disk (or
+the only partition if there is no disk image). For a backup that stores
+only selected partitions, pass `-partition N` (or a drive letter such
+as `-partition C:`) to write just that partition instead of a whole
+disk filled with empty space for the missing ones. For a multi-disk
+`.tibx` backup, pass `-disk N` (from `untib info`) to pick a disk. Both
+`-disk` and `-partition` work with `serve` too.
 
 To browse or extract files from a rebuilt image with `7z`, rebuild a
 single partition (`-partition N`); on a whole-disk image, `7z l` lists
-the partition images rather than the files inside them. You can also
-mount a rebuilt image with `hdiutil` or `losetup`:
+the partition images rather than the files inside them:
 
 ```sh
 7z l data.img
@@ -172,7 +167,7 @@ warns if it can't restore filesystem or partition structures elsewhere in
 the image. After any of these warnings, it exits with status 3. Use
 `untib verify` to check a backup without rebuilding it.
 
-Mount rebuilt ext2, ext3 and ext4 images read-only. They can have zeroed
+Mount rebuilt ext2, ext3, and ext4 images read-only. They can have zeroed
 block bitmaps, so writing to one can overwrite existing files. If you
 need to write to it, make a copy of the partition image and run
 `e2fsck -fy` on the copy first.
@@ -224,16 +219,12 @@ sudo umount /mnt/tib
 sudo nbd-client -d /dev/nbd0
 ```
 
-Userspace tools such as `nbdinfo`, `nbdcopy`, and `qemu-img` can also
-read the NBD export without the kernel module.
-
 ### Windows
 
-Windows cannot natively attach HTTP or NBD images. All other `untib`
-commands work natively on Windows: use `list` and `extract` for
-file-level backups and NTFS, FAT, or exFAT partitions, `rebuild` to a
-`.vhdx` file to mount a whole-disk backup natively in Windows, or
-`rebuild` to a `.img` file with `7z` for other filesystems.
+Windows can't attach HTTP or NBD images directly. Use `list` and
+`extract` for file-level backups and NTFS, FAT, or exFAT partitions, or
+`rebuild` a whole-disk backup to `.vhdx` to mount it in File Explorer.
+For other filesystems, `rebuild` to `.img` and open it with `7z`.
 
 ## Options
 

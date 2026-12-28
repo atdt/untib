@@ -347,13 +347,13 @@ Usage:
   untib <command> [flags] <archive> [...]
 
 Commands:
-  info      Describe an archive's volumes, snapshots, and partitions
-  verify    Verify an archive's headers, checksums, and streams
-  list      List files in a file-level backup or an NTFS, FAT or exFAT partition
-  extract   Extract files from a file-level backup or an NTFS, FAT or exFAT partition
-  rebuild   Rebuild a disk or partition backup as a raw .img or .vhdx image
-  serve     Serve a disk or partition backup read-only over NBD or HTTP
-  version   Print version information
+  info      Show backup type, volumes, snapshots, and partitions
+  list      List files in a file-level backup or an NTFS, FAT, or exFAT partition
+  extract   Extract files from a file-level backup or an NTFS, FAT, or exFAT partition
+  rebuild   Write a disk or partition to a .img or .vhdx file
+  serve     Serve a disk or partition for mounting (HTTP or NBD)
+  verify    Check an archive for damage
+  version   Print the version
 
 Run 'untib <command> -h' for command-specific flags.
 `)
@@ -1047,7 +1047,8 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 }
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
-	fs := a.newFlagSet("rebuild", "<archive> <image>")
+	fs := a.newFlagSet("rebuild", "<archive> <out.img|out.vhdx>")
+	fs.notes = "\nWrites a sparse raw image by default, or a dynamic VHDX when the output path\nends in .vhdx (whole-disk images only).\n"
 	var snapshotNum, diskNum, jobs int
 	var part partitionFlag
 	var sizeFlag numFlag
