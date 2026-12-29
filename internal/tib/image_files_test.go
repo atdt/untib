@@ -17,6 +17,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/atdt/untib/internal/ext"
 	"github.com/atdt/untib/internal/fat"
 	"github.com/atdt/untib/internal/ntfs"
 )
@@ -34,7 +35,8 @@ func extractImage(ctx context.Context, fsys fs.FS, prefix, subdir string, opts E
 	})
 }
 
-// contents returns the contents of the files in fsys, and "dir" for folders.
+// contents returns the contents of the files in fsys, "dir" for folders, and
+// "link" for symbolic links.
 func contents(t *testing.T, fsys fs.FS) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
@@ -42,6 +44,10 @@ func contents(t *testing.T, fsys fs.FS) map[string]string {
 	walkImage(t.Context(), fsys, "", ".", nil, func(string) bool { return true }, fail, func(p, _ string, d fs.DirEntry) bool {
 		if d.IsDir() {
 			out[p] = "dir"
+			return true
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			out[p] = "link"
 			return true
 		}
 		b, err := fs.ReadFile(fsys, p)
@@ -85,14 +91,22 @@ func TestImageFilesMatchSource(t *testing.T) {
 		gptChanged = "source-gpt-disk-changed.img.bz2"
 		seSplit    = "source-se-split-disk.img.bz2"
 		exfat      = "source-exfat-partition.img.bz2"
+		extGroups  = "source-ext-groups-disk.img.bz2"
+	)
+	type fsKind int
+	const (
+		fsFAT fsKind = iota
+		fsNTFS
+		fsExt
 	)
 	type extent struct {
 		start, sectors int
-		ntfs           bool
+		kind           fsKind
 	}
-	mbrNTFS, mbrFAT := extent{63, 18432, true}, extent{18495, 10240, false}
-	exFAT := extent{0, 65536, false}
-	gptNTFS, seFAT := extent{2048, 12288, true}, extent{63, 8129, false}
+	mbrNTFS, mbrFAT := extent{63, 18432, fsNTFS}, extent{18495, 10240, fsFAT}
+	exFAT := extent{0, 65536, fsFAT}
+	gptNTFS, gptExt4, seFAT := extent{2048, 12288, fsNTFS}, extent{14336, 8192, fsExt}, extent{63, 8129, fsFAT}
+	extGrp1, extGrp2, extGrp3 := extent{2048, 81920, fsExt}, extent{83968, 81920, fsExt}, extent{165888, 81920, fsExt}
 	for _, tc := range []struct {
 		file             string
 		slice, partition int
@@ -120,21 +134,36 @@ func TestImageFilesMatchSource(t *testing.T) {
 		{"windows-whole-disk-sector-by-sector.tib", 0, 2, mbr, mbrFAT},
 		{"windows-ntfs-partition.tib", 0, 0, mbr, mbrNTFS},
 		{"windows-gpt-disk.tib", 0, 1, gpt, gptNTFS},
+		{"windows-gpt-disk.tib", 0, 2, gpt, gptExt4},
 		{"windows-gpt-disk-differential.tib", 2, 1, gptChanged, gptNTFS},
+		{"windows-gpt-disk-differential.tib", 2, 2, gptChanged, gptExt4},
 		{"windows-gpt-disk-split-64kb-volume1.tib", 0, 1, gpt, gptNTFS},
+		{"windows-gpt-disk-split-64kb-volume1.tib", 0, 2, gpt, gptExt4},
 		{"windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, 1, gptChanged, gptNTFS},
+		{"windows-gpt-disk-aes256-pbkdf2-password-tibpass-incremental.tib", 2, 2, gptChanged, gptExt4},
 		{"windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, 1, gpt, gptNTFS},
+		{"windows-gpt-disk-gost-pbkdf2-password-tibpass.tib", 0, 2, gpt, gptExt4},
 		{"windows-exfat-partition.tib", 0, 0, exfat, exFAT},
 		{"tibx-exfat-partition.tibx", 0, 0, exfat, exFAT},
 		{"tibx-fat16-partition.tibx", 0, 0, mbr, mbrFAT},
 		{"tibx-two-disks.tibx", 0, 1, mbr, mbrNTFS},
 		{"tibx-two-disks.tibx", 0, 2, mbr, mbrFAT},
 		{"tibx-two-disks.tibx", 0, 3, gpt, gptNTFS},
+		{"tibx-two-disks.tibx", 0, 4, gpt, gptExt4},
 		{"tibx-gpt-disk-sector-by-sector.tibx", 0, 1, gpt, gptNTFS},
+		{"tibx-gpt-disk-sector-by-sector.tibx", 0, 2, gpt, gptExt4},
 		{"tibx-gpt-disk-aes256-gcm-password-tibpass.tibx", 0, 1, gpt, gptNTFS},
+		{"tibx-gpt-disk-aes256-gcm-password-tibpass.tibx", 0, 2, gpt, gptExt4},
 		{"tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass.tibx", 0, 1, gpt, gptNTFS},
+		{"tibx-gpt-disk-aes256-uncompressed-split-2mb-password-tibpass.tibx", 0, 2, gpt, gptExt4},
 		{"tibx-mbr-disk-incremental.tibx", 2, 1, mbrChanged, mbrNTFS},
 		{"tibx-mbr-disk-incremental.tibx", 2, 2, mbrChanged, mbrFAT},
+		{"ext-groups-disk.tib", 0, 1, extGroups, extGrp1},
+		{"ext-groups-disk.tib", 0, 2, extGroups, extGrp2},
+		{"ext-groups-disk.tib", 0, 3, extGroups, extGrp3},
+		{"tibx-ext-groups-disk.tibx", 0, 1, extGroups, extGrp1},
+		{"tibx-ext-groups-disk.tibx", 0, 2, extGroups, extGrp2},
+		{"tibx-ext-groups-disk.tibx", 0, 3, extGroups, extGrp3},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			t.Parallel()
@@ -142,9 +171,12 @@ func TestImageFilesMatchSource(t *testing.T) {
 			r := bytes.NewReader(disk[tc.extent.start*512 : (tc.extent.start+tc.extent.sectors)*512])
 			var source fs.FS
 			var err error
-			if tc.extent.ntfs {
+			switch tc.extent.kind {
+			case fsNTFS:
 				source, err = ntfs.Open(r)
-			} else {
+			case fsExt:
+				source, err = ext.Open(r)
+			default:
 				source, err = fat.Open(r)
 			}
 			if err != nil {
@@ -164,7 +196,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 			subdir := strings.TrimSuffix(partName, ":")
 
 			fail := func(p string, err error) { t.Errorf("%s: %v", p, err) }
-			wantNoZone := !tc.extent.ntfs && tc.source != exfat
+			wantNoZone := tc.extent.kind == fsFAT && tc.source != exfat
 			listed := make(map[string]string)
 			for item, err := range sl.List(t.Context(), ListOptions{
 				Patterns: mustPatterns(t, partName+"/**"), OnError: fail,
@@ -185,24 +217,38 @@ func TestImageFilesMatchSource(t *testing.T) {
 				if !item.Time.IsZero() && item.TimeNoZone != wantNoZone {
 					t.Errorf("%s: TimeNoZone = %v, want %v", item.Path, item.TimeNoZone, wantNoZone)
 				}
-				listed[rel] = "dir"
-				if item.Kind == "file" {
+				switch item.Kind {
+				case "link":
+					listed[rel] = "link"
+				case "file":
 					listed[rel] = want[rel]
 					if item.Size != int64(len(want[rel])) {
 						t.Errorf("%s is listed with size %d, want %d", item.Path, item.Size, len(want[rel]))
 					}
+				default:
+					listed[rel] = "dir"
 				}
 			}
 			diffContents(t, listed, want)
+
+			wantSkipped := 0
+			wantExtracted := make(map[string]string, len(want))
+			for k, v := range want {
+				if v == "link" {
+					wantSkipped++
+				} else {
+					wantExtracted[k] = v
+				}
+			}
 
 			dest := t.TempDir()
 			sum, err := sl.Extract(t.Context(), ExtractOptions{
 				Dest: dest, Patterns: mustPatterns(t, partName), OnError: fail,
 			})
-			if err != nil || sum.Failed != 0 || sum.Skipped != 0 {
-				t.Fatalf("Extract = %+v, %v", sum, err)
+			if err != nil || sum.Failed != 0 || sum.Skipped != wantSkipped {
+				t.Fatalf("Extract = %+v, %v (want skipped %d)", sum, err, wantSkipped)
 			}
-			if tc.source == gpt && sum.SkippedNamedStreams != 2 {
+			if tc.source == gpt && tc.extent.kind == fsNTFS && sum.SkippedNamedStreams != 2 {
 				t.Errorf("%d alternate streams reported, want 2", sum.SkippedNamedStreams)
 			}
 			ents, err := os.ReadDir(dest)
@@ -210,7 +256,7 @@ func TestImageFilesMatchSource(t *testing.T) {
 				t.Fatalf("dest entries = %v (err=%v), want single folder %q", ents, err, subdir)
 			}
 			subDest := filepath.Join(dest, subdir)
-			diffContents(t, contents(t, os.DirFS(subDest)), want)
+			diffContents(t, contents(t, os.DirFS(subDest)), wantExtracted)
 			checkTimes(t, source, subDest)
 		})
 	}
@@ -219,6 +265,9 @@ func TestImageFilesMatchSource(t *testing.T) {
 func checkTimes(t *testing.T, source fs.FS, dest string) {
 	t.Helper()
 	walkImage(t.Context(), source, "", ".", nil, func(string) bool { return true }, nil, func(p, _ string, d fs.DirEntry) bool {
+		if d.Type()&fs.ModeSymlink != 0 {
+			return true
+		}
 		want, err := d.Info()
 		if err != nil {
 			t.Fatal(err)
@@ -235,32 +284,201 @@ func checkTimes(t *testing.T, source fs.FS, dest string) {
 	})
 }
 
+type fakeDiskImage struct {
+	parts   []DiskDescriptor
+	layouts map[int]diskLayout
+}
+
+func (f *fakeDiskImage) disks() []DiskDescriptor      { return nil }
+func (f *fakeDiskImage) partitions() []DiskDescriptor { return f.parts }
+func (f *fakeDiskImage) planLayout(_, partition int, _ *int64) (diskLayout, error) {
+	return f.layouts[partition], nil
+}
+
 func TestUnsupportedPartitionHandling(t *testing.T) {
 	t.Parallel()
+	fatData := sourceDisk(t, "source-disk.img.bz2")[18495*512 : (18495+10240)*512]
+	xfsData := make([]byte, 8192)
+	copy(xfsData, "XFSB")
+
+	img := &fakeDiskImage{
+		parts: []DiskDescriptor{
+			{Kind: "partition", Partition: 1, Drive: "C:", FSType: "FAT12/16", Size: int64(len(fatData)), HasSize: true},
+			{Kind: "partition", Partition: 2, FSType: "XFS", Size: int64(len(xfsData)), HasSize: true},
+		},
+		layouts: map[int]diskLayout{
+			1: {size: int64(len(fatData)), sectorSize: 512, layers: []diskLayer{{size: int64(len(fatData)), src: bytesLayer(fatData)}}},
+			2: {size: int64(len(xfsData)), sectorSize: 512, layers: []diskLayer{{size: int64(len(xfsData)), src: bytesLayer(xfsData)}}},
+		},
+	}
+
 	// Naming an unsupported partition fails in both List and Extract without creating dest.
-	for _, tc := range []struct {
-		file    string
-		pattern string
-		want    string
-	}{
-		{"tibx-two-disks.tibx", "partition-4", "partition 4 (ext4) is not NTFS, FAT or exFAT"},
-		{"tibx-two-disks.tibx", "partition-4/etc", "partition 4 (ext4) is not NTFS, FAT or exFAT"},
-		{"tibx-two-disks.tibx", "partition-4/**", "partition 4 (ext4) is not NTFS, FAT or exFAT"},
-		{"windows-gpt-disk.tib", "partition-2", "partition 2 (ext4) is not NTFS, FAT or exFAT"},
-	} {
-		sl := openSlice(t, openArchive(t, filepath.Join(fixturesDir(t), tc.file)), SnapshotOptions{})
-		for _, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, tc.pattern)}) {
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("%s (%s): List = %v, want %q", tc.file, tc.pattern, err, tc.want)
+	const want = "partition 2 (XFS) is not NTFS, FAT, exFAT, or ext2/3/4"
+	for _, pattern := range []string{"partition-2", "partition-2/etc", "partition-2/**"} {
+		sl := &diskSlice{image: img}
+		for _, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, pattern)}) {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("List(%q) = %v, want %q", pattern, err, want)
 			}
 			break
 		}
 		dest := filepath.Join(t.TempDir(), "out")
-		_, err := sl.Extract(t.Context(), ExtractOptions{Dest: dest, Patterns: mustPatterns(t, tc.pattern)})
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s (%s): Extract = %v, want %q", tc.file, tc.pattern, err, tc.want)
+		_, err := sl.Extract(t.Context(), ExtractOptions{Dest: dest, Patterns: mustPatterns(t, pattern)})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Extract(%q) = %v, want %q", pattern, err, want)
 		}
 		assertNotExist(t, dest)
+	}
+
+	// Wildcard traversal warns about the unsupported partition and still processes the supported one.
+	var warns []string
+	sl := &diskSlice{image: img, warn: func(s string) { warns = append(warns, s) }}
+	var listed []string
+	for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**/HELLO.TXT")}) {
+		if err != nil {
+			t.Fatalf("List wildcard: %v", err)
+		}
+		listed = append(listed, item.Path)
+	}
+	if !slices.Equal(listed, []string{"C:/HELLO.TXT"}) || len(warns) != 1 || !strings.Contains(warns[0], "skipping partition-2 (XFS)") {
+		t.Errorf("List wildcard: listed=%q warns=%q", listed, warns)
+	}
+
+	warns = nil
+	dest := t.TempDir()
+	var skipped []string
+	sum, err := sl.Extract(t.Context(), ExtractOptions{
+		Dest:     dest,
+		Patterns: mustPatterns(t, "**/HELLO.TXT"),
+		OnSkipPartition: func(name, fsType string) {
+			skipped = append(skipped, name+":"+fsType)
+		},
+	})
+	if err != nil || sum.Extracted != 1 || !slices.Equal(skipped, []string{"partition-2:XFS"}) || len(warns) != 1 {
+		t.Fatalf("Extract wildcard = %+v, %v; skipped=%q warns=%q", sum, err, skipped, warns)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "C", "HELLO.TXT")); err != nil {
+		t.Errorf("C/HELLO.TXT missing: %v", err)
+	}
+}
+
+func TestExtJournalWarning(t *testing.T) {
+	t.Parallel()
+	clean := sourceDisk(t, "source-gpt-disk.img.bz2")[14336*512 : (14336+8192)*512]
+	dirty := slices.Clone(clean)
+	dirty[1024+0x60] |= 0x04 // INCOMPAT_RECOVER
+
+	for _, tc := range []struct {
+		name      string
+		data      []byte
+		wantWarns int
+	}{{"clean", clean, 0}, {"needs recovery", dirty, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			size := int64(len(tc.data))
+			var warns []string
+			sl := &diskSlice{
+				image: &fakeDiskImage{
+					parts:   []DiskDescriptor{{Kind: "partition", Partition: 2, FSType: "ext4", Size: size, HasSize: true}},
+					layouts: map[int]diskLayout{2: {size: size, sectorSize: 512, layers: []diskLayer{{size: size, src: bytesLayer(tc.data)}}}},
+				},
+				warn: func(s string) { warns = append(warns, s) },
+			}
+			check := func(op string) {
+				t.Helper()
+				if len(warns) != tc.wantWarns {
+					t.Errorf("%s warnings = %q, want %d", op, warns, tc.wantWarns)
+				}
+				for _, w := range warns {
+					if !strings.Contains(w, "partition 2: the filesystem journal has not been replayed") {
+						t.Errorf("%s warning = %q", op, w)
+					}
+				}
+				warns = nil
+			}
+
+			found := false
+			for item, err := range sl.List(t.Context(), ListOptions{Patterns: mustPatterns(t, "**/HELLO.TXT")}) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				found = found || item.Path == "partition-2/HELLO.TXT"
+			}
+			if !found {
+				t.Error("List did not find HELLO.TXT")
+			}
+			check("List")
+
+			sum, err := sl.Extract(t.Context(), ExtractOptions{Dest: t.TempDir(), Patterns: mustPatterns(t, "**/HELLO.TXT")})
+			if err != nil || sum.Extracted != 1 {
+				t.Fatalf("Extract = %+v, %v", sum, err)
+			}
+			check("Extract")
+		})
+	}
+}
+
+func TestExtImageSpecialFilesExecutableAndXattrs(t *testing.T) {
+	t.Parallel()
+	img := sourceDisk(t, filepath.Join("..", "..", "internal", "ext", "testdata", "ext4.img.bz2"))
+	fsys, err := ext.Open(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kinds := make(map[string]string)
+	listImage(t.Context(), fsys, "", ListOptions{Patterns: mustPatterns(t, "**")}, nil, func(item ListItem, err error) bool {
+		if err != nil {
+			t.Errorf("list: %v", err)
+			return false
+		}
+		kinds[item.Path] = item.Kind
+		return true
+	})
+	for path, wantKind := range map[string]string{
+		"hello.txt":    "file",
+		"run.sh":       "file",
+		"links/fast":   "link",
+		"special/pipe": "fifo",
+		"special/null": "device",
+		"special/blk":  "device",
+		"special/sock": "socket",
+	} {
+		if kinds[path] != wantKind {
+			t.Errorf("list kind of %q = %q, want %q", path, kinds[path], wantKind)
+		}
+	}
+
+	dest := t.TempDir()
+	var warns []string
+	sum, err := extractImage(t.Context(), fsys, "", "", ExtractOptions{Dest: dest}, func(s string) {
+		warns = append(warns, s)
+	})
+	if err != nil || sum.Failed != 0 {
+		t.Fatalf("extractImage = %+v, %v", sum, err)
+	}
+	// 2 symlinks + 2 device nodes + 1 fifo + 1 socket = 6 skipped items.
+	if sum.Skipped != 6 {
+		t.Errorf("Skipped = %d, want 6 (warns: %q)", sum.Skipped, warns)
+	}
+	// xattr/file.txt has 3 xattrs and xattr/ dir has 1 xattr.
+	if sum.SkippedXattrs != 4 {
+		t.Errorf("SkippedXattrs = %d, want 4", sum.SkippedXattrs)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dest, "run.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&0o100 == 0 {
+			t.Errorf("run.sh mode = %v, want executable", info.Mode())
+		}
+		plain, err := os.Stat(filepath.Join(dest, "hello.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plain.Mode()&0o100 != 0 {
+			t.Errorf("hello.txt mode = %v, want non-executable", plain.Mode())
+		}
 	}
 }
 

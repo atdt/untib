@@ -1089,14 +1089,17 @@ func TestCLITibxCommands(t *testing.T) {
 		!strings.Contains(out, "ext4                partition-4\n") {
 		t.Fatalf("list two-disks top level: code=%d out=%q err=%q", code, out, errOut)
 	}
-	code, _, errOut = runCLI("", nil, "extract", "-snapshot", "1", twoDisks, "partition-4", "-d", t.TempDir())
-	wantCmd := "untib rebuild -snapshot 1 -partition 4 " + twoDisks + " partition-4.img"
-	if code != 1 || !strings.Contains(errOut, wantCmd) {
-		t.Fatalf("extract unsupported partition: code=%d err=%q, want %q", code, errOut, wantCmd)
+	p4Dir := t.TempDir()
+	code, _, errOut = runCLI("", nil, "extract", "-snapshot", "1", twoDisks, "partition-4", "-d", p4Dir)
+	if code != 0 || errOut != "skip partition-4/LINKS/SYMLINK.TXT: symbolic link\n" {
+		t.Fatalf("extract ext4 partition: code=%d err=%q", code, errOut)
 	}
-	code, _, errOut = runCLI("", nil, "list", "-snapshot", "1", twoDisks, "partition-4")
-	if code != 1 || !strings.Contains(errOut, wantCmd) {
-		t.Fatalf("list unsupported partition: code=%d err=%q, want %q", code, errOut, wantCmd)
+	if _, err := os.Stat(filepath.Join(p4Dir, "partition-4", "HELLO.TXT")); err != nil {
+		t.Fatalf("extract ext4 partition missing HELLO.TXT: %v", err)
+	}
+	code, out, errOut = runCLI("", nil, "list", "-snapshot", "1", twoDisks, "partition-4")
+	if code != 0 || errOut != "" || !strings.Contains(out, "partition-4/HELLO.TXT\n") {
+		t.Fatalf("list ext4 partition: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Missing final split volume lists uncommitted sibling volume, names the missing file, and exits 1.
@@ -1351,76 +1354,77 @@ func TestCLIListGlobSpec(t *testing.T) {
 	if got, errOut := listPaths(t, twoDisks, "C:/BIG/*.txt"); !slices.Equal(got, []string{"C:/BIG/LINES.TXT", "C:/BIG/TEXT.TXT"}) || errOut != "" {
 		t.Errorf("two-disks C:/BIG/*.txt = %q, err=%q", got, errOut)
 	}
-	// 4. list x.tibx "**/*.txt" on two-disks searches C:, D:, E: and warns about partition 4
+	// 4. list x.tibx "**/*.txt" on two-disks searches C:, D:, E:, and partition-4 (ext4)
 	twoTxt, twoTxtErr := listPaths(t, twoDisks, "**/*.txt")
-	if !slices.Contains(twoTxt, "C:/BIG/LINES.TXT") || !slices.Contains(twoTxt, "D:/BIG/LINES.TXT") || !slices.Contains(twoTxt, "E:/BIG/LINES.TXT") ||
-		!strings.Contains(twoTxtErr, "warning: skipping partition-4 (ext4)") {
+	if !slices.Contains(twoTxt, "C:/BIG/LINES.TXT") || !slices.Contains(twoTxt, "D:/BIG/LINES.TXT") ||
+		!slices.Contains(twoTxt, "E:/BIG/LINES.TXT") || !slices.Contains(twoTxt, "partition-4/BIG/LINES.TXT") || twoTxtErr != "" {
 		t.Errorf("two-disks **/*.txt: paths=%q err=%q", twoTxt, twoTxtErr)
 	}
-	// 5. list x.tibx "C:/DEEP/**" -> everything under C:/DEEP (no partition-4 warning)
+	// 5. list x.tibx "C:/DEEP/**" -> everything under C:/DEEP
 	if got, errOut := listPaths(t, twoDisks, "C:/DEEP/**"); !slices.Equal(got, []string{"C:/DEEP", "C:/DEEP/A", "C:/DEEP/A/B", "C:/DEEP/A/B/C", "C:/DEEP/A/B/C/BOTTOM.TXT"}) || errOut != "" {
 		t.Errorf("two-disks C:/DEEP/** = %q, err=%q", got, errOut)
 	}
-	// 6. list x.tibx "**" -> everything across supported partitions, warns about partition 4
+	// 6. list x.tibx "**" -> everything across all four partitions
 	allTwo, allTwoErr := listPaths(t, twoDisks, "**")
 	if !slices.Contains(allTwo, "C:") || !slices.Contains(allTwo, "C:/DEEP/A/B/C/BOTTOM.TXT") ||
-		!slices.Contains(allTwo, "D:") || !slices.Contains(allTwo, "E:") || !slices.Contains(allTwo, "partition-4") ||
-		!strings.Contains(allTwoErr, "warning: skipping partition-4 (ext4)") {
+		!slices.Contains(allTwo, "D:") || !slices.Contains(allTwo, "E:") ||
+		!slices.Contains(allTwo, "partition-4") || !slices.Contains(allTwo, "partition-4/HELLO.TXT") || allTwoErr != "" {
 		t.Errorf("two-disks **: len=%d err=%q", len(allTwo), allTwoErr)
 	}
 
-	// extract "**/*.txt" on two-disks searches C:, D:, E:, warns about partition 4, and exits 0.
+	// extract "**/*.txt" on two-disks extracts from C:, D:, E:, and partition-4 (ext4).
 	twoTxtDest := t.TempDir()
 	code, out, errOut := runCLI("", nil, "extract", twoDisks, "**/*.txt", "-d", twoTxtDest)
-	if code != 0 || !strings.Contains(errOut, "warning: skipping partition-4 (ext4)") ||
-		!strings.HasSuffix(out, "\nskipped partitions: 1 (partition-4, ext4); use untib rebuild or untib serve\n") {
+	if code != 0 || errOut != "skip partition-4/LINKS/SYMLINK.TXT: symbolic link\n" {
 		t.Fatalf("extract two-disks **/*.txt: code=%d out=%q err=%q", code, out, errOut)
 	}
-	for _, rel := range []string{"C/BIG/LINES.TXT", "D/BIG/LINES.TXT", "E/BIG/LINES.TXT"} {
+	for _, rel := range []string{"C/BIG/LINES.TXT", "D/BIG/LINES.TXT", "E/BIG/LINES.TXT", "partition-4/BIG/LINES.TXT"} {
 		if _, err := os.Stat(filepath.Join(twoTxtDest, filepath.FromSlash(rel))); err != nil {
 			t.Errorf("extract two-disks **/*.txt missing %s: %v", rel, err)
 		}
 	}
 
-	// Wildcards matching an unsupported partition warn without changing exit code or contradicting hints.
-	if got, errOut := listPaths(t, twoDisks, "partition-*", "**/*.txt"); !slices.Contains(got, "partition-4") || !slices.Contains(got, "C:/HELLO.TXT") || !strings.Contains(errOut, "warning: skipping partition-4 (ext4)") {
+	// Wildcards matching partition-4 (ext4) list and extract its files cleanly.
+	if got, errOut := listPaths(t, twoDisks, "partition-*", "**/*.txt"); !slices.Contains(got, "partition-4") || !slices.Contains(got, "partition-4/HELLO.TXT") || !slices.Contains(got, "C:/HELLO.TXT") || errOut != "" {
 		t.Errorf("list partition-* **/*.txt: got=%q err=%q", got, errOut)
 	}
-	unsupDest := filepath.Join(t.TempDir(), "out")
-	if code, out, errOut := runCLI("", nil, "extract", twoDisks, "partition-*", "-d", unsupDest); code != 0 ||
-		!strings.Contains(errOut, "warning: skipping partition-4 (ext4)") ||
-		out != "extracted files: 0, skipped: 0\nskipped partitions: 1 (partition-4, ext4); use untib rebuild or untib serve\n" {
-		t.Errorf("extract partition-*: code=%d out=%q err=%q", code, out, errOut)
+	p4Dest := filepath.Join(t.TempDir(), "out")
+	if code, _, errOut := runCLI("", nil, "extract", twoDisks, "partition-*", "-d", p4Dest); code != 0 || errOut != "skip partition-4/LINKS/SYMLINK.TXT: symbolic link\n" {
+		t.Errorf("extract partition-*: code=%d err=%q", code, errOut)
 	}
-	if _, err := os.Stat(unsupDest); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("extract partition-* created dest: %v", err)
+	if _, err := os.Stat(filepath.Join(p4Dest, "partition-4", "HELLO.TXT")); err != nil {
+		t.Errorf("extract partition-* missing partition-4/HELLO.TXT: %v", err)
 	}
 	if code, _, errOut := runCLI("", nil, "list", twoDisks, "partition-*/etc"); code != 1 ||
 		!strings.Contains(errOut, `untib: no "etc" in partition-*`) {
 		t.Errorf("list partition-*/etc: code=%d err=%q", code, errOut)
 	}
 
-	// Naming an unsupported partition alongside a healthy one still fails with the rebuild suggestion.
-	if code, _, errOut := runCLI("", nil, "extract", twoDisks, "C:/HELLO.TXT", "partition-4", "-d", t.TempDir()); code != 1 || !strings.Contains(errOut, "untib rebuild") {
-		t.Errorf("extract C: + partition-4: code=%d err=%q", code, errOut)
-	}
-
-	// An all-unsupported disk image lists its partitions and skips them with warnings on "**".
+	// ext-groups-disk.tib has ext4 (1K), ext4 (4K), and ext2 partitions; list and extract read all three.
 	extDisk := filepath.Join(fix, "ext-groups-disk.tib")
 	if got, errOut := listPaths(t, extDisk); !slices.Equal(got, []string{"C:", "D:", "E:"}) || errOut != "" {
 		t.Errorf("ext-groups-disk top level = %q, err=%q", got, errOut)
 	}
-	if got, errOut := listPaths(t, extDisk, "**"); !slices.Equal(got, []string{"C:", "D:", "E:"}) || !strings.Contains(errOut, "warning: skipping C: (ext4)") {
-		t.Errorf("ext-groups-disk ** = %q, err=%q", got, errOut)
+	if got, errOut := listPaths(t, extDisk, "**/f1.txt"); !slices.Equal(got, []string{"C:/f1.txt", "D:/f1.txt", "E:/f1.txt"}) || errOut != "" {
+		t.Errorf("ext-groups-disk **/f1.txt = %q, err=%q", got, errOut)
 	}
-	if code, out, errOut := runCLI("", nil, "extract", extDisk, "**", "-d", filepath.Join(t.TempDir(), "out")); code != 0 ||
-		!strings.Contains(errOut, "warning: skipping C: (ext4)") ||
-		out != "extracted files: 0, skipped: 0\nskipped partitions: 3 (C:, ext4; D:, ext4; E:, ext2); use untib rebuild or untib serve\n" {
-		t.Errorf("extract ext-groups-disk **: code=%d out=%q err=%q", code, out, errOut)
+	extDest := t.TempDir()
+	if code, _, errOut := runCLI("", nil, "extract", extDisk, "**/f1.txt", "-d", extDest); code != 0 || errOut != "" {
+		t.Errorf("extract ext-groups-disk **/f1.txt: code=%d err=%q", code, errOut)
+	}
+	for _, rel := range []string{"C/f1.txt", "D/f1.txt", "E/f1.txt"} {
+		if _, err := os.Stat(filepath.Join(extDest, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("extract ext-groups-disk missing %s: %v", rel, err)
+		}
 	}
 	if got, want := formatSkippedPartitions([]skippedPartition{{name: "partition-2"}}),
 		"skipped partitions: 1 (partition-2); use untib rebuild or untib serve"; got != want {
 		t.Errorf("formatSkippedPartitions without fstype = %q, want %q", got, want)
+	}
+	unsupErr := describePartitionError(&tib.ErrUnsupportedPartitionFS{Partition: 2, FSType: "XFS"}, "backup.tib", 0)
+	if !strings.Contains(unsupErr.Error(), "partition 2 (XFS) is not NTFS, FAT, exFAT, or ext2/3/4") ||
+		!strings.Contains(unsupErr.Error(), "untib rebuild -partition 2 backup.tib partition-2.img") {
+		t.Errorf("describePartitionError = %q", unsupErr)
 	}
 
 	// A path pasted from list selects the same file in extract (file-level and disk-image).

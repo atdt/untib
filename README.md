@@ -49,8 +49,8 @@ untib extract -snapshot 2 backup.tibx "**/report.pdf" -d recovered
 | Command | Purpose |
 | --- | --- |
 | `untib info <archive>` | Show backup type, volumes, snapshots, and partitions |
-| `untib list <archive> [pattern...]` | List files in a file-level backup or an NTFS, FAT, or exFAT partition |
-| `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or an NTFS, FAT, or exFAT partition |
+| `untib list <archive> [pattern...]` | List files in a file-level backup or disk image |
+| `untib extract <archive> [pattern...] -d <folder>` | Extract files from a file-level backup or disk image |
 | `untib rebuild <archive> <out.img\|out.vhdx>` | Write a disk or partition to a `.img` or `.vhdx` file |
 | `untib serve <archive>` | Serve a disk or partition for mounting (HTTP or NBD) |
 | `untib verify <archive>` | Check an archive for damage |
@@ -62,15 +62,15 @@ disk, and partition numbers. Pass any volume of a split archive, or the
 latest `.tib` file in an incremental chain; `untib` finds the other
 volumes automatically.
 
-For disk images, `list` and `extract` read NTFS, FAT, and exFAT
-partitions directly. For other filesystems, use `serve` on macOS or
-Linux to browse without writing an image, or `rebuild` to write a
-`.img` (or `.vhdx` on Windows) file.
+For disk images, `list` and `extract` read NTFS, FAT, exFAT, and
+ext2/3/4 partitions directly. For other filesystems (such as HFS+, APFS,
+or XFS), use `serve` on macOS or Linux to browse without writing an
+image, or `rebuild` to write a `.img` (or `.vhdx` on Windows) file.
 
 ## Extract files
 
-`untib list` and `untib extract` work on file-level backups and on
-NTFS, FAT, and exFAT partitions in disk images:
+`untib list` and `untib extract` work on file-level backups and
+supported partitions in disk images:
 
 ```sh
 untib list backup.tib                        # top level (or partitions on a disk image)
@@ -221,10 +221,9 @@ sudo nbd-client -d /dev/nbd0
 ### Windows
 
 Windows can't attach HTTP or NBD images directly. Use `list` and
-`extract` for file-level backups and NTFS, FAT, or exFAT partitions, or
-`rebuild` a disk or partition backup to `.vhdx` to mount it in File
-Explorer. For other filesystems, `rebuild` to `.img` and open it with
-`7z`.
+`extract` for file-level backups and supported partitions, or `rebuild`
+a disk or partition backup to `.vhdx` to mount it in File Explorer. For
+other filesystems, `rebuild` to `.img` and open it with `7z`.
 
 ## Options
 

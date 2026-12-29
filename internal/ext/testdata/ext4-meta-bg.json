@@ -1,0 +1,483 @@
+{
+  "Dirs": [
+    "batch",
+    "deep",
+    "links",
+    "lost+found",
+    "names",
+    "special",
+    "deep/a",
+    "deep/a/b",
+    "deep/a/b/c"
+  ],
+  "Files": {
+    "batch/f000.bin": [
+      5000,
+      "8026e5c96cf1e502c8deb3e89f8b8bc342f5039b871911a92eb10edf9c6542d3"
+    ],
+    "batch/f001.bin": [
+      5000,
+      "4d5846ec5fa6d5b594bef58842321ee6fe7cb80a03463ab8a0fa003a2dfb36f8"
+    ],
+    "batch/f002.bin": [
+      5000,
+      "2a36c0d3ce35b30e2d4614c3ccd9f1b2295997734c7bb79135fb78a0b21e4cca"
+    ],
+    "batch/f003.bin": [
+      5000,
+      "20b25dc14de3033ff59c7e2ed6d0e65d63c4990f3c81cc8a539ab51e2c895501"
+    ],
+    "batch/f004.bin": [
+      5000,
+      "a46f1a50f8aa1fa1258475bd501a43f2a8e136fb6dbd43ef0673d20640097f96"
+    ],
+    "batch/f005.bin": [
+      5000,
+      "cfff95f509c8437ee494f6596bbdca40139ad1ab6ef9085851fb0c4ddb7e1893"
+    ],
+    "batch/f006.bin": [
+      5000,
+      "b3586f4ed975709119b45b5992967cd104a2d2f20f67a9961e56c6aa210e047f"
+    ],
+    "batch/f007.bin": [
+      5000,
+      "2cfee95b2671d4f39ad6f517fa409a482e5ff95f979edb8c02bb99e80b931984"
+    ],
+    "batch/f008.bin": [
+      5000,
+      "0d9c8e7e82f389ec80936097e54708ecb6a64d25174d67929f2ed7c9c9e3413b"
+    ],
+    "batch/f009.bin": [
+      5000,
+      "2ba807d6b940c9723e335f5ab16759468f05497b30bb6753f403b47bf57c8701"
+    ],
+    "batch/f010.bin": [
+      5000,
+      "ef8400daf2d2994ff65f4f624b744f4c5f67177a592d3c5b3d41182b08a4e3f7"
+    ],
+    "batch/f011.bin": [
+      5000,
+      "a9be20089bfb59e5db8e3695800743aa07d3db9760c9d5c7bf08000e7c2af0d6"
+    ],
+    "batch/f012.bin": [
+      5000,
+      "72592084525c2dda3189b1e9604750f0cabd5063e6f1d2f6814f73d5b83e60be"
+    ],
+    "batch/f013.bin": [
+      5000,
+      "936d172d537efca680565888f57cbcae6852caa6385103615d52a4f71f297dff"
+    ],
+    "batch/f014.bin": [
+      5000,
+      "f8ad93a71a1761f07f4b0a7ef0b8c581f42d39e74954c295550ca3c0449f669b"
+    ],
+    "batch/f015.bin": [
+      5000,
+      "1f6c9d49676aa9d02064a1765782624284c7ed736200e5ccf75a281831f2824f"
+    ],
+    "batch/f016.bin": [
+      5000,
+      "d8f8083c17e95c2643d029c3eea61ce59f04a957e4db201e856bce98d8e0dc28"
+    ],
+    "batch/f017.bin": [
+      5000,
+      "0881a8dcfb632658b96edac789b155cb08e2e4369a2535107c3dbbe915e63e81"
+    ],
+    "batch/f018.bin": [
+      5000,
+      "06cf8fab9de349c0299752c106723b99e8a739b5c2146a9a766cc4e77cdb2dc9"
+    ],
+    "batch/f019.bin": [
+      5000,
+      "ac5720d17244ce7055226478cb504956d70cd679e4ec95c5e4609c31c007dcf6"
+    ],
+    "batch/f020.bin": [
+      5000,
+      "61a1330f467410553bb8b09818fc7970ff79548c8cd72cdfcd2e35ddc10929aa"
+    ],
+    "batch/f021.bin": [
+      5000,
+      "201c841c33000dd3d4098a679a8e786d076591ea0c5f322bbdfb8a422b1b1db4"
+    ],
+    "batch/f022.bin": [
+      5000,
+      "23759189295dad9a696e81c47925723216f21bd80fa2d9f13d667521e2772753"
+    ],
+    "batch/f023.bin": [
+      5000,
+      "6bd05af3075a1c34bc73ca67cd603825b073472d41bbc0a0057172f6fd6cc479"
+    ],
+    "batch/f024.bin": [
+      5000,
+      "2b8cf82dbb325e5b2ef4dfb8cbf830cc92544e311c6aea6d214a55d771698080"
+    ],
+    "batch/f025.bin": [
+      5000,
+      "3c8f13fabf8b539cddc8249b0954cd8bed40da85f565ae1fdb50fd499f3442a4"
+    ],
+    "batch/f026.bin": [
+      5000,
+      "3e4794605845cd77f1d60ea272db6f9d9bfc9a25646e6ab6ef4980f3c646c37c"
+    ],
+    "batch/f027.bin": [
+      5000,
+      "d963480584f5250017133934437e81af818ff58954c6acc7b81f7a1f5e0fef10"
+    ],
+    "batch/f028.bin": [
+      5000,
+      "6e2e797033281b8a5009e588c0edacae2a9073c504d5a3c7699ace461ec2fb54"
+    ],
+    "batch/f029.bin": [
+      5000,
+      "c3edcb87768565d7b6e95d3be9f4e451c479530c80f1f402a10b54445ffcafe1"
+    ],
+    "batch/f030.bin": [
+      5000,
+      "ffba501068d4904422e1d368d36ffcb0d88e7915cecbd3cb1c1ed6b43b717c0c"
+    ],
+    "batch/f031.bin": [
+      5000,
+      "d961f23e4cd9e53754d662cac7c6dfa946c4e2f023d1f7cfba09129d4c7bde2c"
+    ],
+    "batch/f032.bin": [
+      5000,
+      "6f7d39336e9077802f952e9ad8e8302460ad145162822c814bd2d8c8be6a32a3"
+    ],
+    "batch/f033.bin": [
+      5000,
+      "58442bdea264786e5747c7d2bf0e0ca222769a421f178681ced4e3f87ea84956"
+    ],
+    "batch/f034.bin": [
+      5000,
+      "5e226ec38341631b062531b5d84704e07fb58829897ad2d673da3511665288e5"
+    ],
+    "batch/f035.bin": [
+      5000,
+      "5181817d3c9a2de2f3122b461bb9a342489870ab8830b82ae89dec87e5d2f604"
+    ],
+    "batch/f036.bin": [
+      5000,
+      "1238890ba00c19f4e4e6ddee543518dc2cc9cc5a1331799ed351535878236435"
+    ],
+    "batch/f037.bin": [
+      5000,
+      "2ec37a7dd3ef634c4e1133bf28bc4e461322ed5846901421aa4a4db3fc70c3f9"
+    ],
+    "batch/f038.bin": [
+      5000,
+      "5a795459bbc5fa9efe0baddc13e51266db2e367f871b96b9be4e575032d0f07a"
+    ],
+    "batch/f039.bin": [
+      5000,
+      "e8a5c2c4f0ca552eec451fb78b130c210d3c735816a3aa4b6d43a71a441420d7"
+    ],
+    "batch/f040.bin": [
+      5000,
+      "1e3b96b402ac92a5829646a2f6642713ccd106665508f9d9f9d574e4f038a981"
+    ],
+    "batch/f041.bin": [
+      5000,
+      "4d9adea740e6e43724e932d3bdafa995e4492932de8dee57c46d6dc02f138c99"
+    ],
+    "batch/f042.bin": [
+      5000,
+      "23767622486e2710d8a96111716d64b5b7fbbed1e19aaf6a57cfdadc7aebd1e1"
+    ],
+    "batch/f043.bin": [
+      5000,
+      "7b1fb8959855fab392077d722c2c256547fbbd2ce4f92f2067898192d12c0f61"
+    ],
+    "batch/f044.bin": [
+      5000,
+      "5dee65b008105f181a23a8a07c8b93d10d1c96e3e8db7293cc447084a4925b4d"
+    ],
+    "batch/f045.bin": [
+      5000,
+      "7ed379d0f72d64bb095a33d0ff29e7107da348afa42b8c2a6cc35ee07cdf9a29"
+    ],
+    "batch/f046.bin": [
+      5000,
+      "9e9f8868b984956add558ecf18210a4822045dd6e77e5b90f7c36224283812a2"
+    ],
+    "batch/f047.bin": [
+      5000,
+      "0b2cc4e94c6db8353cccb1843bb0884c1df4395c399800e5c263d06c22cdb31d"
+    ],
+    "batch/f048.bin": [
+      5000,
+      "15f1c8c08b2253d4956f74d26c1bc4d38bdebcbaa632d10c3117c80b0227c6f9"
+    ],
+    "batch/f049.bin": [
+      5000,
+      "481e4bcd28ec3d6ea2b46b1a4a63247975fad7d678f9180a6d8e98e67c4c15fe"
+    ],
+    "batch/f050.bin": [
+      5000,
+      "6d8baea1e5f11a6825bdb1d21c00fd8ab5e2b54d2c9347ebf992281d3f185076"
+    ],
+    "batch/f051.bin": [
+      5000,
+      "fd46142797be752509559ebf9650c0bd95e40d7258800280c23613a6695fb84a"
+    ],
+    "batch/f052.bin": [
+      5000,
+      "4d44a67ed843186fca01d9dacfe29cdf2f01ca9bc0c74c32c4c54475e86a9bd3"
+    ],
+    "batch/f053.bin": [
+      5000,
+      "088afd2a6db4cf478fdbceb900df395510bad1ae8d76f95ced6485f53b621923"
+    ],
+    "batch/f054.bin": [
+      5000,
+      "e4c3146d5d71d01d445a0e853816e23d686a00e6c5244ba44b75da930f882102"
+    ],
+    "batch/f055.bin": [
+      5000,
+      "0f93d6d0724e1261b096191e4c6797e3356e4c060cbd9439b7224b3378950e12"
+    ],
+    "batch/f056.bin": [
+      5000,
+      "a6f940f8a1001569b07ddb2a331d46e4a876942494ce278d1f2dd78a8c211094"
+    ],
+    "batch/f057.bin": [
+      5000,
+      "77aa3515e0f661d70c0b408bc77b23056a38b2d78dfa17971eaf51bf58286606"
+    ],
+    "batch/f058.bin": [
+      5000,
+      "67940a404c0edc32c35fca532434a4469c593947ad17defb0475fa38a0a7d5c0"
+    ],
+    "batch/f059.bin": [
+      5000,
+      "85bb5731a6e29e5bb1d2e7d0df86307555bc24fb206355c5f93fb4a442bcb3a4"
+    ],
+    "batch/f060.bin": [
+      5000,
+      "3bc07a27964ce449a9581cb7968d14f5468b524f8dd124e452ebae3ddb4d1dfc"
+    ],
+    "batch/f061.bin": [
+      5000,
+      "652e4432c63c5a2980fac0eac4fea6e57b844d5f0870434f69cf3fd617d93a6c"
+    ],
+    "batch/f062.bin": [
+      5000,
+      "77ad5e7991ee424a96c9b5d27c4a50c59bc15fcf9131287277d60379c8859208"
+    ],
+    "batch/f063.bin": [
+      5000,
+      "b394a321a24c845706ad780ef2c9530a263da769c127eedab8446de88982bd1a"
+    ],
+    "batch/f064.bin": [
+      5000,
+      "2fc0dd803b70dbbc478d94c205904364a8e7cff6c197516eb8bb3b44592cca07"
+    ],
+    "batch/f065.bin": [
+      5000,
+      "b3085c35c83a8fd049b020b83a684a33876b0a9dd732bc02fa8a43633db60e9c"
+    ],
+    "batch/f066.bin": [
+      5000,
+      "89c6bccc51b9b63387d3a5c5cd998e48bd3bc19418afec6e8b39fb08e4270767"
+    ],
+    "batch/f067.bin": [
+      5000,
+      "bc2d8aa547acc283e7158510d68ebe3714340c71d74fe60b00cd028880392cbf"
+    ],
+    "batch/f068.bin": [
+      5000,
+      "e1f86f00d6f183a198d8d65bdb8f73767942762fad51068242bc88f48d72c581"
+    ],
+    "batch/f069.bin": [
+      5000,
+      "677a6d9895c0d3dbc2c8d7b9d740189ee69f3454313c8a6e03f7f9aa8501d498"
+    ],
+    "batch/f070.bin": [
+      5000,
+      "074aaee29884ce8585257d47bf0a296095647971ef4e732899484994999deb2a"
+    ],
+    "batch/f071.bin": [
+      5000,
+      "81e868a6398486fe87898a4a03e23035e25aa92dd05f75dd597fad93d4820243"
+    ],
+    "batch/f072.bin": [
+      5000,
+      "8a484a6423d7f41315da0236facfe8d6ae92cf6725b3dd1e334b0920a519f302"
+    ],
+    "batch/f073.bin": [
+      5000,
+      "522831dd630ae3270d6abf42400b579a3dce920e976911afe2c81a9cfc55fd1d"
+    ],
+    "batch/f074.bin": [
+      5000,
+      "c25c0785139f8608e993d2ff55473db6f085d7083afd72bb56b247557cd7e767"
+    ],
+    "batch/f075.bin": [
+      5000,
+      "fe96530c4e16c21071c0297400283d542b6a83a03b6dfc58557072b6836d15ef"
+    ],
+    "batch/f076.bin": [
+      5000,
+      "b4b85c8effb34c1eaa21bb57313ded43b3cd3b489df3569d92713ac933633a05"
+    ],
+    "batch/f077.bin": [
+      5000,
+      "4270f6082384a19d588badc4f57e8e63f66083bfdee5384b53e6b31a9b32820d"
+    ],
+    "batch/f078.bin": [
+      5000,
+      "ba7984276e6d8aaa9caa14caea66b7afa2104dce15caa1535becdf8ef10f0b57"
+    ],
+    "batch/f079.bin": [
+      5000,
+      "23c2996940cac8979f8bd61b6995bfa30174fba9de76c72723ce069061ec0341"
+    ],
+    "deep/a/b/c/leaf.txt": [
+      10,
+      "a9981b64dbfd61fb00df72a787e121fdd542ad130266cba06d8aff339dc63296"
+    ],
+    "empty.txt": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "hello.txt": [
+      10,
+      "2b7591000abe43b12079bc2f078bf382a278b1a63196a3120318e36b3621eb47"
+    ],
+    "links/hard.txt": [
+      18,
+      "ed2b5c4f53a8c01342068c133a32d3e0d9a98c93f229d6a8e0a4165e439748e0"
+    ],
+    "links/orig.txt": [
+      18,
+      "ed2b5c4f53a8c01342068c133a32d3e0d9a98c93f229d6a8e0a4165e439748e0"
+    ],
+    "names/space name.txt": [
+      7,
+      "e47fbedb2823cf1ae4d4cdb8273635be2024cb870588e259c9b23d76ae49d484"
+    ],
+    "names/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt": [
+      10,
+      "1272a49868c41260330ce643f91dffd1114abc24bf149dfb4ebfb8833bbe5670"
+    ],
+    "names/\u05e2\u05d1\u05e8\u05d9\u05ea-\u65e5\u672c\u8a9e.txt": [
+      16,
+      "ff84d10bb93e076a4d82df8956ffbbb405508b431609d71a84f3ae28e2a19248"
+    ],
+    "run.sh": [
+      18,
+      "299001868fb8c02fd431c336c6d058f5558c5dff5b5af5e6fe04b870a6a9cbba"
+    ],
+    "sparse.bin": [
+      327680,
+      "63117606d67a6b52329c267b166e6e1792b844c68986f994b64e02a87fead9a8"
+    ]
+  },
+  "Links": {
+    "links/fast": "orig.txt",
+    "links/slow": "dir/segment/segment/segment/segment/segment/segment/segment/segment/segment/segment/segment/segment/target.txt"
+  },
+  "Modes": {
+    "batch/f000.bin": 420,
+    "batch/f001.bin": 420,
+    "batch/f002.bin": 420,
+    "batch/f003.bin": 420,
+    "batch/f004.bin": 420,
+    "batch/f005.bin": 420,
+    "batch/f006.bin": 420,
+    "batch/f007.bin": 420,
+    "batch/f008.bin": 420,
+    "batch/f009.bin": 420,
+    "batch/f010.bin": 420,
+    "batch/f011.bin": 420,
+    "batch/f012.bin": 420,
+    "batch/f013.bin": 420,
+    "batch/f014.bin": 420,
+    "batch/f015.bin": 420,
+    "batch/f016.bin": 420,
+    "batch/f017.bin": 420,
+    "batch/f018.bin": 420,
+    "batch/f019.bin": 420,
+    "batch/f020.bin": 420,
+    "batch/f021.bin": 420,
+    "batch/f022.bin": 420,
+    "batch/f023.bin": 420,
+    "batch/f024.bin": 420,
+    "batch/f025.bin": 420,
+    "batch/f026.bin": 420,
+    "batch/f027.bin": 420,
+    "batch/f028.bin": 420,
+    "batch/f029.bin": 420,
+    "batch/f030.bin": 420,
+    "batch/f031.bin": 420,
+    "batch/f032.bin": 420,
+    "batch/f033.bin": 420,
+    "batch/f034.bin": 420,
+    "batch/f035.bin": 420,
+    "batch/f036.bin": 420,
+    "batch/f037.bin": 420,
+    "batch/f038.bin": 420,
+    "batch/f039.bin": 420,
+    "batch/f040.bin": 420,
+    "batch/f041.bin": 420,
+    "batch/f042.bin": 420,
+    "batch/f043.bin": 420,
+    "batch/f044.bin": 420,
+    "batch/f045.bin": 420,
+    "batch/f046.bin": 420,
+    "batch/f047.bin": 420,
+    "batch/f048.bin": 420,
+    "batch/f049.bin": 420,
+    "batch/f050.bin": 420,
+    "batch/f051.bin": 420,
+    "batch/f052.bin": 420,
+    "batch/f053.bin": 420,
+    "batch/f054.bin": 420,
+    "batch/f055.bin": 420,
+    "batch/f056.bin": 420,
+    "batch/f057.bin": 420,
+    "batch/f058.bin": 420,
+    "batch/f059.bin": 420,
+    "batch/f060.bin": 420,
+    "batch/f061.bin": 420,
+    "batch/f062.bin": 420,
+    "batch/f063.bin": 420,
+    "batch/f064.bin": 420,
+    "batch/f065.bin": 420,
+    "batch/f066.bin": 420,
+    "batch/f067.bin": 420,
+    "batch/f068.bin": 420,
+    "batch/f069.bin": 420,
+    "batch/f070.bin": 420,
+    "batch/f071.bin": 420,
+    "batch/f072.bin": 420,
+    "batch/f073.bin": 420,
+    "batch/f074.bin": 420,
+    "batch/f075.bin": 420,
+    "batch/f076.bin": 420,
+    "batch/f077.bin": 420,
+    "batch/f078.bin": 420,
+    "batch/f079.bin": 420,
+    "deep/a/b/c/leaf.txt": 420,
+    "empty.txt": 420,
+    "hello.txt": 420,
+    "links/hard.txt": 420,
+    "links/orig.txt": 420,
+    "names/space name.txt": 420,
+    "names/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt": 420,
+    "names/\u05e2\u05d1\u05e8\u05d9\u05ea-\u65e5\u672c\u8a9e.txt": 420,
+    "run.sh": 493,
+    "sparse.bin": 420
+  },
+  "Special": {
+    "special/blk": "blk",
+    "special/null": "chr",
+    "special/pipe": "fifo",
+    "special/sock": "sock"
+  },
+  "Times": {},
+  "Xattrs": {
+    "links/fast": [
+      "trusted.biglink"
+    ]
+  }
+}

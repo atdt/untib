@@ -1,0 +1,104 @@
+{
+  "Dirs": [
+    "deep",
+    "links",
+    "lost+found",
+    "modes",
+    "names",
+    "special",
+    "deep/a",
+    "deep/a/b",
+    "deep/a/b/c"
+  ],
+  "Files": {
+    "deep/a/b/c/leaf.txt": [
+      10,
+      "a9981b64dbfd61fb00df72a787e121fdd542ad130266cba06d8aff339dc63296"
+    ],
+    "double-indirect.bin": [
+      327680,
+      "d89152c42b25c23d8085f9a3604e1bc3dbb6900d5c262a61e72b0c94ec3b0ff9"
+    ],
+    "empty.txt": [
+      0,
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "hello.txt": [
+      10,
+      "2b7591000abe43b12079bc2f078bf382a278b1a63196a3120318e36b3621eb47"
+    ],
+    "links/hard.txt": [
+      18,
+      "ed2b5c4f53a8c01342068c133a32d3e0d9a98c93f229d6a8e0a4165e439748e0"
+    ],
+    "links/orig.txt": [
+      18,
+      "ed2b5c4f53a8c01342068c133a32d3e0d9a98c93f229d6a8e0a4165e439748e0"
+    ],
+    "modes/sgid": [
+      1,
+      "cd0aa9856147b6c5b4ff2b7dfee5da20aa38253099ef1b4a64aced233c9afe29"
+    ],
+    "modes/sticky": [
+      1,
+      "e3b98a4da31a127d4bde6e43033f66ba274cab0eb7eb1c70ec41402bf6273dd8"
+    ],
+    "modes/suid": [
+      1,
+      "043a718774c572bd8a25adbeb1bfcd5c0256ae11cecf9f9c3f925d0e52beaf89"
+    ],
+    "names/space name.txt": [
+      7,
+      "e47fbedb2823cf1ae4d4cdb8273635be2024cb870588e259c9b23d76ae49d484"
+    ],
+    "names/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt": [
+      10,
+      "1272a49868c41260330ce643f91dffd1114abc24bf149dfb4ebfb8833bbe5670"
+    ],
+    "names/\u05e2\u05d1\u05e8\u05d9\u05ea-\u65e5\u672c\u8a9e.txt": [
+      16,
+      "ff84d10bb93e076a4d82df8956ffbbb405508b431609d71a84f3ae28e2a19248"
+    ],
+    "run.sh": [
+      18,
+      "299001868fb8c02fd431c336c6d058f5558c5dff5b5af5e6fe04b870a6a9cbba"
+    ],
+    "sparse-dind.bin": [
+      307208,
+      "0d7aeffe8958f8a394a920e82dffb4ed2046749f3147fff87d098b84fce254e6"
+    ],
+    "sparse.bin": [
+      327680,
+      "63117606d67a6b52329c267b166e6e1792b844c68986f994b64e02a87fead9a8"
+    ]
+  },
+  "Links": {
+    "links/fast": "orig.txt",
+    "links/slow": "dir/segment/segment/segment/segment/segment/segment/segment/segment/segment/segment/segment/segment/target.txt"
+  },
+  "Modes": {
+    "deep/a/b/c/leaf.txt": 420,
+    "double-indirect.bin": 420,
+    "empty.txt": 420,
+    "hello.txt": 420,
+    "links/hard.txt": 420,
+    "links/orig.txt": 420,
+    "modes/sgid": 1512,
+    "modes/sticky": 932,
+    "modes/suid": 2541,
+    "names/space name.txt": 420,
+    "names/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt": 420,
+    "names/\u05e2\u05d1\u05e8\u05d9\u05ea-\u65e5\u672c\u8a9e.txt": 420,
+    "run.sh": 493,
+    "sparse-dind.bin": 420,
+    "sparse.bin": 420
+  },
+  "Special": {
+    "special/blk": "blk",
+    "special/null": "chr",
+    "special/pipe": "fifo",
+    "special/sock": "sock"
+  },
+  "Times": {},
+  "Xattrs": {}
+}

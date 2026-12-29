@@ -1133,7 +1133,7 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 			t.Fatalf("expected no disk 3 error, got: %v", err)
 		}
 
-		// List with no pattern returns top-level partitions; Extract extracts all supported partitions and warns on unsupported ones.
+		// List with no pattern returns top-level partitions; Extract extracts all four partitions (NTFS, FAT, NTFS, ext4).
 		var partPaths []string
 		for item, err := range sl.List(t.Context(), ListOptions{}) {
 			if err != nil {
@@ -1146,8 +1146,14 @@ func TestTibxOpenDiskAndErrors(t *testing.T) {
 		}
 		var extWarns []string
 		slWarn := openSlice(t, arch, SnapshotOptions{Warn: func(msg string) { extWarns = append(extWarns, msg) }})
-		if sum, err := slWarn.Extract(t.Context(), ExtractOptions{Dest: t.TempDir()}); err != nil || sum.Extracted == 0 || len(extWarns) != 1 || !strings.Contains(extWarns[0], "partition-4") {
+		dest := t.TempDir()
+		if sum, err := slWarn.Extract(t.Context(), ExtractOptions{Dest: dest}); err != nil || sum.Extracted == 0 || sum.Skipped != 1 || len(extWarns) != 0 {
 			t.Fatalf("Extract two-disks = (%+v, %v), warns=%q", sum, err, extWarns)
+		}
+		for _, rel := range []string{"C/HELLO.TXT", "D/HELLO.TXT", "E/HELLO.TXT", "partition-4/HELLO.TXT"} {
+			if _, err := os.Stat(filepath.Join(dest, filepath.FromSlash(rel))); err != nil {
+				t.Fatalf("Extract two-disks missing %s: %v", rel, err)
+			}
 		}
 
 		// -disk rejected on .tib archives.

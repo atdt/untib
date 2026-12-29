@@ -348,8 +348,8 @@ Usage:
 
 Commands:
   info      Show backup type, volumes, snapshots, and partitions
-  list      List files in a file-level backup or an NTFS, FAT, or exFAT partition
-  extract   Extract files from a file-level backup or an NTFS, FAT, or exFAT partition
+  list      List files in a file-level backup or disk image
+  extract   Extract files from a file-level backup or disk image
   rebuild   Write a disk or partition to a .img or .vhdx file
   serve     Serve a disk or partition for mounting (HTTP or NBD)
   verify    Check an archive for damage
@@ -688,7 +688,7 @@ func describePartitionError(err error, archive string, snapshotNum int) error {
 	flags = append(flags, fmt.Sprintf("-partition %d", unsup.Partition))
 	flagStr := strings.Join(flags, " ")
 	archArg := quoteArg(archive)
-	return fmt.Errorf("partition %d%s is not NTFS, FAT or exFAT; to extract a raw image, run:\nuntib rebuild %s %s partition-%d.img\n(or use untib serve %s %s)",
+	return fmt.Errorf("partition %d%s is not NTFS, FAT, exFAT, or ext2/3/4; to extract a raw image, run:\nuntib rebuild %s %s partition-%d.img\n(or use untib serve %s %s)",
 		unsup.Partition, label, flagStr, archArg, unsup.Partition, flagStr, archArg)
 }
 

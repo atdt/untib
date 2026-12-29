@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atdt/untib/internal/ext"
 	"github.com/atdt/untib/internal/fat"
 	"github.com/atdt/untib/internal/ntfs"
 )
@@ -17,7 +18,7 @@ import (
 const chunkCacheBytes = 16 << 20
 
 // ErrUnsupportedPartitionFS is returned by List and Extract when a named
-// partition's filesystem is not NTFS, FAT, or exFAT.
+// partition's filesystem is not NTFS, FAT, exFAT, or ext2/3/4.
 type ErrUnsupportedPartitionFS struct {
 	Partition int
 	FSType    string
@@ -28,7 +29,7 @@ func (e *ErrUnsupportedPartitionFS) Error() string {
 	if e.FSType != "" {
 		label = " (" + e.FSType + ")"
 	}
-	return fmt.Sprintf("partition %d%s is not NTFS, FAT or exFAT; use untib rebuild or untib serve", e.Partition, label)
+	return fmt.Sprintf("partition %d%s is not NTFS, FAT, exFAT, or ext2/3/4; use untib rebuild or untib serve", e.Partition, label)
 }
 
 func warnUnsupportedPartition(warn WarnFunc, name, fsType string) {
@@ -36,7 +37,7 @@ func warnUnsupportedPartition(warn WarnFunc, name, fsType string) {
 	if fsType != "" {
 		label = " (" + fsType + ")"
 	}
-	warnf(warn, "skipping %s%s: not NTFS, FAT or exFAT; use untib rebuild or untib serve", name, label)
+	warnf(warn, "skipping %s%s: not NTFS, FAT, exFAT, or ext2/3/4; use untib rebuild or untib serve", name, label)
 }
 
 // partitionName returns the top-level folder name for a partition: its drive
@@ -89,6 +90,14 @@ func openPartitionFS(layout diskLayout, desc DiskDescriptor, warn WarnFunc) (fs.
 	if v, err := fat.Open(disk); err == nil {
 		return v, nil
 	} else if !errors.Is(err, fat.ErrNotFAT) {
+		return nil, fmt.Errorf("partition %d: %w", desc.Partition, err)
+	}
+	if v, err := ext.Open(disk); err == nil {
+		if v.NeedsRecovery() {
+			warnf(warn, "partition %d: the filesystem journal has not been replayed; recently changed files may be missing, out of date, or have wrong contents", desc.Partition)
+		}
+		return v, nil
+	} else if !errors.Is(err, ext.ErrNotExt) {
 		return nil, fmt.Errorf("partition %d: %w", desc.Partition, err)
 	}
 	return nil, &ErrUnsupportedPartitionFS{Partition: desc.Partition, FSType: desc.FSType}
@@ -146,11 +155,17 @@ func trimPathError(err error) error {
 }
 
 func imageKind(d fs.DirEntry) string {
-	switch {
-	case d.IsDir():
+	switch t := d.Type(); {
+	case t.IsDir():
 		return "dir"
-	case d.Type()&fs.ModeSymlink != 0:
+	case t&fs.ModeSymlink != 0:
 		return "link"
+	case t&fs.ModeDevice != 0:
+		return "device"
+	case t&fs.ModeNamedPipe != 0:
+		return "fifo"
+	case t&fs.ModeSocket != 0:
+		return "socket"
 	}
 	return "file"
 }
@@ -213,8 +228,15 @@ func yieldImageEntries(ctx context.Context, fsys fs.FS, prefix, subdir string, x
 			parts = append([]string{subdir}, parts...)
 		}
 		e := extractEntry{components: parts, path: fullPath, kind: imageKind(d)}
-		if e.kind == "link" {
+		switch e.kind {
+		case "link":
 			e.skipReason = "symbolic link"
+		case "device":
+			e.skipReason = "device node"
+		case "fifo", "socket":
+			e.skipReason = "special file"
+		}
+		if e.skipReason != "" {
 			return yield(e)
 		}
 		f, err := fsys.Open(fsPath)
@@ -239,10 +261,24 @@ func yieldImageEntries(ctx context.Context, fsys fs.FS, prefix, subdir string, x
 		e.size = info.Size()
 		e.mtime = extractModTimeIn(info, time.Local)
 		e.write = func(dst *os.File) error { return copySparse(ctx, dst, f, info.Size()) }
+		if ownerExecutable(uint32(info.Mode().Perm())) {
+			e.executable = func() bool { return true }
+		}
 		if s, ok := f.(interface{ NamedStreams() []string }); ok {
 			e.afterMeta = func() {
 				for _, name := range s.NamedStreams() {
 					x.skipNamedStream(fullPath, name)
+				}
+			}
+		} else if xa, ok := f.(interface{ Xattrs() ([]string, error) }); ok {
+			e.afterMeta = func() {
+				names, err := xa.Xattrs()
+				if err != nil {
+					warnf(x.warn, "%s: cannot read extended attributes: %v", fullPath, err)
+					return
+				}
+				for _, name := range names {
+					x.skipXattr(fullPath, name)
 				}
 			}
 		}
