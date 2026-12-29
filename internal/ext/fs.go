@@ -32,13 +32,13 @@ func (v *FS) open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	info := newFileInfo(base, in)
+	h := handle{v: v, in: in, info: newFileInfo(base, in)}
 	if in.isDir() {
 		d, err := v.readDirectory(in.ino)
 		if err != nil {
 			return nil, err
 		}
-		return &openDir{v: v, in: in, info: info, name: name, dir: d}, nil
+		return &openDir{handle: h, name: name, dir: d}, nil
 	}
 	if in.isLink() {
 		return nil, errors.New("is a link")
@@ -53,7 +53,7 @@ func (v *FS) open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &openFile{SectionReader: io.NewSectionReader(r, 0, in.size), v: v, in: in, info: info}, nil
+	return &openFile{handle: h, SectionReader: io.NewSectionReader(r, 0, in.size)}, nil
 }
 
 func (v *FS) lookupInode(name string) (string, inode, error) {
@@ -70,7 +70,7 @@ func (v *FS) readEntry(e dirEntry) (inode, error) {
 	if err != nil {
 		return inode{}, err
 	}
-	if e.hasType && in.fsMode().Type() != e.typ {
+	if in.fsMode().Type() != e.typ {
 		return inode{}, errors.New("file and directory entry disagree on file type")
 	}
 	return in, nil
@@ -80,7 +80,7 @@ func (v *FS) lookup(name string) (dirEntry, error) {
 	if !fs.ValidPath(name) {
 		return dirEntry{}, fs.ErrInvalid
 	}
-	e := dirEntry{name: ".", ino: rootInode, typ: fs.ModeDir, hasType: true}
+	e := dirEntry{name: ".", ino: rootInode, typ: fs.ModeDir}
 	if name == "." {
 		return e, nil
 	}
@@ -229,33 +229,29 @@ func (d fsDirEntry) Info() (fs.FileInfo, error) {
 	return newFileInfo(d.e.name, in), nil
 }
 
-type openFile struct {
-	*io.SectionReader
+type handle struct {
 	v    *FS
 	in   inode
 	info *fileInfo
 }
 
-// Xattrs returns the names of the file's extended attributes.
-func (f *openFile) Xattrs() ([]string, error) { return f.v.xattrNames(f.in) }
+// Xattrs returns the names of the file or directory's extended attributes.
+func (h *handle) Xattrs() ([]string, error) { return h.v.xattrNames(h.in) }
 
-func (f *openFile) Stat() (fs.FileInfo, error) { return f.info, nil }
-func (f *openFile) Close() error               { return nil }
+func (h *handle) Stat() (fs.FileInfo, error) { return h.info, nil }
+func (h *handle) Close() error               { return nil }
+
+type openFile struct {
+	handle
+	*io.SectionReader
+}
 
 type openDir struct {
-	v    *FS
-	in   inode
-	info *fileInfo
+	handle
 	name string
 	dir  *directory
 	next int
 }
-
-// Xattrs returns the names of the directory's extended attributes.
-func (d *openDir) Xattrs() ([]string, error) { return d.v.xattrNames(d.in) }
-
-func (d *openDir) Stat() (fs.FileInfo, error) { return d.info, nil }
-func (d *openDir) Close() error               { return nil }
 
 func (d *openDir) Read([]byte) (int, error) {
 	return 0, &fs.PathError{Op: "read", Path: d.name, Err: errors.New("is a directory")}

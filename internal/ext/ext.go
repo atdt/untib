@@ -230,16 +230,10 @@ func (v *FS) bgHasSuper(group uint64) bool {
 }
 
 func isPowerOf(n, base uint64) bool {
-	for n >= base {
-		if n == base {
-			return true
-		}
-		if n%base != 0 {
-			return false
-		}
+	for n > base && n%base == 0 {
 		n /= base
 	}
-	return false
+	return n == base
 }
 
 // descriptorBlock returns the filesystem block holding group descriptor block nr.
@@ -276,9 +270,6 @@ func (v *FS) groupDesc(group uint64) (groupDesc, error) {
 	v.mu.Unlock()
 	if buf == nil {
 		blk := v.descriptorBlock(nr)
-		if blk >= v.blocksCount {
-			return groupDesc{}, fmt.Errorf("group descriptor block %d is outside the volume", blk)
-		}
 		buf = make([]byte, v.blockSize)
 		if err := v.readBlock(buf, blk); err != nil {
 			return groupDesc{}, fmt.Errorf("group descriptor block %d: %w", blk, err)

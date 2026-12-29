@@ -215,8 +215,7 @@ func (s *diskSlice) openPartitionFor(ctx context.Context, d DiskDescriptor, name
 			return fsys, nil
 		}
 	}
-	var unsup *ErrUnsupportedPartitionFS
-	if errors.As(err, &unsup) {
+	if unsup, ok := errors.AsType[*ErrUnsupportedPartitionFS](err); ok {
 		if patterns.namesTop(name) {
 			return nil, err
 		}

@@ -32,10 +32,9 @@ type directory struct {
 }
 
 type dirEntry struct {
-	name    string
-	ino     uint32
-	typ     fs.FileMode // file type bits only
-	hasType bool        // whether typ came from a non-zero dirent file_type
+	name string
+	ino  uint32
+	typ  fs.FileMode // file type bits only
 }
 
 func (d *directory) lookup(name string) (dirEntry, error) {
@@ -127,7 +126,7 @@ func (v *FS) readBlockDir(in inode) ([]dirEntry, error) {
 	}
 	blocks := uint64(in.size / v.blockSize)
 	buf := make([]byte, v.blockSize)
-	for lblk := uint64(0); lblk < blocks; lblk++ {
+	for lblk := range blocks {
 		span, err := m.lookup(lblk)
 		if err != nil {
 			firstErr = cmp.Or(firstErr, err)
@@ -168,72 +167,70 @@ func (v *FS) parseDirBlock(b []byte, dirIno uint32, checkDot bool) ([]dirEntry, 
 			firstErr = cmp.Or(firstErr, errors.New("truncated directory entry"))
 			break
 		}
-		ino := le.Uint32(b[off:])
 		recLen := recLenFromDisk(le.Uint16(b[off+4:]), len(b))
 		if recLen < 8 || recLen%4 != 0 || off+recLen > len(b) {
 			firstErr = cmp.Or(firstErr, fmt.Errorf("invalid directory entry length %d at offset %d", recLen, off))
 			break
 		}
-		raw := b[off : off+recLen]
+		e, err := v.parseDirEntry(b[off:off+recLen], dirIno, checkDot)
 		off += recLen
-
-		if ino == 0 {
-			continue
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+		} else if e.ino != 0 {
+			entries = append(entries, e)
 		}
-
-		var nameLen int
-		var fileType uint8
-		if v.incompat&incompatFiletype != 0 {
-			nameLen = int(raw[6])
-			fileType = raw[7]
-		} else {
-			nameLen = int(le.Uint16(raw[6:]))
-		}
-		if nameLen == 0 || 8+nameLen > recLen {
-			firstErr = cmp.Or(firstErr, fmt.Errorf("invalid directory entry name length %d", nameLen))
-			continue
-		}
-		name := string(raw[8 : 8+nameLen])
-		if name == "." {
-			if checkDot && ino != dirIno {
-				firstErr = cmp.Or(firstErr, errors.New("directory '.' entry points to another inode"))
-			}
-			continue
-		}
-		if name == ".." {
-			continue
-		}
-		if ino > v.inodesCount {
-			firstErr = cmp.Or(firstErr, fmt.Errorf("directory entry %q references invalid inode %d", name, ino))
-			continue
-		}
-		if !fs.ValidPath(name) || strings.ContainsAny(name, "/\x00") {
-			firstErr = cmp.Or(firstErr, fmt.Errorf("invalid file name %q", name))
-			continue
-		}
-
-		var typ fs.FileMode
-		hasType := false
-		if fileType != 0 {
-			if int(fileType) >= len(dirFileTypes) {
-				firstErr = cmp.Or(firstErr, fmt.Errorf("directory entry %q has unknown file type %d", name, fileType))
-				continue
-			}
-			typ, hasType = dirFileTypes[fileType], true
-		} else {
-			child, err := v.readInode(ino)
-			if err != nil {
-				firstErr = cmp.Or(firstErr, err)
-				continue
-			}
-			typ = child.fsMode().Type()
-		}
-		entries = append(entries, dirEntry{
-			name:    name,
-			ino:     ino,
-			typ:     typ,
-			hasType: hasType,
-		})
 	}
 	return entries, firstErr
+}
+
+// parseDirEntry decodes one framed directory record. Unused, "." and ".."
+// records return a zero dirEntry and a nil error.
+func (v *FS) parseDirEntry(raw []byte, dirIno uint32, checkDot bool) (dirEntry, error) {
+	ino := le.Uint32(raw[0:])
+	if ino == 0 {
+		return dirEntry{}, nil
+	}
+
+	var nameLen int
+	var fileType uint8
+	if v.incompat&incompatFiletype != 0 {
+		nameLen = int(raw[6])
+		fileType = raw[7]
+	} else {
+		nameLen = int(le.Uint16(raw[6:]))
+	}
+	if nameLen == 0 || 8+nameLen > len(raw) {
+		return dirEntry{}, fmt.Errorf("invalid directory entry name length %d", nameLen)
+	}
+	name := string(raw[8 : 8+nameLen])
+	if name == "." {
+		if checkDot && ino != dirIno {
+			return dirEntry{}, errors.New("directory '.' entry points to another inode")
+		}
+		return dirEntry{}, nil
+	}
+	if name == ".." {
+		return dirEntry{}, nil
+	}
+	if ino > v.inodesCount {
+		return dirEntry{}, fmt.Errorf("directory entry %q references invalid inode %d", name, ino)
+	}
+	if !fs.ValidPath(name) || strings.ContainsAny(name, "/\x00") {
+		return dirEntry{}, fmt.Errorf("invalid file name %q", name)
+	}
+
+	var typ fs.FileMode
+	if fileType != 0 {
+		if int(fileType) >= len(dirFileTypes) {
+			return dirEntry{}, fmt.Errorf("directory entry %q has unknown file type %d", name, fileType)
+		}
+		typ = dirFileTypes[fileType]
+	} else {
+		child, err := v.readInode(ino)
+		if err != nil {
+			return dirEntry{}, err
+		}
+		typ = child.fsMode().Type()
+	}
+	return dirEntry{name: name, ino: ino, typ: typ}, nil
 }

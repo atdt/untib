@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
-	"math/bits"
 	"slices"
 	"time"
 )
@@ -34,8 +33,6 @@ const (
 	// Extended attributes.
 	xattrMagic       = 0xea020000
 	xattrIndexSystem = 7
-
-	inlineDataMinSize = 60 // len(i_block)
 )
 
 var xattrPrefixes = [...]string{
@@ -147,7 +144,7 @@ func (v *FS) readInode(ino uint32) (inode, error) {
 	if v.roCompat&roCompatHugeFile != 0 {
 		blocks |= uint64(le.Uint16(raw[0x74:])) << 32
 		if flags&flagHugeFile != 0 {
-			blocks <<= uint(bits.TrailingZeros64(uint64(v.blockSize)) - 9)
+			blocks *= uint64(v.blockSize / 512)
 		}
 	}
 
@@ -164,7 +161,7 @@ func (v *FS) readInode(ino uint32) (inode, error) {
 		}
 	}
 
-	mtime := decodeTime(le.Uint32(raw[0x10:]), raw, v.inodeSize, extraSize)
+	mtime := decodeMtime(raw[:goodOldInodeSize+extraSize])
 
 	var xattrBody []byte
 	if extraSize > 0 && goodOldInodeSize+extraSize+8 <= v.inodeSize {
@@ -188,13 +185,13 @@ func (v *FS) readInode(ino uint32) (inode, error) {
 	return in, nil
 }
 
-// decodeTime decodes an ext4 timestamp. With extra inode space, the low two
+// decodeMtime decodes i_mtime and, when present, i_mtime_extra. The low two
 // bits of i_mtime_extra extend the signed 32-bit seconds and the upper 30 bits
 // store nanoseconds.
-func decodeTime(base uint32, raw []byte, inodeSize, extraSize int64) time.Time {
-	sec := int64(int32(base))
+func decodeMtime(raw []byte) time.Time {
+	sec := int64(int32(le.Uint32(raw[0x10:])))
 	var nsec int64
-	if inodeSize > goodOldInodeSize && goodOldInodeSize+extraSize >= 0x8c {
+	if len(raw) >= 0x8c {
 		extra := le.Uint32(raw[0x88:])
 		sec += int64(extra&3) << 32
 		nsec = int64(extra >> 2)
@@ -205,12 +202,11 @@ func decodeTime(base uint32, raw []byte, inodeSize, extraSize int64) time.Time {
 type xattrEntry struct {
 	nameIndex uint8
 	name      string
-	valueOffs uint16
 	valueInum uint32
-	valueSize uint32
+	value     []byte
 }
 
-// parseXattrs parses the entry table in entries, validating value bounds
+// parseXattrs parses the entry table in entries, resolving inline values
 // against valueBase when valueInum is 0.
 func parseXattrs(entries, valueBase []byte) ([]xattrEntry, error) {
 	var out []xattrEntry
@@ -229,14 +225,15 @@ func parseXattrs(entries, valueBase []byte) ([]xattrEntry, error) {
 		e := xattrEntry{
 			nameIndex: entries[off+1],
 			name:      string(entries[off+16 : off+16+nameLen]),
-			valueOffs: le.Uint16(entries[off+2:]),
 			valueInum: le.Uint32(entries[off+4:]),
-			valueSize: le.Uint32(entries[off+8:]),
 		}
-		if e.valueInum == 0 && e.valueSize > 0 {
-			if uint64(e.valueOffs)+uint64(e.valueSize) > uint64(len(valueBase)) {
+		valOff := uint64(le.Uint16(entries[off+2:]))
+		valSize := uint64(le.Uint32(entries[off+8:]))
+		if e.valueInum == 0 && valSize > 0 {
+			if valOff+valSize > uint64(len(valueBase)) {
 				return nil, errors.New("extended attribute value exceeds bounds")
 			}
+			e.value = valueBase[valOff : valOff+valSize]
 		}
 		out = append(out, e)
 		off += step
@@ -248,8 +245,7 @@ func parseXattrs(entries, valueBase []byte) ([]xattrEntry, error) {
 // system.data extended attribute.
 func (in inode) inlineData() ([]byte, error) {
 	if in.xattrBody != nil {
-		valueBase := in.xattrBody[4:]
-		entries, err := parseXattrs(valueBase, valueBase)
+		entries, err := parseXattrs(in.xattrBody[4:], in.xattrBody[4:])
 		if err != nil {
 			return nil, fmt.Errorf("inode %d: inline data: %w", in.ino, err)
 		}
@@ -260,12 +256,7 @@ func (in inode) inlineData() ([]byte, error) {
 			if e.valueInum != 0 {
 				return nil, fmt.Errorf("inode %d: inline data references an external inode", in.ino)
 			}
-			buf := make([]byte, inlineDataMinSize+int(e.valueSize))
-			copy(buf, in.rawBlock[:])
-			if e.valueSize > 0 {
-				copy(buf[inlineDataMinSize:], valueBase[e.valueOffs:uint32(e.valueOffs)+e.valueSize])
-			}
-			return buf, nil
+			return append(in.rawBlock[:], e.value...), nil
 		}
 	}
 	return nil, fmt.Errorf("inode %d: inline data has no system.data attribute", in.ino)
@@ -276,13 +267,13 @@ func (v *FS) isFastSymlink(in inode) bool {
 		return false
 	}
 	if v.incompat&incompatEAInode != 0 {
-		return in.size > 0 && in.size < inlineDataMinSize
+		return in.size > 0 && in.size < int64(len(in.rawBlock))
 	}
 	var eaBlocks uint64
 	if in.fileACL != 0 {
 		eaBlocks = uint64(v.clusterSize >> 9)
 	}
-	return in.blocks == eaBlocks && in.size <= inlineDataMinSize
+	return in.blocks == eaBlocks && in.size <= int64(len(in.rawBlock))
 }
 
 func xattrFullName(index uint8, name string) (string, bool) {

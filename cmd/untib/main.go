@@ -665,8 +665,7 @@ func quoteArg(s string) string {
 
 // describeChoices adds the disks to an error that asks for one.
 func describeChoices(err error) error {
-	var chooseDisk *tib.ErrNoDiskChosen
-	if errors.As(err, &chooseDisk) {
+	if chooseDisk, ok := errors.AsType[*tib.ErrNoDiskChosen](err); ok {
 		return fmt.Errorf("%w:%s", err, formatVolumeLines(chooseDisk.Disks))
 	}
 	return err

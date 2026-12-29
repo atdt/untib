@@ -43,7 +43,7 @@ type cachedIndBlock struct {
 
 func (v *FS) newBlockMapper(in inode) (*blockMapper, error) {
 	if in.hasExtents() {
-		if _, _, err := parseExtentHeader(in.rawBlock[:], 4, -1); err != nil {
+		if _, _, err := parseExtentHeader(in.rawBlock[:], -1); err != nil {
 			return nil, fmt.Errorf("inode %d: %w", in.ino, err)
 		}
 	}
@@ -86,13 +86,9 @@ func (m *blockMapper) ReadAt(p []byte, off int64) (int, error) {
 		if err != nil {
 			return done, err
 		}
-		availBlocks := span.count - (lblk - span.start)
-		availBytes := int64(len(p) - done)
-		needBlocks := uint64((availBytes-1+inBlk)/bs) + 1
-		if availBlocks < needBlocks {
-			availBytes = int64(availBlocks)*bs - inBlk
-		}
-		part := p[done : done+int(availBytes)]
+		remaining := span.count - (lblk - span.start)
+		n := min(int64(len(p)-done), int64(remaining)*bs-inBlk)
+		part := p[done : done+int(n)]
 		if span.phys == 0 {
 			clear(part)
 		} else {
@@ -130,7 +126,7 @@ func (m *blockMapper) lookup(lblk uint64) (blockSpan, error) {
 	return blockSpan{start: lblk, count: 1, phys: pblk}, nil
 }
 
-func parseExtentHeader(b []byte, maxEntries int, wantDepth int) (entries, depth int, err error) {
+func parseExtentHeader(b []byte, wantDepth int) (entries, depth int, err error) {
 	if len(b) < extentHeaderSize {
 		return 0, 0, errors.New("truncated extent header")
 	}
@@ -146,6 +142,7 @@ func parseExtentHeader(b []byte, maxEntries int, wantDepth int) (entries, depth 
 	if depth > maxExtentDepth {
 		return 0, 0, fmt.Errorf("extent depth %d exceeds limit", depth)
 	}
+	maxEntries := (len(b) - extentHeaderSize) / extentEntrySize
 	if ehMax == 0 || ehMax > maxEntries || entries > ehMax {
 		return 0, 0, fmt.Errorf("invalid extent counts %d/%d (limit %d)", entries, ehMax, maxEntries)
 	}
@@ -161,14 +158,13 @@ func (m *blockMapper) lookupExtent(lblk uint64) (blockSpan, error) {
 	}
 	target := uint32(lblk)
 	node := m.in.rawBlock[:]
-	maxEntries := 4
 	wantDepth := -1
 	var parentFirst uint32
-	isRoot := true
 	var nextBound uint64 = math.MaxUint32 + 1
+	var buf []byte
 
 	for {
-		entries, depth, err := parseExtentHeader(node, maxEntries, wantDepth)
+		entries, depth, err := parseExtentHeader(node, wantDepth)
 		if err != nil {
 			return blockSpan{}, err
 		}
@@ -176,18 +172,17 @@ func (m *blockMapper) lookupExtent(lblk uint64) (blockSpan, error) {
 			return blockSpan{start: lblk, count: nextBound - lblk, phys: 0}, nil
 		}
 		if depth == 0 {
-			return m.findLeafExtent(node, entries, isRoot, parentFirst, target, nextBound)
+			return m.findLeafExtent(node, entries, wantDepth < 0, parentFirst, lblk, nextBound)
 		}
 
 		// Validate index entries and pick the last one with ei_block <= target.
-		chosen := -1
 		var chosenBlock uint32
 		var chosenLeaf uint64
 		var prev uint64
 		for i := range entries {
 			e := node[extentHeaderSize+i*extentEntrySize:]
 			eiBlock := le.Uint32(e[0:])
-			if i == 0 && !isRoot && eiBlock != parentFirst {
+			if i == 0 && wantDepth >= 0 && eiBlock != parentFirst {
 				return blockSpan{}, errors.New("extent index block mismatch")
 			}
 			if i > 0 && uint64(eiBlock) < prev {
@@ -199,34 +194,31 @@ func (m *blockMapper) lookupExtent(lblk uint64) (blockSpan, error) {
 				return blockSpan{}, fmt.Errorf("extent index block %d is outside the volume", leaf)
 			}
 			if eiBlock <= target {
-				chosen, chosenBlock, chosenLeaf = i, eiBlock, leaf
+				chosenBlock, chosenLeaf = eiBlock, leaf
+			} else {
+				nextBound = min(nextBound, uint64(eiBlock))
 			}
 		}
-		if chosen < 0 {
-			first := uint64(le.Uint32(node[extentHeaderSize:]))
-			return blockSpan{start: lblk, count: first - lblk, phys: 0}, nil
-		}
-		if chosen+1 < entries {
-			nextIdx := uint64(le.Uint32(node[extentHeaderSize+(chosen+1)*extentEntrySize:]))
-			nextBound = min(nextBound, nextIdx)
+		if chosenLeaf == 0 {
+			return blockSpan{start: lblk, count: nextBound - lblk, phys: 0}, nil
 		}
 		parentFirst = chosenBlock
 
-		buf := make([]byte, m.v.blockSize)
+		if buf == nil {
+			buf = make([]byte, m.v.blockSize)
+		}
 		if err := m.v.readBlock(buf, chosenLeaf); err != nil {
 			return blockSpan{}, fmt.Errorf("extent block %d: %w", chosenLeaf, err)
 		}
 		node = buf
-		maxEntries = int((m.v.blockSize - extentHeaderSize) / extentEntrySize)
 		wantDepth = depth - 1
-		isRoot = false
 	}
 }
 
-func (m *blockMapper) findLeafExtent(node []byte, entries int, isRoot bool, parentFirst, target uint32, nextBound uint64) (blockSpan, error) {
+func (m *blockMapper) findLeafExtent(node []byte, entries int, isRoot bool, parentFirst uint32, target, nextBound uint64) (blockSpan, error) {
 	var prevEnd uint64
 	holeEnd := nextBound
-	var found *blockSpan
+	var found blockSpan
 
 	for i := range entries {
 		e := node[extentHeaderSize+i*extentEntrySize:]
@@ -252,20 +244,20 @@ func (m *blockMapper) findLeafExtent(node []byte, entries int, isRoot bool, pare
 		}
 		prevEnd = eeBlock + actualLen
 
-		if uint64(target) >= eeBlock && uint64(target) < prevEnd {
+		if target >= eeBlock && target < prevEnd {
 			phys := pblk
 			if unwritten {
 				phys = 0
 			}
-			found = &blockSpan{start: eeBlock, count: actualLen, phys: phys}
-		} else if found == nil && eeBlock > uint64(target) {
+			found = blockSpan{start: eeBlock, count: actualLen, phys: phys}
+		} else if found.count == 0 && eeBlock > target {
 			holeEnd = min(holeEnd, eeBlock)
 		}
 	}
-	if found != nil {
-		return *found, nil
+	if found.count != 0 {
+		return found, nil
 	}
-	return blockSpan{start: uint64(target), count: holeEnd - uint64(target), phys: 0}, nil
+	return blockSpan{start: target, count: holeEnd - target, phys: 0}, nil
 }
 
 func (m *blockMapper) lookupIndirect(lblk uint64) (uint64, error) {
@@ -311,12 +303,11 @@ func (m *blockMapper) walkIndirect(blk uint64, indices ...uint64) (uint64, error
 
 func (m *blockMapper) readIndirectBlock(level int, blk uint64) ([]byte, error) {
 	m.mu.Lock()
-	if c := m.indBuf[level]; c.blk == blk && c.data != nil {
-		data := c.data
-		m.mu.Unlock()
-		return data, nil
-	}
+	c := m.indBuf[level]
 	m.mu.Unlock()
+	if c.blk == blk && c.data != nil {
+		return c.data, nil
+	}
 
 	buf := make([]byte, m.v.blockSize)
 	if err := m.v.readBlock(buf, blk); err != nil {

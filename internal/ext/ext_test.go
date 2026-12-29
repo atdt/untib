@@ -245,14 +245,9 @@ func checkXattrs(t *testing.T, path string, f fs.File, want []string) {
 
 func checkSymlinkXattrs(t *testing.T, v *FS, path string, want []string) {
 	t.Helper()
-	e, err := v.lookup(path)
+	_, in, err := v.lookupInode(path)
 	if err != nil {
-		t.Errorf("%s: lookup: %v", path, err)
-		return
-	}
-	in, err := v.readEntry(e)
-	if err != nil {
-		t.Errorf("%s: readEntry: %v", path, err)
+		t.Errorf("%s: lookupInode: %v", path, err)
 		return
 	}
 	got, err := v.xattrNames(in)
@@ -294,13 +289,9 @@ func TestVolumeFeatureCoverage(t *testing.T) {
 	v := openVolume(t, img)
 
 	for _, p := range []string{"inline", "inline/tiny.txt", "inline/medium.txt"} {
-		e, err := v.lookup(p)
+		_, in, err := v.lookupInode(p)
 		if err != nil {
-			t.Fatalf("lookup(%q): %v", p, err)
-		}
-		in, err := v.readInode(e.ino)
-		if err != nil {
-			t.Fatalf("readInode(%q): %v", p, err)
+			t.Fatalf("lookupInode(%q): %v", p, err)
 		}
 		if !in.hasInlineData() {
 			t.Errorf("%s does not have inline data flag", p)
@@ -526,7 +517,6 @@ func TestDirectoryCorruptionAndCycles(t *testing.T) {
 	t.Parallel()
 	base, _ := loadVolume(t, "ext4")
 
-	// 1. Directory cycle: point "deep" entry inside root back to rootInode (2).
 	t.Run("cycle", func(t *testing.T) {
 		img := slices.Clone(base)
 		v := openVolume(t, img)
@@ -551,15 +541,10 @@ func TestDirectoryCorruptionAndCycles(t *testing.T) {
 		}
 	})
 
-	// 2. Partial directory read: corrupt one leaf block of the multi-block htree directory.
 	t.Run("partial_dir_read", func(t *testing.T) {
 		img := slices.Clone(base)
 		v := openVolume(t, img)
-		e, err := v.lookup("htree")
-		if err != nil {
-			t.Fatal(err)
-		}
-		in, err := v.readInode(e.ino)
+		_, in, err := v.lookupInode("htree")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -581,47 +566,45 @@ func TestDirectoryCorruptionAndCycles(t *testing.T) {
 			t.Errorf("ReadDir(htree) returned %d entries, want partial listing (0 < n < 350)", len(entries))
 		}
 	})
+}
 
-	// 3. Extent validation: ee_len == 32768 is initialized; ee_len == 32769 is unwritten (len 1); ee_len == 0 is invalid.
-	t.Run("extent_lengths", func(t *testing.T) {
-		v := &FS{blockSize: 4096, blocksCount: 100000, firstDataBlock: 0}
-		m := &blockMapper{v: v, in: inode{ino: 42}}
+func TestExtentLengths(t *testing.T) {
+	t.Parallel()
+	v := &FS{blockSize: 4096, blocksCount: 100000, firstDataBlock: 0}
+	m := &blockMapper{v: v, in: inode{ino: 42}}
 
-		makeLeaf := func(eeBlock uint32, eeLen uint16, pblk uint32) []byte {
-			node := make([]byte, 60)
-			le.PutUint16(node[0:], extentMagic)
-			le.PutUint16(node[2:], 1)
-			le.PutUint16(node[4:], 4)
-			le.PutUint16(node[6:], 0)
-			le.PutUint32(node[12:], eeBlock)
-			le.PutUint16(node[16:], eeLen)
-			le.PutUint32(node[20:], pblk)
-			return node
-		}
-		// ee_len == 32768 -> initialized extent of 32768 blocks!
-		span, err := m.findLeafExtent(makeLeaf(0, 32768, 100), 1, true, 0, 10, 1<<32)
-		if err != nil || span.phys != 100 || span.count != 32768 {
-			t.Errorf("ee_len=32768: span=%+v err=%v", span, err)
-		}
-		// ee_len == 32769 -> unwritten extent of 1 block (phys == 0)!
-		span, err = m.findLeafExtent(makeLeaf(0, 32769, 100), 1, true, 0, 0, 1<<32)
-		if err != nil || span.phys != 0 || span.count != 1 {
-			t.Errorf("ee_len=32769: span=%+v err=%v", span, err)
-		}
-		// ee_len == 0 -> error!
-		if _, err := m.findLeafExtent(makeLeaf(0, 0, 100), 1, true, 0, 0, 1<<32); err == nil {
-			t.Error("ee_len=0 unexpectedly succeeded")
-		}
-	})
+	makeLeaf := func(eeBlock uint32, eeLen uint16, pblk uint32) []byte {
+		node := make([]byte, 60)
+		le.PutUint16(node[0:], extentMagic)
+		le.PutUint16(node[2:], 1)
+		le.PutUint16(node[4:], 4)
+		le.PutUint16(node[6:], 0)
+		le.PutUint32(node[12:], eeBlock)
+		le.PutUint16(node[16:], eeLen)
+		le.PutUint32(node[20:], pblk)
+		return node
+	}
+	span, err := m.findLeafExtent(makeLeaf(0, 32768, 100), 1, true, 0, 10, 1<<32)
+	if err != nil || span.phys != 100 || span.count != 32768 {
+		t.Errorf("ee_len=32768: span=%+v err=%v", span, err)
+	}
+	span, err = m.findLeafExtent(makeLeaf(0, 32769, 100), 1, true, 0, 0, 1<<32)
+	if err != nil || span.phys != 0 || span.count != 1 {
+		t.Errorf("ee_len=32769: span=%+v err=%v", span, err)
+	}
+	if _, err := m.findLeafExtent(makeLeaf(0, 0, 100), 1, true, 0, 0, 1<<32); err == nil {
+		t.Error("ee_len=0 unexpectedly succeeded")
+	}
+}
 
-	// 4. Uninitialized inode group rejects inode read.
-	t.Run("uninit_group", func(t *testing.T) {
-		img := slices.Clone(base)
-		// Group 0 descriptor is at block 1 (offset 4096); set EXT4_BG_INODE_UNINIT at +0x12.
-		le.PutUint16(img[4096+0x12:], le.Uint16(img[4096+0x12:])|bgInodeUninit)
-		v := openVolume(t, img)
-		if _, err := v.ReadDir("."); err == nil || !strings.Contains(err.Error(), "uninitialized") {
-			t.Errorf("ReadDir(.) with INODE_UNINIT = %v, want uninitialized error", err)
-		}
-	})
+func TestUninitializedInodeGroup(t *testing.T) {
+	t.Parallel()
+	base, _ := loadVolume(t, "ext4")
+	img := slices.Clone(base)
+	// Group 0 descriptor is at block 1 (offset 4096); set EXT4_BG_INODE_UNINIT at +0x12.
+	le.PutUint16(img[4096+0x12:], le.Uint16(img[4096+0x12:])|bgInodeUninit)
+	v := openVolume(t, img)
+	if _, err := v.ReadDir("."); err == nil || !strings.Contains(err.Error(), "uninitialized") {
+		t.Errorf("ReadDir(.) with INODE_UNINIT = %v, want uninitialized error", err)
+	}
 }
