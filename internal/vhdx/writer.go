@@ -2,6 +2,7 @@
 package vhdx
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ const (
 )
 
 var (
+	le     = binary.LittleEndian
 	crc32c = crc32.MakeTable(crc32.Castagnoli)
 
 	guidRegionBAT  = guid.Make(0x2dc27766, 0xf623, 0x4200, [8]byte{0x9d, 0x64, 0x11, 0x5e, 0x9b, 0xfd, 0x4a, 0x08})
@@ -151,20 +153,16 @@ func (w *Writer) WriteAt(p []byte, off int64) (int, error) {
 		chunk := p[:chunkLen]
 
 		fileOff := w.blockOffset(idx)
-		if fileOff == 0 {
-			if isAllZero(chunk) {
-				written += chunkLen
-				off += int64(chunkLen)
-				p = p[chunkLen:]
-				continue
-			}
+		if fileOff == 0 && !isAllZero(chunk) {
 			fileOff = w.allocBlock(idx)
 		}
-		n, err := w.f.WriteAt(chunk, fileOff+inBlock)
-		written += n
-		if err != nil {
-			return written, err
+		if fileOff != 0 {
+			n, err := w.f.WriteAt(chunk, fileOff+inBlock)
+			if err != nil {
+				return written + n, err
+			}
 		}
+		written += chunkLen
 		off += int64(chunkLen)
 		p = p[chunkLen:]
 	}
@@ -180,10 +178,9 @@ func (w *Writer) ReadAt(p []byte, off int64) (int, error) {
 	if off >= w.virtualSize {
 		return 0, io.EOF
 	}
-	var eof bool
+	var eof error
 	if int64(len(p)) > w.virtualSize-off {
-		p = p[:w.virtualSize-off]
-		eof = true
+		p, eof = p[:w.virtualSize-off], io.EOF
 	}
 	total := 0
 	for len(p) > 0 {
@@ -206,21 +203,15 @@ func (w *Writer) ReadAt(p []byte, off int64) (int, error) {
 		off += int64(chunkLen)
 		p = p[chunkLen:]
 	}
-	if eof {
-		return total, io.EOF
-	}
-	return total, nil
+	return total, eof
 }
 
 // Close finalizes the VHDX file by extending it to the end of the last
 // allocated payload block and writing the BAT, metadata, region tables, and
-// headers. It does not close the underlying os.File.
+// headers. It must be called after all ReadAt and WriteAt calls have returned;
+// it does not close the underlying os.File.
 func (w *Writer) Close() error {
-	w.mu.Lock()
-	finalSize := w.nextOff
-	w.mu.Unlock()
-
-	if err := w.f.Truncate(finalSize); err != nil {
+	if err := w.f.Truncate(w.nextOff); err != nil {
 		return err
 	}
 	if err := w.writeBAT(); err != nil {
@@ -233,38 +224,25 @@ func (w *Writer) Close() error {
 }
 
 func (w *Writer) writeBAT() error {
-	const bufEntries = 8192 // 64 KiB
-	var buf [bufEntries * 8]byte
-	baseEntry := uint64(0)
-	dirty := false
-	flush := func() error {
-		if !dirty {
-			return nil
-		}
-		_, err := w.f.WriteAt(buf[:], batOffset+int64(baseEntry*8))
-		clear(buf[:])
-		dirty = false
-		return err
-	}
-
+	bw := bufio.NewWriterSize(io.NewOffsetWriter(w.f, batOffset), 64*kib)
+	var raw, zero [8]byte
 	for b, fileOff := range w.blocks {
-		ub := uint64(b)
-		entryIdx := ub + ub/w.chunkRatio
-		if entryIdx >= baseEntry+bufEntries {
-			if err := flush(); err != nil {
-				return err
-			}
-			baseEntry = (entryIdx / bufEntries) * bufEntries
-		}
 		entry := uint64(payloadBlockZero)
 		if fileOff != 0 {
 			entry = uint64(fileOff) | payloadBlockFullyPresent
 		}
-		slot := (entryIdx - baseEntry) * 8
-		binary.LittleEndian.PutUint64(buf[slot:slot+8], entry)
-		dirty = true
+		le.PutUint64(raw[:], entry)
+		if _, err := bw.Write(raw[:]); err != nil {
+			return err
+		}
+		if uint64(b+1)%w.chunkRatio == 0 {
+			// Interleaved zero sector-bitmap BAT entry.
+			if _, err := bw.Write(zero[:]); err != nil {
+				return err
+			}
+		}
 	}
-	return flush()
+	return bw.Flush()
 }
 
 func (w *Writer) writeMetadata() error {
@@ -274,35 +252,36 @@ func (w *Writer) writeMetadata() error {
 		data  []byte
 	}
 	var fileParams [8]byte
-	binary.LittleEndian.PutUint32(fileParams[0:4], blockSize)
+	le.PutUint32(fileParams[0:4], blockSize)
 
 	var diskSize [8]byte
-	binary.LittleEndian.PutUint64(diskSize[0:8], uint64(w.virtualSize))
+	le.PutUint64(diskSize[0:8], uint64(w.virtualSize))
 
 	page83 := guid.Random()
 
 	var sectSize [4]byte
-	binary.LittleEndian.PutUint32(sectSize[0:4], w.sectorSize)
+	le.PutUint32(sectSize[0:4], w.sectorSize)
 
-	items := []metaItem{
+	const diskRequired = metaFlagVirtualDisk | metaFlagRequired
+	items := [...]metaItem{
 		{guidMetaFileParams, metaFlagRequired, fileParams[:]},
-		{guidMetaDiskSize, metaFlagVirtualDisk | metaFlagRequired, diskSize[:]},
-		{guidMetaPage83, metaFlagVirtualDisk | metaFlagRequired, page83[:]},
-		{guidMetaLogicalSect, metaFlagVirtualDisk | metaFlagRequired, sectSize[:]},
-		{guidMetaPhysicalSect, metaFlagVirtualDisk | metaFlagRequired, sectSize[:]},
+		{guidMetaDiskSize, diskRequired, diskSize[:]},
+		{guidMetaPage83, diskRequired, page83[:]},
+		{guidMetaLogicalSect, diskRequired, sectSize[:]},
+		{guidMetaPhysicalSect, diskRequired, sectSize[:]},
 	}
 
-	var table [32 + 5*32]byte
+	var table [32 * (1 + len(items))]byte
 	copy(table[0:8], "metadata")
-	binary.LittleEndian.PutUint16(table[10:12], uint16(len(items)))
+	le.PutUint16(table[10:12], uint16(len(items)))
 
-	payloads := make([]byte, 0, 40)
+	var payloads []byte
 	for i, it := range items {
 		ent := table[32+i*32 : 32+(i+1)*32]
 		copy(ent[0:16], it.id[:])
-		binary.LittleEndian.PutUint32(ent[16:20], uint32(metaItemsOffset+len(payloads)))
-		binary.LittleEndian.PutUint32(ent[20:24], uint32(len(it.data)))
-		binary.LittleEndian.PutUint32(ent[24:28], it.flags)
+		le.PutUint32(ent[16:20], uint32(metaItemsOffset+len(payloads)))
+		le.PutUint32(ent[20:24], uint32(len(it.data)))
+		le.PutUint32(ent[24:28], it.flags)
 		payloads = append(payloads, it.data...)
 	}
 	if _, err := w.f.WriteAt(table[:], metaOffset); err != nil {
@@ -316,7 +295,7 @@ func (w *Writer) writeHeaders() error {
 	var fileID [520]byte
 	copy(fileID[0:8], "vhdxfile")
 	for i, r := range utf16.Encode([]rune("untib")) {
-		binary.LittleEndian.PutUint16(fileID[8+i*2:10+i*2], r)
+		le.PutUint16(fileID[8+i*2:10+i*2], r)
 	}
 	if _, err := w.f.WriteAt(fileID[:], fileIDOffset); err != nil {
 		return err
@@ -327,14 +306,14 @@ func (w *Writer) writeHeaders() error {
 	writeHeader := func(off int64, seq uint64) error {
 		var hdr [headerSize]byte
 		copy(hdr[0:4], "head")
-		binary.LittleEndian.PutUint64(hdr[8:16], seq)
+		le.PutUint64(hdr[8:16], seq)
 		copy(hdr[16:32], fileWriteGUID[:])
 		copy(hdr[32:48], dataWriteGUID[:])
 		// LogGuid (48..64) and LogVersion (64..66) are zero (empty log).
-		binary.LittleEndian.PutUint16(hdr[66:68], 1) // Version
-		binary.LittleEndian.PutUint32(hdr[68:72], logLength)
-		binary.LittleEndian.PutUint64(hdr[72:80], logOffset)
-		binary.LittleEndian.PutUint32(hdr[4:8], crc32.Checksum(hdr[:], crc32c))
+		le.PutUint16(hdr[66:68], 1) // Version
+		le.PutUint32(hdr[68:72], logLength)
+		le.PutUint64(hdr[72:80], logOffset)
+		le.PutUint32(hdr[4:8], crc32.Checksum(hdr[:], crc32c))
 		_, err := w.f.WriteAt(hdr[:], off)
 		return err
 	}
@@ -347,17 +326,17 @@ func (w *Writer) writeHeaders() error {
 
 	var reg [regionTableSize]byte
 	copy(reg[0:4], "regi")
-	binary.LittleEndian.PutUint32(reg[8:12], 2) // EntryCount
+	le.PutUint32(reg[8:12], 2) // EntryCount
 	putRegion := func(slot int, id [16]byte, off uint64, length uint32) {
 		ent := reg[16+slot*32 : 16+(slot+1)*32]
 		copy(ent[0:16], id[:])
-		binary.LittleEndian.PutUint64(ent[16:24], off)
-		binary.LittleEndian.PutUint32(ent[24:28], length)
-		binary.LittleEndian.PutUint32(ent[28:32], 1) // Required
+		le.PutUint64(ent[16:24], off)
+		le.PutUint32(ent[24:28], length)
+		le.PutUint32(ent[28:32], 1) // Required
 	}
 	putRegion(0, guidRegionBAT, batOffset, w.batRegionSize)
 	putRegion(1, guidRegionMeta, metaOffset, metaLength)
-	binary.LittleEndian.PutUint32(reg[4:8], crc32.Checksum(reg[:], crc32c))
+	le.PutUint32(reg[4:8], crc32.Checksum(reg[:], crc32c))
 
 	if _, err := w.f.WriteAt(reg[:], regionTable1Offset); err != nil {
 		return err
