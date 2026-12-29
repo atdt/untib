@@ -300,7 +300,8 @@ type RebuildSummary struct {
 	Output   string
 	Size     int64
 	Written  int64
-	Problems int // warnings about missing or wrong data
+	Problems int    // warnings about missing or wrong data
+	Note     string // non-error informational note (e.g. synthetic GPT added)
 }
 
 // VerifyOptions controls archive verification.

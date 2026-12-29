@@ -185,12 +185,44 @@ func checkPartitionTable(r io.ReaderAt, layout diskLayout) error {
 	return nil
 }
 
-// warnMissingPartitionTable warns when a whole-disk image contains partitions
-// but sector 0 is empty, or a protective MBR has no GPT header after it.
-func warnMissingPartitionTable(r io.ReaderAt, layout diskLayout, warn WarnFunc) {
-	if err := checkPartitionTable(r, layout); err != nil {
-		warnf(warn, "%v; use -partition to read partitions separately", err)
+func protectiveMBR(ss int64, lastLBA uint64) []byte {
+	mbr := make([]byte, ss)
+	copy(mbr[446:], []byte{0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0})
+	binary.LittleEndian.PutUint32(mbr[458:], uint32(min(lastLBA, math.MaxUint32)))
+	mbr[510], mbr[511] = 0x55, 0xaa
+	return mbr
+}
+
+func buildPrimaryGPT(parts []diskLayer, ss int64, lastLBA uint64) []byte {
+	le := binary.LittleEndian
+	tableSectors := uint64(gptTableBytes / ss)
+	buf := make([]byte, ss+gptTableBytes)
+	header, entries := buf[:ss], buf[ss:]
+	for i, p := range parts {
+		ent := entries[i*gptEntrySize : (i+1)*gptEntrySize]
+		typeGUID, partGUID := gptPartitionTypeGUID(p.desc.FSType), guid.Random()
+		copy(ent, typeGUID[:])
+		copy(ent[16:], partGUID[:])
+		le.PutUint64(ent[32:], uint64(p.offset/ss))
+		le.PutUint64(ent[40:], uint64((p.offset+p.size)/ss)-1)
 	}
+	h := gptHeader{
+		Signature: [8]byte([]byte("EFI PART")),
+		Revision:  0x00010000,
+		Length:    92,
+		Current:   1,
+		Backup:    lastLBA,
+		First:     2 + tableSectors,
+		Last:      lastLBA - tableSectors - 1,
+		DiskGUID:  guid.Random(),
+		Table:     2,
+		Count:     gptEntryCount,
+		Stride:    gptEntrySize,
+		TableCRC:  crc32.ChecksumIEEE(entries),
+	}
+	_, _ = binary.Encode(header[:92], le, h)
+	le.PutUint32(header[16:], crc32.ChecksumIEEE(header[:92]))
+	return buf
 }
 
 // wrapInGPT returns a whole-disk layout that places a single-partition layout
@@ -212,38 +244,9 @@ func wrapInGPT(part diskLayout) (diskLayout, error) {
 	diskSize := (wrappedPartOffset + part.size + (tableSectors+1)*ss + align - 1) &^ (align - 1)
 	lastLBA := uint64(diskSize/ss) - 1
 
-	le := binary.LittleEndian
-	head := make([]byte, 2*ss+gptTableBytes)
-	mbr, header, entry := head[:512], head[ss:], head[2*ss:]
-	copy(mbr[446:], []byte{0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0})
-	le.PutUint32(mbr[458:], uint32(min(lastLBA, math.MaxUint32)))
-	mbr[510], mbr[511] = 0x55, 0xaa
-
-	typeGUID, partGUID := gptPartitionTypeGUID(part.desc.FSType), guid.Random()
-	copy(entry, typeGUID[:])
-	copy(entry[16:], partGUID[:])
-	le.PutUint64(entry[32:], uint64(wrappedPartOffset/ss))
-	le.PutUint64(entry[40:], uint64((wrappedPartOffset+part.size)/ss)-1)
-
-	h := gptHeader{
-		Signature: [8]byte([]byte("EFI PART")),
-		Revision:  0x00010000,
-		Length:    92,
-		Current:   1,
-		Backup:    lastLBA,
-		First:     uint64(2 + tableSectors),
-		Last:      lastLBA - uint64(tableSectors) - 1,
-		DiskGUID:  guid.Random(),
-		Table:     2,
-		Count:     gptEntryCount,
-		Stride:    gptEntrySize,
-		TableCRC:  crc32.ChecksumIEEE(head[2*ss:]),
-	}
-	_, _ = binary.Encode(header[:92], le, h)
-	le.PutUint32(header[16:], crc32.ChecksumIEEE(header[:92]))
-
 	p := part.layers[0]
 	p.offset = wrappedPartOffset
+	head := append(protectiveMBR(ss, lastLBA), buildPrimaryGPT([]diskLayer{p}, ss, lastLBA)...)
 	layers := []diskLayer{
 		{desc: DiskDescriptor{Kind: "disk"}, size: int64(len(head)), src: bytesLayer(head)},
 		p,
@@ -255,6 +258,161 @@ func wrapInGPT(part diskLayout) (diskLayout, error) {
 		layers:     layers,
 		wantGPT:    true,
 	}, nil
+}
+
+func overlapsAny(ranges []byteRange, start, end int64) bool {
+	for _, r := range ranges {
+		if r.start < end && r.end > start {
+			return true
+		}
+	}
+	return false
+}
+
+func handleMissingPartitionTable(rw readWriterAt, layout diskLayout, isVHDX bool, diskDamaged []byteRange, warn WarnFunc) (string, error) {
+	reason := checkPartitionTable(rw, layout)
+	if reason == nil {
+		return "", nil
+	}
+	if !isVHDX {
+		warnf(warn, "%v; use -partition to read partitions separately", reason)
+		return "", nil
+	}
+	wrote, skip, err := synthesizeDiskGPT(rw, layout, diskDamaged)
+	if err != nil {
+		return "", err
+	}
+	if wrote {
+		return fmt.Sprintf("%v; wrote a synthetic GPT", reason), nil
+	}
+	warnf(warn, "%v; cannot synthesize GPT (%s); use -partition to read partitions separately", reason, skip)
+	return "", nil
+}
+
+// synthesizeDiskGPT writes a primary GPT (and a protective MBR if sector 0 is
+// empty) in-place on a whole-disk image whose partition table is missing. A
+// lone protective MBR in sector 0 is preserved untouched; a hybrid MBR or any
+// damaged or non-empty GPT area causes synthesis to be skipped with a reason.
+// The caller writes the secondary GPT via restoreBackupGPT.
+func synthesizeDiskGPT(rw readWriterAt, layout diskLayout, diskDamaged []byteRange) (wrote bool, skipReason string, err error) {
+	ss := layout.sectorSize
+	tableSectors := uint64(gptTableBytes / ss)
+	totalSectors := uint64(layout.size / ss)
+	if totalSectors <= 2+2*tableSectors+1 {
+		return false, "disk is too small for GPT", nil
+	}
+	firstUsable := 2 + tableSectors
+	lastLBA := totalSectors - 1
+	backupTable := lastLBA - tableSectors
+	lastUsable := backupTable - 1
+
+	var parts []diskLayer
+	for _, l := range layout.layers {
+		if l.desc.Kind == "partition" && l.desc.Partition > 0 {
+			parts = append(parts, l)
+		}
+	}
+	slices.SortFunc(parts, func(a, b diskLayer) int {
+		return cmp.Compare(a.desc.Partition, b.desc.Partition)
+	})
+	if len(parts) > gptEntryCount {
+		return false, fmt.Sprintf("too many partitions (%d)", len(parts)), nil
+	}
+	for _, p := range parts {
+		if p.offset < 0 || p.size <= 0 || p.offset%ss != 0 || p.size%ss != 0 {
+			return false, fmt.Sprintf("partition %d is not sector-aligned", p.desc.Partition), nil
+		}
+		startLBA := uint64(p.offset / ss)
+		endLBA := startLBA + uint64(p.size/ss) - 1
+		if startLBA < firstUsable {
+			return false, fmt.Sprintf("partition %d overlaps the primary GPT area", p.desc.Partition), nil
+		}
+		if endLBA > lastUsable {
+			return false, fmt.Sprintf("partition %d overlaps the backup GPT area", p.desc.Partition), nil
+		}
+	}
+
+	if overlapsAny(diskDamaged, 0, int64(firstUsable)*ss) {
+		return false, "primary GPT area is damaged", nil
+	}
+	backupOff := int64(backupTable) * ss
+	if overlapsAny(diskDamaged, backupOff, layout.size) {
+		return false, "backup GPT area is damaged", nil
+	}
+
+	sec0 := make([]byte, ss)
+	if err := readFullAt(rw, sec0, 0); err != nil {
+		return false, "", err
+	}
+	zeroMBR := isAllZero(sec0)
+	if !zeroMBR {
+		if sec0[510] != 0x55 || sec0[511] != 0xaa {
+			return false, "sector 0 is not empty", nil
+		}
+		eeCount, otherCount := 0, 0
+		for i := range 4 {
+			ent := sec0[446+16*i : 446+16*(i+1)]
+			if isAllZero(ent) {
+				continue
+			}
+			if ent[4] == 0xee {
+				eeCount++
+			} else {
+				otherCount++
+			}
+		}
+		if otherCount > 0 {
+			return false, "hybrid MBR", nil
+		}
+		if eeCount != 1 {
+			return false, "unrecognized MBR", nil
+		}
+	}
+
+	if ok, err := readsAsZeros(rw, ss, ss+gptTableBytes); err != nil {
+		return false, "", err
+	} else if !ok {
+		return false, "primary GPT area is not empty", nil
+	}
+	if ok, err := readsAsZeros(rw, backupOff, layout.size-backupOff); err != nil {
+		return false, "", err
+	} else if !ok {
+		return false, "backup GPT area is not empty", nil
+	}
+
+	if zeroMBR {
+		if _, err := rw.WriteAt(protectiveMBR(ss, lastLBA), 0); err != nil {
+			return false, "", err
+		}
+	}
+	if _, err := rw.WriteAt(buildPrimaryGPT(parts, ss, lastLBA), ss); err != nil {
+		return false, "", err
+	}
+	return true, "", nil
+}
+
+const absentPartitionNote = "this backup does not include all of the disk's partitions. If Windows offers to format one, click Cancel."
+
+// hasAbsentPartition reports whether the MBR lists a primary partition that
+// has no layer.
+func hasAbsentPartition(r io.ReaderAt, layout diskLayout) bool {
+	mbr := make([]byte, 512)
+	if err := readFullAt(r, mbr, 0); err != nil || mbr[510] != 0x55 || mbr[511] != 0xaa {
+		return false
+	}
+	for e := range slices.Chunk(mbr[446:510], 16) {
+		switch e[4] {
+		case 0, 0x05, 0x0f, 0x85, 0xee: // empty, extended, or protective
+			continue
+		}
+		start := int64(binary.LittleEndian.Uint32(e[8:])) * cmp.Or(layout.sectorSize, 512)
+		if !slices.ContainsFunc(layout.layers, func(l diskLayer) bool {
+			return l.desc.Kind == "partition" && l.offset == start
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func isAllZero(b []byte) bool {

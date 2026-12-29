@@ -1048,7 +1048,7 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <out.img|out.vhdx>")
-	fs.notes = "\nWrites a sparse raw image by default, or a dynamic VHDX when the output path\nends in .vhdx (single partitions are wrapped in a GPT).\n"
+	fs.notes = "\nName the file *.vhdx to write a virtual disk you can mount on Windows.\n"
 	var snapshotNum, diskNum, jobs int
 	var part partitionFlag
 	var sizeFlag numFlag
@@ -1091,6 +1091,9 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	sum, err := ds.Rebuild(ctx, opts)
 	if err != nil {
 		return describeChoices(err)
+	}
+	if sum.Note != "" {
+		fmt.Fprintf(a.stderr, "note: %s\n", sum.Note)
 	}
 	fmt.Fprintln(a.stdout, formatRebuildSummary(sum))
 	if sum.Problems > 0 {

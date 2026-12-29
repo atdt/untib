@@ -729,6 +729,23 @@ func TestCLIRebuildVHDX(t *testing.T) {
 			}
 		})
 	}
+
+	// Whole disk with protective MBR and no GPT gets an in-place synthetic GPT
+	// and prints a note (not a warning).
+	t.Run("whole disk without GPT", func(t *testing.T) {
+		exfatSrc := filepath.Join(fix, "tibx-exfat-partition.tibx")
+		outPath := filepath.Join(dir, "whole-no-gpt.vhdx")
+		code, out, errOut := runCLI("", nil, "rebuild", exfatSrc, outPath)
+		if code != 0 || !strings.Contains(out, outPath) {
+			t.Fatalf("rebuild whole no-gpt vhdx: code=%d out=%q err=%q", code, out, errOut)
+		}
+		if !strings.Contains(errOut, "note: the archive has a protective MBR but no GPT header for this disk; wrote a synthetic GPT\n") {
+			t.Fatalf("expected synthetic GPT note, got %q", errOut)
+		}
+		if strings.Contains(errOut, "warning:") {
+			t.Fatalf("unexpected warning: %q", errOut)
+		}
+	})
 }
 
 func TestCLIFormatLabels(t *testing.T) {

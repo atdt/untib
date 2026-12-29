@@ -741,9 +741,17 @@ func rebuildDiskLayout(
 			}
 		}
 	}
+	var note string
 	if layout.wantGPT {
 		if !damagedHead {
-			warnMissingPartitionTable(cw, layout, warn)
+			var diskDamaged []byteRange
+			if len(layout.layers) > 0 && layout.layers[0].desc.Kind == "disk" {
+				diskDamaged = damagedRanges[0]
+			}
+			var err error
+			if note, err = handleMissingPartitionTable(cw, layout, isVHDX, diskDamaged, warn); err != nil {
+				return RebuildSummary{}, err
+			}
 		}
 		before := problems
 		// The CRCs in the primary GPT detect damage.
@@ -758,6 +766,9 @@ func rebuildDiskLayout(
 			}
 		}
 	}
+	if isVHDX && !damagedHead && hasAbsentPartition(cw, layout) {
+		note = absentPartitionNote
+	}
 	if vw != nil {
 		if err := vw.Close(); err != nil {
 			return RebuildSummary{}, err
@@ -766,7 +777,7 @@ func rebuildDiskLayout(
 	if err := af.commit(); err != nil {
 		return RebuildSummary{}, err
 	}
-	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load(), Problems: problems}, nil
+	return RebuildSummary{Output: opts.Output, Size: layout.size, Written: cw.written.Load(), Problems: problems, Note: note}, nil
 }
 
 type chunkKey struct {
