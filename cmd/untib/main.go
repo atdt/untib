@@ -1048,14 +1048,14 @@ func (a *app) cmdExtract(ctx context.Context, args []string) error {
 
 func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	fs := a.newFlagSet("rebuild", "<archive> <out.img|out.vhdx>")
-	fs.notes = "\nWrites a sparse raw image by default, or a dynamic VHDX when the output path\nends in .vhdx (whole-disk images only).\n"
+	fs.notes = "\nWrites a sparse raw image by default, or a dynamic VHDX when the output path\nends in .vhdx (single partitions are wrapped in a GPT).\n"
 	var snapshotNum, diskNum, jobs int
 	var part partitionFlag
 	var sizeFlag numFlag
 	fs.intMinVar(&snapshotNum, "snapshot", 0, 1, "snapshot number from 1 (default: latest)")
 	fs.intMinVar(&diskNum, "disk", 0, 1, "rebuild only disk N from 'untib info' (.tibx only)")
 	fs.Var(&part, "partition", "rebuild only this partition: a number, partition-N, or drive letter (e.g. C:)")
-	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for archives without size metadata; disables GPT reconstruction)")
+	fs.Var(&sizeFlag, "size", "advanced: image size in bytes (for archives without size metadata; disables secondary GPT reconstruction for whole-disk images)")
 	fs.intMinVar(&jobs, "jobs", runtime.GOMAXPROCS(0), 1, "parallel workers for chunk decoding")
 
 	pos, err := fs.parse(args, 2)
@@ -1064,9 +1064,6 @@ func (a *app) cmdRebuild(ctx context.Context, args []string) error {
 	}
 	if diskNum != 0 && part.set {
 		return errors.New("cannot combine -disk and -partition")
-	}
-	if part.set && strings.EqualFold(filepath.Ext(pos[1]), ".vhdx") {
-		return errors.New("cannot combine -partition with .vhdx output (VHDX requires a whole-disk image)")
 	}
 
 	arch, ds, err := fs.openDiskSnapshot(ctx, pos[0], snapshotNum, diskNum)

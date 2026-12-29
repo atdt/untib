@@ -658,56 +658,76 @@ func TestCLIRebuildVHDX(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vf, err := os.Open(vhdxPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer vf.Close()
-	var sig [8]byte
-	if _, err := vf.ReadAt(sig[:], 0); err != nil || string(sig[:]) != "vhdxfile" {
-		t.Fatalf("vhdx signature = %q, err=%v", sig[:], err)
-	}
-	// Decode payload via BAT (at 3 MiB, 2 MiB blocks, chunkRatio=2048 for 512B sectors).
-	const blockSize = 2 << 20
-	got := make([]byte, len(want))
-	for b := 0; b*blockSize < len(got); b++ {
-		var raw [8]byte
-		if _, err := vf.ReadAt(raw[:], (3<<20)+int64(b)*8); err != nil {
-			t.Fatalf("read BAT[%d]: %v", b, err)
+	decodeVHDX := func(path string, virtSize int) []byte {
+		t.Helper()
+		vf, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		entry := binary.LittleEndian.Uint64(raw[:])
-		switch entry & 0x7 {
-		case 2: // PAYLOAD_BLOCK_ZERO
-		case 6: // PAYLOAD_BLOCK_FULLY_PRESENT
-			fileOff := int64(entry &^ ((1 << 20) - 1))
-			end := min((b+1)*blockSize, len(got))
-			if _, err := vf.ReadAt(got[b*blockSize:end], fileOff); err != nil {
-				t.Fatalf("read block %d: %v", b, err)
+		defer vf.Close()
+		var sig [8]byte
+		if _, err := vf.ReadAt(sig[:], 0); err != nil || string(sig[:]) != "vhdxfile" {
+			t.Fatalf("%s: vhdx signature = %q, err=%v", path, sig[:], err)
+		}
+		// Decode payload via BAT (at 3 MiB, 2 MiB blocks, chunkRatio=2048 for 512B sectors).
+		const blockSize = 2 << 20
+		got := make([]byte, virtSize)
+		for b := 0; b*blockSize < len(got); b++ {
+			var raw [8]byte
+			if _, err := vf.ReadAt(raw[:], (3<<20)+int64(b)*8); err != nil {
+				t.Fatalf("read BAT[%d]: %v", b, err)
 			}
-		default:
-			t.Fatalf("unexpected BAT[%d] entry %#x", b, entry)
+			entry := binary.LittleEndian.Uint64(raw[:])
+			switch entry & 0x7 {
+			case 2: // PAYLOAD_BLOCK_ZERO
+			case 6: // PAYLOAD_BLOCK_FULLY_PRESENT
+				fileOff := int64(entry &^ ((1 << 20) - 1))
+				end := min((b+1)*blockSize, len(got))
+				if _, err := vf.ReadAt(got[b*blockSize:end], fileOff); err != nil {
+					t.Fatalf("read block %d: %v", b, err)
+				}
+			default:
+				t.Fatalf("unexpected BAT[%d] entry %#x", b, entry)
+			}
 		}
+		return got
 	}
-	if !bytes.Equal(got, want) {
+	if !bytes.Equal(decodeVHDX(vhdxPath, len(want)), want) {
 		t.Fatal("VHDX decoded contents differ from raw .img")
 	}
 
-	// -partition with .vhdx must fail without creating output.
-	partOut := filepath.Join(dir, "part.vhdx")
-	if code, _, errOut := runCLI("", nil, "rebuild", "-partition", "1", src, partOut); code != 1 || !strings.Contains(errOut, "cannot combine -partition with .vhdx") {
-		t.Fatalf("-partition with vhdx: code=%d err=%q", code, errOut)
-	}
-	if _, err := os.Stat(partOut); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected %s not to exist", partOut)
-	}
-
-	// Partition-only backup -> .vhdx must fail without creating output.
-	partOnlyOut := filepath.Join(dir, "partonly.vhdx")
-	if code, _, errOut := runCLI("", nil, "rebuild", filepath.Join(fix, "fat16-partition-no-compression.tib"), partOnlyOut); code != 1 || !strings.Contains(errOut, "whole-disk image") {
-		t.Fatalf("partition-only vhdx: code=%d err=%q", code, errOut)
-	}
-	if _, err := os.Stat(partOnlyOut); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected %s not to exist", partOnlyOut)
+	// -partition and partition-only backups wrap the partition in a GPT at 1 MiB.
+	const partOff = 1 << 20
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"-partition", []string{"-partition", "1", src}},
+		{"partition-only", []string{filepath.Join(fix, "fat16-partition-no-compression.tib")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			partRaw := filepath.Join(dir, tc.name+".img")
+			partVHDX := filepath.Join(dir, tc.name+".vhdx")
+			if code, _, errOut := runCLI("", nil, append(append([]string{"rebuild"}, tc.args...), partRaw)...); code != 0 {
+				t.Fatalf("rebuild raw: code=%d err=%q", code, errOut)
+			}
+			if code, out, errOut := runCLI("", nil, append(append([]string{"rebuild"}, tc.args...), partVHDX)...); code != 0 || !strings.Contains(out, partVHDX) || errOut != "" {
+				t.Fatalf("rebuild vhdx: code=%d out=%q err=%q", code, out, errOut)
+			}
+			wantPart, err := os.ReadFile(partRaw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Virtual disk size = alignUp(1 MiB + len(wantPart) + 33*512, 1 MiB).
+			virtSize := (partOff + len(wantPart) + 33*512 + (1<<20 - 1)) &^ (1<<20 - 1)
+			diskImg := decodeVHDX(partVHDX, virtSize)
+			if string(diskImg[512:520]) != "EFI PART" || string(diskImg[virtSize-512:virtSize-504]) != "EFI PART" {
+				t.Fatal("missing synthetic primary or secondary GPT signature")
+			}
+			if !bytes.Equal(diskImg[partOff:partOff+len(wantPart)], wantPart) {
+				t.Fatal("wrapped partition bytes differ from raw .img")
+			}
+		})
 	}
 }
 

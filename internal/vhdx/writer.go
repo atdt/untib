@@ -2,7 +2,6 @@
 package vhdx
 
 import (
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,6 +10,8 @@ import (
 	"os"
 	"sync"
 	"unicode/utf16"
+
+	"github.com/atdt/untib/internal/guid"
 )
 
 const (
@@ -46,32 +47,15 @@ const (
 var (
 	crc32c = crc32.MakeTable(crc32.Castagnoli)
 
-	guidRegionBAT  = makeGUID(0x2dc27766, 0xf623, 0x4200, [8]byte{0x9d, 0x64, 0x11, 0x5e, 0x9b, 0xfd, 0x4a, 0x08})
-	guidRegionMeta = makeGUID(0x8b7ca206, 0x4790, 0x4b9a, [8]byte{0xb8, 0xfe, 0x57, 0x5f, 0x05, 0x0f, 0x88, 0x6e})
+	guidRegionBAT  = guid.Make(0x2dc27766, 0xf623, 0x4200, [8]byte{0x9d, 0x64, 0x11, 0x5e, 0x9b, 0xfd, 0x4a, 0x08})
+	guidRegionMeta = guid.Make(0x8b7ca206, 0x4790, 0x4b9a, [8]byte{0xb8, 0xfe, 0x57, 0x5f, 0x05, 0x0f, 0x88, 0x6e})
 
-	guidMetaFileParams   = makeGUID(0xcaa16737, 0xfa36, 0x4d43, [8]byte{0xb3, 0xb6, 0x33, 0xf0, 0xaa, 0x44, 0xe7, 0x6b})
-	guidMetaDiskSize     = makeGUID(0x2fa54224, 0xcd1b, 0x4876, [8]byte{0xb2, 0x11, 0x5d, 0xbe, 0xd8, 0x3b, 0xf4, 0xb8})
-	guidMetaPage83       = makeGUID(0xbeca12ab, 0xb2e6, 0x4523, [8]byte{0x93, 0xef, 0xc3, 0x09, 0xe0, 0x00, 0xc7, 0x46})
-	guidMetaLogicalSect  = makeGUID(0x8141bf1d, 0xa96f, 0x4709, [8]byte{0xba, 0x47, 0xf2, 0x33, 0xa8, 0xfa, 0xab, 0x5f})
-	guidMetaPhysicalSect = makeGUID(0xcda348c7, 0x445d, 0x4471, [8]byte{0x9c, 0xc9, 0xe9, 0x88, 0x52, 0x51, 0xc5, 0x56})
+	guidMetaFileParams   = guid.Make(0xcaa16737, 0xfa36, 0x4d43, [8]byte{0xb3, 0xb6, 0x33, 0xf0, 0xaa, 0x44, 0xe7, 0x6b})
+	guidMetaDiskSize     = guid.Make(0x2fa54224, 0xcd1b, 0x4876, [8]byte{0xb2, 0x11, 0x5d, 0xbe, 0xd8, 0x3b, 0xf4, 0xb8})
+	guidMetaPage83       = guid.Make(0xbeca12ab, 0xb2e6, 0x4523, [8]byte{0x93, 0xef, 0xc3, 0x09, 0xe0, 0x00, 0xc7, 0x46})
+	guidMetaLogicalSect  = guid.Make(0x8141bf1d, 0xa96f, 0x4709, [8]byte{0xba, 0x47, 0xf2, 0x33, 0xa8, 0xfa, 0xab, 0x5f})
+	guidMetaPhysicalSect = guid.Make(0xcda348c7, 0x445d, 0x4471, [8]byte{0x9c, 0xc9, 0xe9, 0x88, 0x52, 0x51, 0xc5, 0x56})
 )
-
-func makeGUID(d1 uint32, d2, d3 uint16, d4 [8]byte) [16]byte {
-	var g [16]byte
-	binary.LittleEndian.PutUint32(g[0:4], d1)
-	binary.LittleEndian.PutUint16(g[4:6], d2)
-	binary.LittleEndian.PutUint16(g[6:8], d3)
-	copy(g[8:16], d4[:])
-	return g
-}
-
-func randomGUID() [16]byte {
-	var g [16]byte
-	_, _ = rand.Read(g[:])
-	g[7] = (g[7] & 0x0f) | 0x40 // version 4 (mixed-endian Data3 high nibble)
-	g[8] = (g[8] & 0x3f) | 0x80 // RFC 4122 variant
-	return g
-}
 
 // Writer builds a dynamic VHDX image in an empty os.File. ReadAt and WriteAt
 // operate on virtual disk offsets and are safe for concurrent use; Close writes
@@ -295,7 +279,7 @@ func (w *Writer) writeMetadata() error {
 	var diskSize [8]byte
 	binary.LittleEndian.PutUint64(diskSize[0:8], uint64(w.virtualSize))
 
-	page83 := randomGUID()
+	page83 := guid.Random()
 
 	var sectSize [4]byte
 	binary.LittleEndian.PutUint32(sectSize[0:4], w.sectorSize)
@@ -338,8 +322,8 @@ func (w *Writer) writeHeaders() error {
 		return err
 	}
 
-	fileWriteGUID := randomGUID()
-	dataWriteGUID := randomGUID()
+	fileWriteGUID := guid.Random()
+	dataWriteGUID := guid.Random()
 	writeHeader := func(off int64, seq uint64) error {
 		var hdr [headerSize]byte
 		copy(hdr[0:4], "head")

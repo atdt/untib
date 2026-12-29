@@ -140,8 +140,9 @@ untib rebuild -disk 2 backup.tibx disk2.img
 If the output filename ends in `.vhdx`, `untib` writes a virtual disk
 you can mount directly on Windows — double-click it in File Explorer, or
 run `Mount-DiskImage -Access ReadOnly C:\path\to\disk.vhdx` in PowerShell
-as administrator. It skips empty space, so the file stays small. Only
-whole-disk backups can be written as `.vhdx` (not `-partition`).
+as administrator. It skips empty space, so the file stays small. Single
+partitions (`-partition` or partition-only backups) are wrapped in a GPT
+so Windows can mount them.
 
 Without `-disk` or `-partition`, `rebuild` writes the whole disk (or
 the only partition if there is no disk image). For a backup that stores
@@ -223,8 +224,9 @@ sudo nbd-client -d /dev/nbd0
 
 Windows can't attach HTTP or NBD images directly. Use `list` and
 `extract` for file-level backups and NTFS, FAT, or exFAT partitions, or
-`rebuild` a whole-disk backup to `.vhdx` to mount it in File Explorer.
-For other filesystems, `rebuild` to `.img` and open it with `7z`.
+`rebuild` a disk or partition backup to `.vhdx` to mount it in File
+Explorer. For other filesystems, `rebuild` to `.img` and open it with
+`7z`.
 
 ## Options
 

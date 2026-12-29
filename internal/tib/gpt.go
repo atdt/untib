@@ -2,14 +2,51 @@ package tib
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"slices"
+
+	"github.com/atdt/untib/internal/guid"
 )
 
-const maxGPTTableBytes = 16 << 20
+const (
+	maxGPTTableBytes  = 16 << 20
+	gptEntryCount     = 128
+	gptEntrySize      = 128
+	gptTableBytes     = gptEntryCount * gptEntrySize
+	wrappedPartOffset = 1 << 20
+)
+
+var (
+	guidBasicData = guid.Make(0xebd0a0a2, 0xb9e5, 0x4433, [8]byte{0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7})
+	guidLinuxData = guid.Make(0x0fc63daf, 0x8483, 0x4772, [8]byte{0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4})
+	guidLinuxSwap = guid.Make(0x0657fd6d, 0xa4ab, 0x43c4, [8]byte{0x84, 0xe5, 0x09, 0x33, 0xc8, 0x4b, 0x4f, 0x4f})
+	guidLinuxLVM  = guid.Make(0xe6d6d379, 0xf507, 0x44c2, [8]byte{0xa2, 0x3c, 0x23, 0x8f, 0x2a, 0x3d, 0xf9, 0x28})
+	guidAppleHFS  = guid.Make(0x48465300, 0x0000, 0x11aa, [8]byte{0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac})
+	guidAppleAPFS = guid.Make(0x7c3457ef, 0x0000, 0x11aa, [8]byte{0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac})
+)
+
+func gptPartitionTypeGUID(fsType string) [16]byte {
+	switch fsType {
+	case "ext2", "ext3", "ext4", "XFS", "JFS", "ReiserFS", "Reiser4", "GFS2":
+		return guidLinuxData
+	case "Linux swap":
+		return guidLinuxSwap
+	case "LVM PV":
+		return guidLinuxLVM
+	case "HFS+", "HFSX":
+		return guidAppleHFS
+	case "APFS":
+		return guidAppleAPFS
+	default:
+		return guidBasicData
+	}
+}
 
 type readWriterAt interface {
 	io.ReaderAt
@@ -154,6 +191,70 @@ func warnMissingPartitionTable(r io.ReaderAt, layout diskLayout, warn WarnFunc) 
 	if err := checkPartitionTable(r, layout); err != nil {
 		warnf(warn, "%v; use -partition to read partitions separately", err)
 	}
+}
+
+// wrapInGPT returns a whole-disk layout that places a single-partition layout
+// at 1 MiB behind a protective MBR and primary GPT. As for any disk layout with
+// wantGPT, the secondary GPT is derived from the primary.
+func wrapInGPT(part diskLayout) (diskLayout, error) {
+	ss := cmp.Or(part.sectorSize, 512)
+	if ss != 512 && ss != 4096 {
+		return diskLayout{}, fmt.Errorf("cannot wrap partition in a GPT: unsupported sector size %d", ss)
+	}
+	const align = 1 << 20
+	if part.size <= 0 || part.size%ss != 0 || part.size > math.MaxInt64-3*align {
+		return diskLayout{}, fmt.Errorf("cannot wrap partition in a GPT: invalid size %d for %d-byte sectors", part.size, ss)
+	}
+	if len(part.layers) != 1 || part.layers[0].offset != 0 || part.layers[0].size != part.size {
+		return diskLayout{}, errors.New("cannot wrap partition in a GPT: expected one partition layer matching image size")
+	}
+	tableSectors := gptTableBytes / ss
+	diskSize := (wrappedPartOffset + part.size + (tableSectors+1)*ss + align - 1) &^ (align - 1)
+	lastLBA := uint64(diskSize/ss) - 1
+
+	le := binary.LittleEndian
+	head := make([]byte, 2*ss+gptTableBytes)
+	mbr, header, entry := head[:512], head[ss:], head[2*ss:]
+	copy(mbr[446:], []byte{0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff, 1, 0, 0, 0})
+	le.PutUint32(mbr[458:], uint32(min(lastLBA, math.MaxUint32)))
+	mbr[510], mbr[511] = 0x55, 0xaa
+
+	typeGUID, partGUID := gptPartitionTypeGUID(part.desc.FSType), guid.Random()
+	copy(entry, typeGUID[:])
+	copy(entry[16:], partGUID[:])
+	le.PutUint64(entry[32:], uint64(wrappedPartOffset/ss))
+	le.PutUint64(entry[40:], uint64((wrappedPartOffset+part.size)/ss)-1)
+
+	h := gptHeader{
+		Signature: [8]byte([]byte("EFI PART")),
+		Revision:  0x00010000,
+		Length:    92,
+		Current:   1,
+		Backup:    lastLBA,
+		First:     uint64(2 + tableSectors),
+		Last:      lastLBA - uint64(tableSectors) - 1,
+		DiskGUID:  guid.Random(),
+		Table:     2,
+		Count:     gptEntryCount,
+		Stride:    gptEntrySize,
+		TableCRC:  crc32.ChecksumIEEE(head[2*ss:]),
+	}
+	_, _ = binary.Encode(header[:92], le, h)
+	le.PutUint32(header[16:], crc32.ChecksumIEEE(header[:92]))
+
+	p := part.layers[0]
+	p.offset = wrappedPartOffset
+	layers := []diskLayer{
+		{desc: DiskDescriptor{Kind: "disk"}, size: int64(len(head)), src: bytesLayer(head)},
+		p,
+	}
+	return diskLayout{
+		desc:       DiskDescriptor{Kind: "disk"},
+		size:       diskSize,
+		sectorSize: ss,
+		layers:     layers,
+		wantGPT:    true,
+	}, nil
 }
 
 func isAllZero(b []byte) bool {

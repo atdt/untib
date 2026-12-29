@@ -652,7 +652,10 @@ func rebuildDiskLayout(
 ) (RebuildSummary, error) {
 	isVHDX := strings.EqualFold(filepath.Ext(opts.Output), ".vhdx")
 	if isVHDX && layout.desc.Kind != "disk" {
-		return RebuildSummary{}, errors.New("VHDX output requires a whole-disk image, not a single partition")
+		var err error
+		if layout, err = wrapInGPT(layout); err != nil {
+			return RebuildSummary{}, err
+		}
 	}
 	if _, err := os.Lstat(opts.Output); err == nil {
 		return RebuildSummary{}, fmt.Errorf("refusing to overwrite %s: %w", opts.Output, os.ErrExist)

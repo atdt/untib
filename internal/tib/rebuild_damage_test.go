@@ -220,13 +220,13 @@ func TestRebuildUnreadableInodeBitmap(t *testing.T) {
 
 // damagedLayer reports damage in bytes [start, end).
 type damagedLayer struct {
-	memLayer
+	bytesLayer
 	start, end int64
 }
 
 func (l damagedLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs int, p *rebuildProgress, damaged damageFunc) error {
 	damaged(l.start, l.end, errors.New("damaged"))
-	return l.memLayer.writeTo(ctx, dst, jobs, p, damaged)
+	return l.bytesLayer.writeTo(ctx, dst, jobs, p, damaged)
 }
 
 func extLayer(partition int, offset int64, src diskLayerSource) diskLayer {
@@ -262,7 +262,7 @@ func TestRebuildSkipsDamagedDestinations(t *testing.T) {
 	t.Parallel()
 	vol := buildExtVolume()
 	size := int64(len(vol))
-	img, warns := rebuildLayers(t, extLayer(1, 0, damagedLayer{memLayer(vol), 0, 4096}), extLayer(2, size, memLayer(vol)))
+	img, warns := rebuildLayers(t, extLayer(1, 0, damagedLayer{bytesLayer(vol), 0, 4096}), extLayer(2, size, bytesLayer(vol)))
 	if !bytes.Equal(img[:size], vol) {
 		t.Error("wrote a bitmap at an offset from damaged metadata")
 	}
@@ -276,7 +276,7 @@ func TestRebuildInvalidGPT(t *testing.T) {
 	t.Parallel()
 	disk := make([]byte, 64*512)
 	copy(disk[512:], "EFI PART")
-	for _, src := range []diskLayerSource{memLayer(disk), damagedLayer{memLayer(disk), 0, 4096}} {
+	for _, src := range []diskLayerSource{bytesLayer(disk), damagedLayer{bytesLayer(disk), 0, 4096}} {
 		_, warns := rebuildLayers(t, diskLayer{desc: DiskDescriptor{Kind: "disk", FSType: "NTFS"}, size: int64(len(disk)), src: src})
 		if all := strings.Join(warns, "\n"); strings.Count(all, "secondary GPT") != 1 || !strings.Contains(all, "cannot reconstruct") {
 			t.Errorf("warnings %q", warns)
@@ -290,8 +290,8 @@ func TestRebuildDamagedDiskKeepsPartitionRepairs(t *testing.T) {
 	vol := buildExtVolume()
 	disk := make([]byte, 1024+len(vol))
 	img, _ := rebuildLayers(t,
-		diskLayer{desc: DiskDescriptor{Kind: "disk"}, size: int64(len(disk)), src: damagedLayer{memLayer(disk), 0, int64(len(disk))}},
-		extLayer(1, 1024, memLayer(vol)))
+		diskLayer{desc: DiskDescriptor{Kind: "disk"}, size: int64(len(disk)), src: damagedLayer{bytesLayer(disk), 0, int64(len(disk))}},
+		extLayer(1, 1024, bytesLayer(vol)))
 	if first, second := img[1024+5*1024], img[1024+6*1024]; first != 1 || second != 3 {
 		t.Errorf("inode bitmaps start with %d and %d, want 1 and 3", first, second)
 	}
@@ -306,7 +306,7 @@ func TestRebuildFATMirrorWithDamage(t *testing.T) {
 	}
 	disk := make([]byte, 512+testVolSize)
 	disk[450], disk[510], disk[511] = 0x0c, 0x55, 0xaa // MBR
-	diskLayer := diskLayer{desc: DiskDescriptor{Kind: "disk"}, size: int64(len(disk)), src: memLayer(disk)}
+	diskLayer := diskLayer{desc: DiskDescriptor{Kind: "disk"}, size: int64(len(disk)), src: bytesLayer(disk)}
 	elsewhere := partition(testVolSize-512, testVolSize)
 
 	img, warns := rebuildLayers(t, diskLayer, elsewhere)

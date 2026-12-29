@@ -2,30 +2,12 @@ package tib
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-type memLayer []byte
-
-func (m memLayer) readInto(dst []byte, off int64) error {
-	clear(dst)
-	if off < int64(len(m)) {
-		copy(dst, m[off:])
-	}
-	return nil
-}
-
-func (m memLayer) rebuildStats() (int, int64) { return 1, int64(len(m)) }
-
-func (m memLayer) writeTo(_ context.Context, dst layerWriteTarget, _ int, _ *rebuildProgress, _ damageFunc) error {
-	_, err := dst.w.WriteAt(m, dst.outOffset)
-	return err
-}
 
 func openAndRebuild(t *testing.T, layout diskLayout) (*Disk, []byte, []string, []string) {
 	t.Helper()
@@ -115,7 +97,7 @@ func TestFATMirror(t *testing.T) {
 			}
 			got, warns := serveAndRebuild(t, diskLayout{
 				size: testVolSize, sectorSize: 512,
-				layers: []diskLayer{{size: testVolSize, src: memLayer(vol)}},
+				layers: []diskLayer{{size: testVolSize, src: bytesLayer(vol)}},
 			})
 			if !bytes.Equal(got, want) {
 				t.Fatal("image contents mismatch")
@@ -153,8 +135,8 @@ func TestMissingPartitionTableWarning(t *testing.T) {
 			d, got, serveWarns, rebuildWarns := openAndRebuild(t, diskLayout{
 				desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, sectorSize: 512, wantGPT: true,
 				layers: []diskLayer{
-					{desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, src: memLayer(tc.base)},
-					{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff, size: testVolSize, src: memLayer(vol)},
+					{desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, src: bytesLayer(tc.base)},
+					{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff, size: testVolSize, src: bytesLayer(vol)},
 				},
 			})
 			err := d.CheckPartitionTable()
@@ -193,9 +175,9 @@ func TestCheckPartitionTable(t *testing.T) {
 		d, err := openDiskFromLayout(diskLayout{
 			desc: DiskDescriptor{Kind: "disk"}, size: partOff + 2*testVolSize, sectorSize: 512, wantGPT: true,
 			layers: []diskLayer{
-				{desc: DiskDescriptor{Kind: "disk"}, size: partOff + 2*testVolSize, src: memLayer(make([]byte, 1024))},
-				{desc: DiskDescriptor{Kind: "partition", Partition: 2}, offset: partOff, size: testVolSize, src: memLayer(vol)},
-				{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff + testVolSize, size: testVolSize, src: memLayer(vol)},
+				{desc: DiskDescriptor{Kind: "disk"}, size: partOff + 2*testVolSize, src: bytesLayer(make([]byte, 1024))},
+				{desc: DiskDescriptor{Kind: "partition", Partition: 2}, offset: partOff, size: testVolSize, src: bytesLayer(vol)},
+				{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff + testVolSize, size: testVolSize, src: bytesLayer(vol)},
 			},
 		}, func(s string) { warns = append(warns, s) })
 		if err != nil {
@@ -217,7 +199,7 @@ func TestCheckPartitionTable(t *testing.T) {
 		d, err := openDiskFromLayout(diskLayout{
 			desc: DiskDescriptor{Kind: "disk"}, size: partOff + testVolSize, sectorSize: 512, wantGPT: true,
 			layers: []diskLayer{
-				{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff, size: testVolSize, src: memLayer(vol)},
+				{desc: DiskDescriptor{Kind: "partition", Partition: 1}, offset: partOff, size: testVolSize, src: bytesLayer(vol)},
 			},
 		}, func(s string) { warns = append(warns, s) })
 		if err != nil {

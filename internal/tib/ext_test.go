@@ -110,7 +110,7 @@ func TestExtInodeBitmap(t *testing.T) {
 			got, warns := serveAndRebuild(t, diskLayout{
 				size: int64(len(vol)), sectorSize: 512,
 				layers: []diskLayer{{
-					size: int64(len(vol)), src: memLayer(vol),
+					size: int64(len(vol)), src: bytesLayer(vol),
 					inodeBitmap: func() ([]byte, error) { return tc.stored, tc.err },
 				}},
 			})

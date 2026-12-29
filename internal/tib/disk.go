@@ -166,6 +166,24 @@ func (l *chunkMapLayer) writeTo(ctx context.Context, dst layerWriteTarget, jobs 
 	return writeChunks(ctx, l.r, l.m, dst, jobs, progress, damaged)
 }
 
+// bytesLayer is a layer held in memory.
+type bytesLayer []byte
+
+func (m bytesLayer) readInto(dst []byte, off int64) error {
+	clear(dst)
+	if off < int64(len(m)) {
+		copy(dst, m[off:])
+	}
+	return nil
+}
+
+func (m bytesLayer) rebuildStats() (int, int64) { return 0, 0 }
+
+func (m bytesLayer) writeTo(_ context.Context, dst layerWriteTarget, _ int, _ *rebuildProgress, _ damageFunc) error {
+	_, err := dst.w.WriteAt(m, dst.outOffset)
+	return err
+}
+
 type diskImage interface {
 	partitions() []DiskDescriptor
 	planLayout(disk, partition int, size *int64) (diskLayout, error)
